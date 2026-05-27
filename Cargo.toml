@@ -1,0 +1,32 @@
+[package]
+name = "mdbtools"
+version = "1.0.1"
+edition = "2021"
+description = "A Rust translation of mdbtools, a library for reading MS Access database files"
+license = "LGPL-2.0-or-later"
+
+[dependencies]
+libc = "0.2"
+clap = { version = "4", features = ["derive"] }
+
+# Translation phase: keep the noise down across lib + the unified binary.
+[lints.rust]
+unused_variables = "allow"
+unused_mut = "allow"
+unused_assignments = "allow"
+unused_imports = "allow"
+dead_code = "allow"
+non_snake_case = "allow"
+non_camel_case_types = "allow"
+non_upper_case_globals = "allow"
+static_mut_refs = "allow"
+
+[lib]
+name = "mdbtools"
+path = "src/lib.rs"
+
+# A single unified CLI with one clap subcommand per original tool.
+# (`mdbtools export ...`, `mdbtools tables ...`, `mdbtools prcat ...`, etc.)
+[[bin]]
+name = "mdbtools"
+path = "src/bin/mdbtools.rs"

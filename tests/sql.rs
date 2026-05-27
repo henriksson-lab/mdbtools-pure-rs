@@ -1,0 +1,141 @@
+//! Tests for the SQL engine (`mdbsql` + the hand-ported bison/flex parser in
+//! `sql::parser`/`sql::lexer`), driven against `tests/data/nwind.mdb`.
+
+use std::ffi::{CStr, CString};
+use std::os::raw::{c_char, c_void};
+
+use mdbtools::libmdb::fakeglib::*;
+use mdbtools::mdbtools::*;
+use mdbtools::libmdb::data::mdb_fetch_row;
+use mdbtools::sql::mdbsql::*;
+
+fn db_path_c() -> CString {
+    CString::new(format!("{}/tests/data/nwind.mdb", env!("CARGO_MANIFEST_DIR"))).unwrap()
+}
+
+unsafe fn cstr(p: *const c_char) -> String {
+    if p.is_null() {
+        String::new()
+    } else {
+        CStr::from_ptr(p).to_string_lossy().into_owned()
+    }
+}
+
+/// Run `query`, returning (column names, rows-as-string-vectors).
+unsafe fn run_query(sql: *mut MdbSQL, query: &str) -> (Vec<String>, Vec<Vec<String>>) {
+    let q = CString::new(query).unwrap();
+    let res = mdb_sql_run_query(sql, q.as_ptr());
+    assert!(
+        !res.is_null(),
+        "query failed: `{query}` err=`{}`",
+        cstr(mdb_sql_last_error(sql))
+    );
+
+    let ncols = (*sql).num_columns;
+    let mut names = Vec::new();
+    for j in 0..ncols {
+        let col = g_ptr_array_index((*sql).columns, j as usize) as *mut MdbSQLColumn;
+        names.push(cstr((*col).name));
+    }
+
+    let mut rows = Vec::new();
+    while mdb_fetch_row((*sql).cur_table) != 0 {
+        let mut row = Vec::new();
+        for j in 0..ncols {
+            let buf = g_ptr_array_index((*sql).bound_values, j as usize) as *mut c_char;
+            row.push(cstr(buf));
+        }
+        rows.push(row);
+        if rows.len() >= 1000 {
+            break;
+        }
+    }
+    mdb_sql_reset(sql);
+    (names, rows)
+}
+
+#[test]
+fn test_sql_select_star() {
+    unsafe {
+        let sql = mdb_sql_init();
+        assert!(!sql.is_null());
+        let h = mdb_sql_open(sql, db_path_c().as_ptr() as *mut c_char);
+        assert!(!h.is_null(), "mdb_sql_open failed");
+
+        let (cols, rows) = run_query(sql, "select * from Customers");
+        eprintln!("select * from Customers -> {} cols, {} rows", cols.len(), rows.len());
+        assert_eq!(cols.len(), 11, "expected 11 columns");
+        assert_eq!(rows.len(), 91, "expected 91 rows");
+        assert_eq!(rows[0][0], "ALFKI");
+
+        mdb_sql_exit(sql);
+    }
+}
+
+#[test]
+fn test_sql_projection() {
+    unsafe {
+        let sql = mdb_sql_init();
+        let _ = mdb_sql_open(sql, db_path_c().as_ptr() as *mut c_char);
+
+        let (cols, rows) = run_query(sql, "select CustomerID, City from Customers");
+        assert_eq!(cols, vec!["CustomerID".to_string(), "City".to_string()]);
+        assert_eq!(rows.len(), 91);
+        // first customer ALFKI is in Berlin
+        assert_eq!(rows[0][0], "ALFKI");
+        assert_eq!(rows[0][1], "Berlin");
+
+        mdb_sql_exit(sql);
+    }
+}
+
+#[test]
+fn test_sql_where_clause() {
+    unsafe {
+        let sql = mdb_sql_init();
+        let _ = mdb_sql_open(sql, db_path_c().as_ptr() as *mut c_char);
+
+        let (_cols, rows) =
+            run_query(sql, "select CustomerID, Country from Customers where Country = 'Germany'");
+        eprintln!("Germany customers: {}", rows.len());
+        assert!(rows.len() > 0, "expected some German customers");
+        assert!(rows.len() < 91, "WHERE did not filter anything");
+        assert!(
+            rows.iter().all(|r| r[1] == "Germany"),
+            "WHERE returned non-Germany rows"
+        );
+
+        mdb_sql_exit(sql);
+    }
+}
+
+#[test]
+fn test_sql_count_star() {
+    unsafe {
+        let sql = mdb_sql_init();
+        let _ = mdb_sql_open(sql, db_path_c().as_ptr() as *mut c_char);
+
+        let (_cols, rows) = run_query(sql, "select count(*) from Customers");
+        eprintln!("count(*) -> {:?}", rows);
+        assert_eq!(rows.len(), 1, "count(*) should return one row");
+        assert_eq!(rows[0][0], "91", "count(*) should be 91");
+
+        mdb_sql_exit(sql);
+    }
+}
+
+#[test]
+fn test_sql_parse_error_is_reported() {
+    unsafe {
+        let sql = mdb_sql_init();
+        let _ = mdb_sql_open(sql, db_path_c().as_ptr() as *mut c_char);
+
+        let q = CString::new("this is not valid sql").unwrap();
+        let res = mdb_sql_run_query(sql, q.as_ptr());
+        assert!(res.is_null(), "invalid SQL should fail");
+        assert_ne!(mdb_sql_has_error(sql), 0, "error flag should be set");
+        eprintln!("parse error msg: {}", cstr(mdb_sql_last_error(sql)));
+
+        mdb_sql_exit(sql);
+    }
+}

@@ -1,0 +1,37 @@
+//! Implementations of the CLI tools, one module per original mdbtools binary.
+//!
+//! Each module exposes:
+//!   * `pub struct Args` deriving [`clap::Args`] — the subcommand's arguments
+//!     (mirroring the original tool's flags), and
+//!   * `pub fn run(args: Args) -> i32` — the tool's logic, returning an exit code.
+//!
+//! The unified binary (`src/bin/mdbtools.rs`) wires each module into a clap
+//! subcommand and dispatches to its `run`.
+
+// mdb-* user tools
+pub mod array; // mdb-array
+pub mod count; // mdb-count
+pub mod export; // mdb-export
+pub mod header; // mdb-header
+pub mod import; // mdb-import
+pub mod json; // mdb-json
+pub mod prop; // mdb-prop
+pub mod queries; // mdb-queries
+pub mod schema; // mdb-schema
+pub mod sql; // mdb-sql
+pub mod tables; // mdb-tables
+pub mod ver; // mdb-ver
+pub mod parsecsv; // mdb-parsecsv
+pub mod dump; // extras/mdb-dump
+
+// low-level debug tools
+pub mod prcat;
+pub mod prdata;
+pub mod prdump;
+pub mod prfreemap;
+pub mod prindex;
+pub mod prkkd;
+pub mod prole;
+pub mod prtable;
+pub mod sargtest;
+pub mod updrow;
