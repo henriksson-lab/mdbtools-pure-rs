@@ -98,7 +98,7 @@ fn test_crack_row_roundtrip_real_rows() {
         let mut col_names = Vec::new();
         for i in 0..ncols {
             let c = g_ptr_array_index(cols, i) as *mut MdbColumn;
-            col_names.push(to_string((*c).name.as_ptr()));
+            col_names.push((*c).name_str().into_owned());
         }
         let custid_idx = col_names
             .iter()
@@ -274,7 +274,7 @@ unsafe fn read_first_contactname(path: &PathBuf) -> String {
     let mut ci_idx = 0usize;
     for i in 0..ncols {
         let c = g_ptr_array_index(cols, i) as *mut MdbColumn;
-        if to_string((*c).name.as_ptr()) == "ContactName" {
+        if (*c).name_str() == "ContactName" {
             ci_idx = i;
         }
     }
@@ -330,7 +330,7 @@ fn test_replace_row_persists() {
             let mut ci_idx = usize::MAX;
             for i in 0..ncols {
                 let c = g_ptr_array_index(cols, i) as *mut MdbColumn;
-                if to_string((*c).name.as_ptr()) == "ContactName" {
+                if (*c).name_str() == "ContactName" {
                     ci_idx = i;
                 }
             }

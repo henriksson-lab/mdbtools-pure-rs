@@ -81,27 +81,23 @@ unsafe fn mdb_find_file(file_name: *const c_char) -> *mut c_char {
     /* Convert the incoming C string to a Path. On unix, paths can be
      * arbitrary bytes (not necessarily UTF-8), so route through OsStr.
      * On non-unix we accept whatever to_str() gives us. */
-    fn cstr_to_pathbuf(p: *const c_char) -> Option<std::path::PathBuf> {
-        if p.is_null() {
-            return None;
-        }
-        let cstr = unsafe { CStr::from_ptr(p) };
+    fn cstr_to_pathbuf(cstr: &CStr) -> std::path::PathBuf {
         #[cfg(unix)]
         {
             use std::os::unix::ffi::OsStrExt;
             let os = std::ffi::OsStr::from_bytes(cstr.to_bytes());
-            Some(std::path::PathBuf::from(os))
+            std::path::PathBuf::from(os)
         }
         #[cfg(not(unix))]
         {
-            cstr.to_str().ok().map(std::path::PathBuf::from)
+            std::path::PathBuf::from(cstr.to_string_lossy().into_owned())
         }
     }
 
-    let candidate = match cstr_to_pathbuf(file_name) {
-        Some(p) => p,
-        None => return ptr::null_mut(),
-    };
+    if file_name.is_null() {
+        return ptr::null_mut();
+    }
+    let candidate = cstr_to_pathbuf(CStr::from_ptr(file_name));
 
     /* try the provided file name first */
     if std::fs::metadata(&candidate).is_ok() {
@@ -353,8 +349,8 @@ pub unsafe fn mdb_clone_handle(mdb: *mut MdbHandle) -> *mut MdbHandle {
 
     // formats for the source handle may have been changed from
     // the backend's default formats, so we need to explicitly copy them here
-    mdb_set_date_fmt(newmdb, (*mdb).date_fmt.as_ptr());
-    mdb_set_shortdate_fmt(newmdb, (*mdb).shortdate_fmt.as_ptr());
+    mdb_set_date_fmt(newmdb, (*mdb).date_fmt().as_ptr());
+    mdb_set_shortdate_fmt(newmdb, (*mdb).shortdate_fmt().as_ptr());
     mdb_set_repid_fmt(newmdb, (*mdb).repid_fmt);
 
     if !(*mdb).f.is_null() {

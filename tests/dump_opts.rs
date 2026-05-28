@@ -160,12 +160,11 @@ fn test_options_mdbopts() {
         assert_eq!(mdb_get_option(MDB_USE_INDEX as std::os::raw::c_ulong), 0, "debug_all should not set USE_INDEX");
         assert_eq!(mdb_get_option(MDB_NO_MEMO as std::os::raw::c_ulong), 0, "debug_all should not set NO_MEMO");
 
-        // mdb_debug with a bit that IS set -> should run the fprintf path, no crash.
-        let fmt = std::ffi::CString::new("dbg %d").unwrap();
-        mdb_debug(MDB_DEBUG_ROW, fmt.as_ptr() as *mut c_char, &[]);
+        // mdb_debug! with a bit that IS set -> should run the eprintln! path, no crash.
+        mdbtools::mdb_debug!(MDB_DEBUG_ROW, "dbg {}", 0);
 
-        // mdb_debug with a bit that is NOT set (USE_INDEX) -> silent, no crash.
-        mdb_debug(MDB_USE_INDEX, fmt.as_ptr() as *mut c_char, &[]);
+        // mdb_debug! with a bit that is NOT set (USE_INDEX) -> silent, no crash.
+        mdbtools::mdb_debug!(MDB_USE_INDEX, "dbg {}", 0);
     }
 }
 
@@ -186,9 +185,8 @@ fn test_options_empty_in_child_process() {
             assert_eq!(mdb_get_option(MDB_DEBUG_WRITE as std::os::raw::c_ulong), 0);
             assert_eq!(mdb_get_option(MDB_DEBUG_ALL_BITS()), 0);
             assert_eq!(mdb_get_option(MDB_USE_INDEX as std::os::raw::c_ulong), 0);
-            // mdb_debug must be a no-op (no crash) when nothing is enabled.
-            let fmt = std::ffi::CString::new("never printed").unwrap();
-            mdb_debug(MDB_DEBUG_LIKE, fmt.as_ptr() as *mut c_char, &[]);
+            // mdb_debug! must be a no-op (no crash) when nothing is enabled.
+            mdbtools::mdb_debug!(MDB_DEBUG_LIKE, "never printed");
         }
         return;
     }

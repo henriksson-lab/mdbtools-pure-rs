@@ -1,9 +1,7 @@
 //! Translation of `src/libmdb/options.c`
 
-use std::os::raw::{c_char, c_int, c_ulong, c_void};
+use std::os::raw::{c_int, c_ulong};
 use crate::mdbtools::*;
-
-const DEBUG: bool = true;
 
 /// static TLS unsigned long opts;
 static mut opts: c_ulong = 0; // TLS in C
@@ -11,122 +9,22 @@ static mut opts: c_ulong = 0; // TLS in C
 /// static TLS int optset;
 static mut optset: c_int = 0; // TLS in C
 
-/// Format a C-style printf-ish call into a Rust String, supporting the
-/// subset of conversions actually used by `mdb_debug` callers in this crate
-/// (`%s` for C strings, `%d` for ints, `%02x`/`%02X` for hex bytes,
-/// `%x`/`%X` for c_int hex, and `%%`). All other conversions are echoed
-/// literally as the C `vfprintf` would.
-unsafe fn format_debug(fmt: *const c_char, varargs: &[*const c_void]) -> String {
-    let mut out = String::new();
-    let mut i = 0usize;
-    let mut argi = 0usize;
-    while *fmt.add(i) != 0 {
-        let c = *fmt.add(i) as u8;
-        if c != b'%' {
-            out.push(c as char);
-            i += 1;
-            continue;
+/// Rust-format-string replacement for the C `mdb_debug(klass, fmt, ...)`
+/// helper. Emits the formatted message to stderr (with an added trailing
+/// newline, matching the C version's `fprintf(stderr, "\n")` after each
+/// debug line) only when the matching debug option is enabled.
+///
+/// Used like:
+/// ```ignore
+/// mdb_debug!(MDB_DEBUG_OLE, "ole len = {} ole flags = {:02x}", ole_len, flags);
+/// ```
+#[macro_export]
+macro_rules! mdb_debug {
+    ($klass:expr, $($arg:tt)*) => {
+        if $crate::libmdb::options::mdb_get_option($klass as std::os::raw::c_ulong) != 0 {
+            eprintln!($($arg)*);
         }
-        // parse a conversion: % [flags] [width] [.precision] [length] specifier
-        let start = i;
-        i += 1;
-        // flags
-        while matches!(*fmt.add(i) as u8, b'-' | b'+' | b' ' | b'#' | b'0') {
-            i += 1;
-        }
-        // width
-        while (*fmt.add(i) as u8).is_ascii_digit() {
-            i += 1;
-        }
-        // precision
-        if *fmt.add(i) as u8 == b'.' {
-            i += 1;
-            while (*fmt.add(i) as u8).is_ascii_digit() {
-                i += 1;
-            }
-        }
-        // length modifier
-        while matches!(*fmt.add(i) as u8, b'l' | b'h' | b'z' | b'j' | b't' | b'L') {
-            i += 1;
-        }
-        let spec = *fmt.add(i) as u8;
-        if spec == 0 {
-            // truncated format string; flush literal `%...`
-            for k in start..i {
-                out.push(*fmt.add(k) as u8 as char);
-            }
-            break;
-        }
-        i += 1;
-        let arg = varargs.get(argi).copied().unwrap_or(std::ptr::null());
-        match spec {
-            b'%' => out.push('%'),
-            b's' => {
-                let p = arg as *const c_char;
-                if p.is_null() {
-                    out.push_str("(null)");
-                } else {
-                    let mut k = 0usize;
-                    while *p.add(k) != 0 {
-                        out.push(*p.add(k) as u8 as char);
-                        k += 1;
-                    }
-                }
-                argi += 1;
-            }
-            b'd' | b'i' => {
-                // arg is pointer-sized; treat as signed
-                let v = arg as isize;
-                out.push_str(&v.to_string());
-                argi += 1;
-            }
-            b'u' => {
-                let v = arg as usize;
-                out.push_str(&v.to_string());
-                argi += 1;
-            }
-            b'x' => {
-                let v = arg as usize;
-                out.push_str(&format!("{:x}", v));
-                argi += 1;
-            }
-            b'X' => {
-                let v = arg as usize;
-                out.push_str(&format!("{:X}", v));
-                argi += 1;
-            }
-            b'p' => {
-                out.push_str(&format!("{:p}", arg));
-                argi += 1;
-            }
-            b'c' => {
-                let v = arg as usize as u8;
-                out.push(v as char);
-                argi += 1;
-            }
-            _ => {
-                // unsupported specifier — echo it literally
-                for k in start..i {
-                    out.push(*fmt.add(k) as u8 as char);
-                }
-            }
-        }
-    }
-    out
-}
-
-/// void mdb_debug(int klass, char *fmt, ...)
-// variadic in C
-pub unsafe fn mdb_debug(klass: c_int, fmt: *mut c_char, varargs: &[*const c_void]) {
-    if DEBUG {
-        if optset == 0 {
-            load_options();
-        }
-        if (klass as c_ulong & opts) != 0 {
-            // C: vfprintf(stderr, fmt, ap); fprintf(stderr, "\n");
-            eprintln!("{}", format_debug(fmt, varargs));
-        }
-    }
+    };
 }
 
 /// static void load_options(void)

@@ -45,7 +45,7 @@ unsafe fn find_col(table: *mut MdbTableDef, name: &str) -> *mut MdbColumn {
     let ncols = (*table).num_cols as usize;
     for i in 0..ncols {
         let col = g_ptr_array_index((*table).columns, i) as *mut MdbColumn;
-        if cstr((*col).name.as_ptr()) == name {
+        if (*col).name_str() == name {
             return col;
         }
     }
@@ -363,7 +363,7 @@ fn test_end_to_end_and_filter() {
             bufs.push(buf);
             mdb_bind_column(table, (i + 1) as c_int, buf as *mut c_void, &mut lens[i]);
             let col = g_ptr_array_index((*table).columns, i) as *mut MdbColumn;
-            match cstr((*col).name.as_ptr()).as_str() {
+            match (*col).name_str().as_ref() {
                 "Country" => ci = i,
                 "City" => ti = i,
                 _ => {}
@@ -448,7 +448,7 @@ fn test_end_to_end_or_filter_is_union() {
             bufs.push(buf);
             mdb_bind_column(table, (i + 1) as c_int, buf as *mut c_void, &mut lens[i]);
             let col = g_ptr_array_index((*table).columns, i) as *mut MdbColumn;
-            if cstr((*col).name.as_ptr()) == "Country" {
+            if (*col).name_str() == "Country" {
                 ci = i;
             }
         }

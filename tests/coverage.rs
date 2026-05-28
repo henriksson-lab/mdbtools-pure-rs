@@ -70,7 +70,7 @@ fn test_all_user_tables_parse() {
             if mdb_is_system_table(entry) != 0 {
                 continue;
             }
-            let name = cstr((*entry).object_name.as_ptr());
+            let name = (*entry).name_str().into_owned();
             let table = mdb_read_table(entry);
             assert!(!table.is_null(), "read_table failed for `{name}`");
             let cols = mdb_read_columns(table);
@@ -141,7 +141,7 @@ fn test_datatype_conversion() {
         let mut colmeta = Vec::new();
         for i in 0..ncols {
             let c = g_ptr_array_index(cols, i) as *mut MdbColumn;
-            colmeta.push((cstr((*c).name.as_ptr()), (*c).col_type));
+            colmeta.push(((*c).name_str().into_owned(), (*c).col_type));
         }
         eprintln!("Orders columns: {:?}", colmeta);
 
@@ -181,7 +181,7 @@ fn test_accdb_format() {
             if mdb_is_system_table(entry) != 0 {
                 continue;
             }
-            let name = cstr((*entry).object_name.as_ptr());
+            let name = (*entry).name_str().into_owned();
             let table = mdb_read_table(entry);
             assert!(!table.is_null(), "read_table failed for accdb `{name}`");
             let cols = mdb_read_columns(table);

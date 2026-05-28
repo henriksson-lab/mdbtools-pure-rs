@@ -171,7 +171,7 @@ unsafe fn find_col(table: *mut MdbTableDef, name: &str) -> *mut MdbColumn {
     let ncols = (*table).num_cols as usize;
     for i in 0..ncols {
         let col = g_ptr_array_index((*table).columns, i) as *mut MdbColumn;
-        if cstr((*col).name.as_ptr()) == name {
+        if (*col).name_str() == name {
             return col;
         }
     }
@@ -236,7 +236,7 @@ fn test_sarg_filter_country_germany() {
             bufs.push(buf);
             mdb_bind_column(table, (i + 1) as c_int, buf as *mut c_void, &mut lens[i]);
             let col = g_ptr_array_index((*table).columns, i) as *mut MdbColumn;
-            if cstr((*col).name.as_ptr()) == "Country" {
+            if (*col).name_str() == "Country" {
                 country_idx = i;
             }
         }
@@ -288,7 +288,7 @@ fn test_money_unitprice_stringifies() {
         let mut price_idx = usize::MAX;
         for i in 0..ncols {
             let col = g_ptr_array_index((*table).columns, i) as *mut MdbColumn;
-            if cstr((*col).name.as_ptr()) == "UnitPrice" {
+            if (*col).name_str() == "UnitPrice" {
                 assert_eq!((*col).col_type, MDB_MONEY, "UnitPrice should be MONEY/currency");
                 price_idx = i;
             }

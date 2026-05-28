@@ -170,7 +170,7 @@ fn test_ole_and_memo() {
         for i in 0..ncols {
             let col = g_ptr_array_index(cols, i) as *mut MdbColumn;
             col_ptrs.push(col);
-            let name = cstr((*col).name.as_ptr());
+            let name = (*col).name_str().into_owned();
             let ctype = (*col).col_type;
             eprintln!("Employees col {i}: `{name}` type={ctype}");
             if name == "Notes" {

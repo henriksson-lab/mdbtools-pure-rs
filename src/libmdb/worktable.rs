@@ -1,5 +1,6 @@
 //! Translation of `src/libmdb/worktable.c`
 
+use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_uint, c_void};
 use crate::mdbtools::*;
 use crate::libmdb::fakeglib::*;
@@ -11,31 +12,27 @@ use crate::libmdb::table::mdb_alloc_tabledef;
  * commands like "list tables" and "describe table"
  */
 
-/// Copy NUL-terminated `src` into the fixed-size buffer at `dst`,
-/// matching `snprintf(dst, dst_size, "%s", src)` semantics (truncates
-/// and always NUL-terminates as long as `dst_size > 0`).
-unsafe fn copy_cstr_bounded(dst: *mut c_char, dst_size: usize, src: *const c_char) {
-    if dst_size == 0 {
+/// Copy NUL-terminated `src` into the fixed-size buffer `dst`, matching
+/// `snprintf(dst, dst.len(), "%s", src)` semantics (truncates and always
+/// NUL-terminates as long as `dst.len() > 0`).
+fn copy_cstr_bounded(dst: &mut [c_char], src: &[u8]) {
+    if dst.is_empty() {
         return;
     }
-    let max = dst_size - 1;
-    let mut i = 0usize;
-    while i < max && *src.add(i) != 0 {
-        *dst.add(i) = *src.add(i);
-        i += 1;
+    let max = dst.len() - 1;
+    let take = src.len().min(max);
+    for i in 0..take {
+        dst[i] = src[i] as c_char;
     }
-    *dst.add(i) = 0;
+    dst[take] = 0;
 }
 
 /// void mdb_fill_temp_col(MdbColumn *tcol, char *col_name, int col_size, int col_type, int is_fixed)
 pub unsafe fn mdb_fill_temp_col(tcol: *mut MdbColumn, col_name: *mut c_char, col_size: c_int, col_type: c_int, is_fixed: c_int) {
     std::ptr::write_bytes(tcol as *mut u8, 0, std::mem::size_of::<MdbColumn>());
     let tcol_ref = &mut *tcol;
-    copy_cstr_bounded(
-        tcol_ref.name.as_mut_ptr(),
-        std::mem::size_of_val(&tcol_ref.name),
-        col_name,
-    );
+    let src_bytes = CStr::from_ptr(col_name).to_bytes();
+    copy_cstr_bounded(&mut tcol_ref.name, src_bytes);
     tcol_ref.col_type = col_type;
     if (col_type == MDB_TEXT) || (col_type == MDB_MEMO) {
         tcol_ref.col_size = col_size;
@@ -65,11 +62,8 @@ pub unsafe fn mdb_create_temp_table(mdb: *mut MdbHandle, name: *mut c_char) -> *
         entry_ref.mdb = mdb;
         entry_ref.object_type = MDB_TABLE;
         entry_ref.table_pg = 0;
-        copy_cstr_bounded(
-            entry_ref.object_name.as_mut_ptr(),
-            std::mem::size_of_val(&entry_ref.object_name),
-            name,
-        );
+        let name_bytes = CStr::from_ptr(name).to_bytes();
+        copy_cstr_bounded(&mut entry_ref.object_name, name_bytes);
     }
 
     let table = mdb_alloc_tabledef(entry);

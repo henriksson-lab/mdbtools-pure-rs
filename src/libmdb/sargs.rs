@@ -1,5 +1,7 @@
 //! Translation of `src/libmdb/sargs.c`
 
+use std::cmp::Ordering;
+use std::ffi::CStr;
 use std::os::raw::{c_char, c_double, c_int, c_void};
 use crate::mdbtools::*;
 use crate::libmdb::fakeglib::*;
@@ -7,44 +9,6 @@ use crate::libmdb::like::*;
 use crate::libmdb::iconv::mdb_unicode2ascii;
 use crate::libmdb::file::{mdb_get_int16, mdb_get_int32, mdb_get_single, mdb_get_double};
 use crate::libmdb::data::mdb_col_to_string;
-
-/// Inline strcmp of two NUL-terminated C strings (byte-level compare).
-/// Used as the replacement for `libc::strcoll` here; the original sargs
-/// table-scan tests are byte-level (Access stores ASCII for these) and
-/// the original C `strcoll` would only differ in locale-aware ordering
-/// for non-ASCII bytes which our tests never hit.
-#[inline]
-unsafe fn r_strcmp(a: *const c_char, b: *const c_char) -> c_int {
-    let mut i = 0usize;
-    loop {
-        let ca = *a.add(i) as u8;
-        let cb = *b.add(i) as u8;
-        if ca != cb {
-            return ca as c_int - cb as c_int;
-        }
-        if ca == 0 {
-            return 0;
-        }
-        i += 1;
-    }
-}
-
-/// Inline strcasecmp (ASCII-only case-insensitive compare).
-#[inline]
-unsafe fn r_strcasecmp(a: *const c_char, b: *const c_char) -> c_int {
-    let mut i = 0usize;
-    loop {
-        let ca = (*a.add(i) as u8).to_ascii_lowercase();
-        let cb = (*b.add(i) as u8).to_ascii_lowercase();
-        if ca != cb {
-            return ca as c_int - cb as c_int;
-        }
-        if ca == 0 {
-            return 0;
-        }
-        i += 1;
-    }
-}
 
 /// `#define mdb_is_relational_op(x)` from mdbtools.h
 #[inline]
@@ -87,14 +51,14 @@ pub unsafe fn mdb_test_string(node: *mut MdbSargNode, s: *mut c_char) -> c_int {
     if node.op == MDB_ILIKE {
         return mdb_ilike_cmp(s, node.value.s.as_mut_ptr());
     }
-    let rc = r_strcmp(node.value.s.as_ptr(), s);
+    let ord = CStr::from_ptr(node.value.s.as_ptr()).cmp(CStr::from_ptr(s));
     match node.op {
-        MDB_EQUAL => (rc == 0) as c_int,
-        MDB_GT => (rc < 0) as c_int,
-        MDB_LT => (rc > 0) as c_int,
-        MDB_GTEQ => (rc <= 0) as c_int,
-        MDB_LTEQ => (rc >= 0) as c_int,
-        MDB_NEQ => (rc != 0) as c_int,
+        MDB_EQUAL => (ord == Ordering::Equal) as c_int,
+        MDB_GT => (ord == Ordering::Less) as c_int,
+        MDB_LT => (ord == Ordering::Greater) as c_int,
+        MDB_GTEQ => (ord != Ordering::Greater) as c_int,
+        MDB_LTEQ => (ord != Ordering::Less) as c_int,
+        MDB_NEQ => (ord != Ordering::Equal) as c_int,
         _ => {
             eprintln!("Calling mdb_test_sarg on unknown operator.  Add code to mdb_test_string() for operator {}", node.op);
             0
@@ -349,9 +313,11 @@ pub unsafe fn mdb_add_sarg(col: *mut MdbColumn, in_sarg: *mut MdbSarg) -> c_int 
 /// int mdb_add_sarg_by_name(MdbTableDef *table, char *colname, MdbSarg *in_sarg)
 pub unsafe fn mdb_add_sarg_by_name(table: *mut MdbTableDef, colname: *mut c_char, in_sarg: *mut MdbSarg) -> c_int {
     let table_ref = &*table;
+    let colname_bytes = CStr::from_ptr(colname).to_bytes();
     for i in 0..table_ref.num_cols {
         let col = g_ptr_array_index(table_ref.columns, i as usize) as *mut MdbColumn;
-        if r_strcasecmp((*col).name.as_ptr(), colname) == 0 {
+        let col_name_bytes = CStr::from_ptr((*col).name.as_ptr()).to_bytes();
+        if col_name_bytes.eq_ignore_ascii_case(colname_bytes) {
             return mdb_add_sarg(col, in_sarg);
         }
     }

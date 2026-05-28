@@ -21,7 +21,7 @@
 //!
 //! Positionals: `<database> <table> <index>`.
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int, c_uint};
 
 use crate::mdbtools::*;
@@ -37,38 +37,11 @@ use crate::libmdb::write::*;
 #[allow(unused_imports)]
 use crate::libmdb::index::idx_to_text;
 
-/// strcmp of two NUL-terminated C strings.
-unsafe fn cstr_eq(a: *const c_char, b: *const c_char) -> bool {
-    let mut i = 0usize;
-    loop {
-        let ca = *a.add(i) as u8;
-        let cb = *b.add(i) as u8;
-        if ca != cb {
-            return false;
-        }
-        if ca == 0 {
-            return true;
-        }
-        i += 1;
-    }
-}
-
-/// strlen of a NUL-terminated C string.
-unsafe fn cstr_len(p: *const c_char) -> usize {
-    let mut n = 0usize;
-    while *p.add(n) != 0 {
-        n += 1;
-    }
-    n
-}
-
 /// Print a NUL-terminated C string to stderr as raw bytes (matches C %s behavior).
-unsafe fn eprint_cstr(p: *const c_char) {
+fn eprint_cstr(s: &CStr) {
     use std::io::Write;
-    let len = cstr_len(p);
-    let slice = std::slice::from_raw_parts(p as *const u8, len);
     let stderr = std::io::stderr();
-    let _ = stderr.lock().write_all(slice);
+    let _ = stderr.lock().write_all(s.to_bytes());
 }
 
 #[derive(clap::Args, Debug)]
@@ -104,7 +77,7 @@ pub fn run(args: Args) -> i32 {
             let indices = (*table).indices;
             for j in 0..num_idxs {
                 idx = g_ptr_array_index(indices, j as usize) as *mut MdbIndex;
-                if cstr_eq((*idx).name.as_ptr(), idxname.as_ptr()) {
+                if (*idx).name() == idxname.as_c_str() {
                     walk_index(mdb, idx);
                 }
             }
@@ -112,7 +85,7 @@ pub fn run(args: Args) -> i32 {
         } else {
             // C: fprintf(stderr, "No table named %s found.\n", argv[2]);
             eprint!("No table named ");
-            eprint_cstr(tbl.as_ptr());
+            eprint_cstr(tbl.as_c_str());
             eprintln!(" found.");
         }
 
@@ -220,14 +193,7 @@ pub unsafe fn walk_index(mdb: *mut MdbHandle, idx: *mut MdbIndex) {
     // C: printf("name %s\n", idx->name);
     //    printf("root page %lu\n", (unsigned long)idx->first_pg);
     let idx_ref: &MdbIndex = &*idx;
-    let name_len = {
-        let mut n = 0usize;
-        while idx_ref.name[n] != 0 {
-            n += 1;
-        }
-        n
-    };
-    let name_slice = std::slice::from_raw_parts(idx_ref.name.as_ptr() as *const u8, name_len);
+    let name_slice = idx_ref.name_bytes();
     {
         use std::io::Write;
         let stdout = std::io::stdout();

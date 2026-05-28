@@ -3,7 +3,7 @@
 //! Ported from `mdbtools/src/util/updrow.c`.
 //! C usage: `updrow <file> <table> <sargs> <updstr>`.
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::io::Write;
 use std::os::raw::{c_char, c_int, c_void};
 
@@ -28,64 +28,34 @@ static mut SARG: MdbSargNode = MdbSargNode {
     right: std::ptr::null_mut(),
 };
 
-/// strlen of a NUL-terminated C string.
-unsafe fn cstr_len(p: *const c_char) -> usize {
-    let mut n = 0usize;
-    while *p.add(n) != 0 {
-        n += 1;
-    }
-    n
-}
-
 /// strcpy(dst, src): copy src bytes including the NUL terminator into dst.
-unsafe fn cstr_cpy(dst: *mut c_char, src: *const c_char) {
-    let n = cstr_len(src);
-    std::ptr::copy_nonoverlapping(src as *const u8, dst as *mut u8, n + 1);
-}
-
-/// Slice view of a NUL-terminated C string (no allocation).
-unsafe fn cstr_bytes<'a>(p: *const c_char) -> &'a [u8] {
-    let n = cstr_len(p);
-    std::slice::from_raw_parts(p as *const u8, n)
+fn cstr_cpy(dst: &mut [c_char], src: &[u8]) {
+    for (i, &b) in src.iter().enumerate() {
+        dst[i] = b as c_char;
+    }
+    dst[src.len()] = 0;
 }
 
 /// ASCII case-insensitive compare of two NUL-terminated C strings (strcasecmp).
-unsafe fn cstr_casecmp_eq(a: *const c_char, b: *const c_char) -> bool {
-    let mut i = 0usize;
-    loop {
-        let ca = *a.add(i) as u8;
-        let cb = *b.add(i) as u8;
-        let la = ca.to_ascii_lowercase();
-        let lb = cb.to_ascii_lowercase();
-        if la != lb {
-            return false;
-        }
-        if ca == 0 {
-            return true;
-        }
-        i += 1;
-    }
+fn cstr_casecmp_eq(a: &CStr, b: &CStr) -> bool {
+    a.to_bytes().eq_ignore_ascii_case(b.to_bytes())
 }
 
 /// Lenient C-style atoi: skip leading whitespace, accept optional sign, then
 /// read decimal digits until non-digit.
-unsafe fn cstr_atoi(p: *const c_char) -> c_int {
-    if p.is_null() {
-        return 0;
-    }
+fn cstr_atoi(s: &[u8]) -> c_int {
     let mut i = 0usize;
-    while (*p.add(i) as u8).is_ascii_whitespace() {
+    while i < s.len() && s[i].is_ascii_whitespace() {
         i += 1;
     }
     let mut neg = false;
-    let c = *p.add(i) as u8;
-    if c == b'+' || c == b'-' {
-        neg = c == b'-';
+    if i < s.len() && (s[i] == b'+' || s[i] == b'-') {
+        neg = s[i] == b'-';
         i += 1;
     }
     let mut n: c_int = 0;
-    while (*p.add(i) as u8).is_ascii_digit() {
-        n = n.wrapping_mul(10).wrapping_add(((*p.add(i) as u8) - b'0') as c_int);
+    while i < s.len() && s[i].is_ascii_digit() {
+        n = n.wrapping_mul(10).wrapping_add((s[i] - b'0') as c_int);
         i += 1;
     }
     if neg { n.wrapping_neg() } else { n }
@@ -123,7 +93,7 @@ unsafe fn cstr_slice<'a>(p: *const c_char) -> &'a [u8] {
     if p.is_null() {
         return b"(null)";
     }
-    cstr_bytes(p)
+    CStr::from_ptr(p).to_bytes()
 }
 
 #[derive(clap::Args, Debug)]
@@ -191,8 +161,9 @@ pub fn run(args: Args) -> i32 {
             }
 
             if !colval.is_null() {
-                len = cstr_len(colval) as c_int;
-                cstr_cpy(data.as_mut_ptr(), colval);
+                let colval_bytes = CStr::from_ptr(colval).to_bytes();
+                len = colval_bytes.len() as c_int;
+                cstr_cpy(&mut data, colval_bytes);
             } else {
                 len = 0;
                 data[0] = 0;
@@ -222,7 +193,7 @@ unsafe fn read_to_row(table: *mut MdbTableDef, sargname: *mut c_char) {
         let columns = (*table).columns;
         for i in 0..num_cols {
             let col = g_ptr_array_index(columns, i as usize) as *mut MdbColumn;
-            if cstr_casecmp_eq((*col).name.as_ptr(), sargcol) {
+            if cstr_casecmp_eq((*col).name(), CStr::from_ptr(sargcol)) {
                 SARG.col = col;
                 break;
             }
@@ -244,7 +215,11 @@ unsafe fn read_to_row(table: *mut MdbTableDef, sargname: *mut c_char) {
         }
 
         SARG.op = MDB_EQUAL; /* only support = for now, sorry */
-        SARG.value.i = cstr_atoi(sargval);
+        SARG.value.i = if sargval.is_null() {
+            0
+        } else {
+            cstr_atoi(CStr::from_ptr(sargval).to_bytes())
+        };
         (*table).sarg_tree = std::ptr::addr_of_mut!(SARG);
 
         // mdb_add_sarg_by_name(table, sargcol, &sarg);

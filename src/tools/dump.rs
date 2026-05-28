@@ -20,8 +20,7 @@ pub struct Args {
 }
 
 /// Lenient atoi-style: parse leading decimal digits (after optional sign).
-fn atoi_lenient(s: &str) -> i64 {
-    let bytes = s.as_bytes();
+fn atoi_lenient(bytes: &[u8]) -> i64 {
     let mut i = 0;
     while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
         i += 1;
@@ -65,7 +64,7 @@ pub fn run(args: Args) -> i32 {
                 };
             }
         } else {
-            pg = atoi_lenient(arg2) as i32;
+            pg = atoi_lenient(arg2.as_bytes()) as i32;
         }
     }
     println!("page num {}", pg);

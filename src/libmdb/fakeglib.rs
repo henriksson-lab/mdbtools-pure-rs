@@ -28,7 +28,7 @@
 //! comparator that calls it).
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::io::Write;
+use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_void};
 
 /* ------------------------------------------------------------------ */
@@ -85,6 +85,21 @@ pub unsafe fn rust_free(p: *mut u8) {
     System.dealloc(p, layout_for(1));
 }
 
+/// Convert a Rust `&str` into a `g_malloc`-allocated NUL-terminated
+/// `*mut c_char`. The caller MUST free via `g_free` / [`rust_free`].
+///
+/// This is the modern Rust replacement for `g_strdup_printf(fmt, ...)`:
+/// callers build the string with `format!` and hand it to this helper to
+/// produce the same C-shaped owned pointer the old printf-grammar code
+/// returned.
+pub unsafe fn rust_string_to_c(s: &str) -> *mut c_char {
+    let bytes = s.as_bytes();
+    let p = rust_alloc(bytes.len() + 1) as *mut c_char;
+    std::ptr::copy_nonoverlapping(bytes.as_ptr(), p as *mut u8, bytes.len());
+    *p.add(bytes.len()) = 0;
+    p
+}
+
 /// `realloc(p, n)` equivalent. If `p` is null, behaves like `rust_alloc(n)`.
 pub unsafe fn rust_realloc(p: *mut u8, n: usize) -> *mut u8 {
     if p.is_null() {
@@ -119,22 +134,29 @@ pub unsafe fn g_memdup2(src: *const c_void, len: usize) -> *mut c_void { g_memdu
 pub unsafe fn g_ascii_strcasecmp(a: *const c_char, b: *const c_char) -> c_int {
     // ASCII-only case-insensitive compare. Treats every byte until either
     // string's NUL terminator as ASCII; non-ASCII bytes compare bytewise.
-    let mut pa = a;
-    let mut pb = b;
-    loop {
-        let ca = *pa as u8;
-        let cb = *pb as u8;
-        let la = if ca.is_ascii_uppercase() { ca + 32 } else { ca };
-        let lb = if cb.is_ascii_uppercase() { cb + 32 } else { cb };
+    let abytes = CStr::from_ptr(a).to_bytes();
+    let bbytes = CStr::from_ptr(b).to_bytes();
+    ascii_strcasecmp_bytes(abytes, bbytes)
+}
+
+/// ASCII-range case-insensitive byte-slice comparison returning a
+/// `strcmp`-shaped `c_int` (sign carries ordering). Both inputs are treated
+/// as NUL-terminated at the slice end; the final implicit NUL is compared
+/// equal on both sides so a prefix-vs-longer-string comparison returns
+/// `0 - (next-byte)` like C's `strcasecmp` would.
+#[inline]
+fn ascii_strcasecmp_bytes(a: &[u8], b: &[u8]) -> c_int {
+    let n = a.len().max(b.len());
+    for i in 0..n {
+        let ca = a.get(i).copied().unwrap_or(0);
+        let cb = b.get(i).copied().unwrap_or(0);
+        let la = ca.to_ascii_lowercase();
+        let lb = cb.to_ascii_lowercase();
         if la != lb {
             return la as c_int - lb as c_int;
         }
-        if ca == 0 {
-            return 0;
-        }
-        pa = pa.add(1);
-        pb = pb.add(1);
     }
+    0
 }
 
 /* ------------------------------------------------------------------ */
@@ -144,64 +166,33 @@ pub unsafe fn g_ascii_strcasecmp(a: *const c_char, b: *const c_char) -> c_int {
 // These replace `libc::strlen`/`strcmp`/`strchr`/`strstr`/`strcpy` /
 // `strncpy` / `strdup` with byte-level Rust equivalents. They are private to
 // this module; public callers use the GLib-shaped wrappers further down.
+//
+// The helpers operate on byte slices (`&[u8]`) for memory safety; callers
+// at the FFI boundary build the slice once via `CStr::from_ptr(...).to_bytes()`
+// (NUL-terminated reads) or `slice::from_raw_parts(...)` (counted reads).
 
+/// strstr over byte slices, returning the start index of `needle` in
+/// `haystack`, or `None` if not found. An empty needle matches at index 0,
+/// mirroring C's strstr.
 #[inline]
-unsafe fn r_strlen(p: *const c_char) -> usize {
-    let mut n = 0usize;
-    while *p.add(n) != 0 {
-        n += 1;
+fn r_strstr_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(0);
     }
-    n
+    haystack.windows(needle.len()).position(|w| w == needle)
 }
 
+/// strdup using our custom allocator. The returned buffer is owned by the
+/// caller (free with [`rust_free`] / [`g_free`]).
 #[inline]
-unsafe fn r_strcmp(a: *const c_char, b: *const c_char) -> c_int {
-    let mut i = 0usize;
-    loop {
-        let ca = *a.add(i) as u8;
-        let cb = *b.add(i) as u8;
-        if ca != cb {
-            return ca as c_int - cb as c_int;
-        }
-        if ca == 0 {
-            return 0;
-        }
-        i += 1;
-    }
-}
-
-#[inline]
-unsafe fn r_strstr(haystack: *const c_char, needle: *const c_char) -> *mut c_char {
-    let n_len = r_strlen(needle);
-    if n_len == 0 {
-        return haystack as *mut c_char;
-    }
-    let mut i = 0usize;
-    while *haystack.add(i) != 0 {
-        let mut j = 0usize;
-        while j < n_len
-            && *haystack.add(i + j) != 0
-            && *haystack.add(i + j) == *needle.add(j)
-        {
-            j += 1;
-        }
-        if j == n_len {
-            return haystack.add(i) as *mut c_char;
-        }
-        i += 1;
-    }
-    std::ptr::null_mut()
-}
-
-/// Inline strdup using our custom allocator.
-#[inline]
-unsafe fn r_strdup(src: *const c_char) -> *mut c_char {
-    let len = r_strlen(src);
+unsafe fn r_strdup_bytes(src: &[u8]) -> *mut c_char {
+    let len = src.len();
     let dst = rust_alloc(len + 1) as *mut c_char;
     if dst.is_null() {
         return std::ptr::null_mut();
     }
-    std::ptr::copy_nonoverlapping(src as *const u8, dst as *mut u8, len + 1);
+    std::ptr::copy_nonoverlapping(src.as_ptr(), dst as *mut u8, len);
+    *dst.add(len) = 0;
     dst
 }
 
@@ -283,44 +274,36 @@ pub unsafe fn g_memdup(src: *const c_void, len: usize) -> *mut c_void {
     dst
 }
 pub unsafe fn g_str_equal(str1: *const c_void, str2: *const c_void) -> c_int {
-    (r_strcmp(str1 as *const c_char, str2 as *const c_char) == 0) as c_int
+    let a = CStr::from_ptr(str1 as *const c_char).to_bytes();
+    let b = CStr::from_ptr(str2 as *const c_char).to_bytes();
+    (a == b) as c_int
 }
 // max_tokens not yet implemented
-pub unsafe fn g_strsplit(mut haystack: *const c_char, needle: *const c_char, _max_tokens: c_int) -> *mut *mut c_char {
-    let mut found: *mut c_char;
+pub unsafe fn g_strsplit(haystack: *const c_char, needle: *const c_char, _max_tokens: c_int) -> *mut *mut c_char {
+    let haystack_bytes = CStr::from_ptr(haystack).to_bytes();
+    let needle_bytes = CStr::from_ptr(needle).to_bytes();
+    let needle_len = needle_bytes.len();
+
+    // First pass: count components.
     let mut components: usize = 2; // last component + terminating NULL
-
-    let needle_len = r_strlen(needle);
-
-    // Remember the start: the counting loop below advances `haystack`, and the
-    // second (splitting) loop must restart from the beginning.
-    let start = haystack;
-
-    loop {
-        found = r_strstr(haystack, needle);
-        if found.is_null() {
-            break;
-        }
+    let mut cursor = haystack_bytes;
+    while let Some(pos) = r_strstr_bytes(cursor, needle_bytes) {
         components += 1;
-        haystack = found.add(needle_len);
+        cursor = &cursor[pos + needle_len..];
     }
 
     let total = components * std::mem::size_of::<*mut c_char>();
     let ret = rust_alloc_zeroed(total) as *mut *mut c_char;
 
-    haystack = start;
-
+    // Second pass: emit each component as its own NUL-terminated allocation.
+    let mut cursor = haystack_bytes;
     let mut i: isize = 0;
-    loop {
-        found = r_strstr(haystack, needle);
-        if found.is_null() {
-            break;
-        }
-        *ret.offset(i) = g_strndup(haystack, found.offset_from(haystack) as usize);
+    while let Some(pos) = r_strstr_bytes(cursor, needle_bytes) {
+        *ret.offset(i) = r_strdup_bytes(&cursor[..pos]);
         i += 1;
-        haystack = found.add(needle_len);
+        cursor = &cursor[pos + needle_len..];
     }
-    *ret.offset(i) = r_strdup(haystack);
+    *ret.offset(i) = r_strdup_bytes(cursor);
 
     ret
 }
@@ -336,23 +319,23 @@ pub unsafe fn g_strfreev(dir: *mut *mut c_char) {
 /// tail is not representable on stable Rust; callers should pass the remaining
 /// strings via `varargs` (NULL-terminated slice of C string pointers).
 pub unsafe fn g_strconcat(first: *const c_char, varargs: &[*const c_char]) -> *mut c_char {
-    let first_len = r_strlen(first);
-    let mut len = first_len;
+    let first_bytes = CStr::from_ptr(first).to_bytes();
+    let mut len = first_bytes.len();
 
     for &arg in varargs.iter().take_while(|a| !a.is_null()) {
-        len += r_strlen(arg);
+        len += CStr::from_ptr(arg).to_bytes().len();
     }
 
     let ret = rust_alloc(len + 1) as *mut c_char;
 
     // Copy `first`
-    std::ptr::copy_nonoverlapping(first as *const u8, ret as *mut u8, first_len);
-    let mut pos = ret.add(first_len);
+    std::ptr::copy_nonoverlapping(first_bytes.as_ptr(), ret as *mut u8, first_bytes.len());
+    let mut pos = ret.add(first_bytes.len());
 
     for &arg in varargs.iter().take_while(|a| !a.is_null()) {
-        let l = r_strlen(arg);
-        std::ptr::copy_nonoverlapping(arg as *const u8, pos as *mut u8, l);
-        pos = pos.add(l);
+        let abytes = CStr::from_ptr(arg).to_bytes();
+        std::ptr::copy_nonoverlapping(abytes.as_ptr(), pos as *mut u8, abytes.len());
+        pos = pos.add(abytes.len());
     }
 
     *ret.add(len) = 0;
@@ -360,48 +343,40 @@ pub unsafe fn g_strconcat(first: *const c_char, varargs: &[*const c_char]) -> *m
     ret
 }
 pub unsafe fn g_strdup(src: *const c_char) -> *mut c_char {
-    r_strdup(src)
+    r_strdup_bytes(CStr::from_ptr(src).to_bytes())
 }
 pub unsafe fn g_strndup(src: *const c_char, len: usize) -> *mut c_char {
     if src.is_null() {
         return std::ptr::null_mut();
     }
+    // Copy up to `len` bytes, stopping early at NUL — matching glibc's
+    // strndup. We can't take a fixed-length slice of `src` because it may
+    // be shorter than `len`; walk byte-by-byte instead.
     let result = rust_alloc(len + 1) as *mut c_char;
     let mut i: usize = 0;
-    let mut s = src;
-    while *s != 0 && i < len {
-        *result.add(i) = *s;
+    while i < len {
+        let b = *src.add(i);
+        if b == 0 {
+            break;
+        }
+        *result.add(i) = b;
         i += 1;
-        s = s.add(1);
     }
     *result.add(i) = 0;
     result
 }
-/// Variadic in C (`printf`-style). See note on [`g_strconcat`].
-///
-/// In C this used `vasprintf`. Here we render the format with the provided
-/// varargs via the in-tree pure-Rust [`snprintf_va`], which supports the
-/// subset of conversion specifiers actually used in this crate.
-pub unsafe fn g_strdup_printf(format: *const c_char, varargs: &[*const c_void]) -> *mut c_char {
-    let s = snprintf_va_to_string(format, varargs);
-    let bytes = s.as_bytes();
-    let ret = rust_alloc(bytes.len() + 1) as *mut c_char;
-    if ret.is_null() {
-        return std::ptr::null_mut();
-    }
-    std::ptr::copy_nonoverlapping(bytes.as_ptr(), ret as *mut u8, bytes.len());
-    *ret.add(bytes.len()) = 0;
-    ret
-}
-pub unsafe fn g_strdelimit(string: *mut gchar, mut delimiters: *const gchar, new_delimiter: gchar) -> *mut gchar {
+pub unsafe fn g_strdelimit(string: *mut gchar, delimiters: *const gchar, new_delimiter: gchar) -> *mut gchar {
     let orig = string;
-    // G_STR_DELIMITERS as a NUL-terminated C constant
-    const DELIMS: &[u8] = b"_-|> <.\0";
-    if delimiters.is_null() {
-        delimiters = DELIMS.as_ptr() as *const gchar;
-    }
-    let n = r_strlen(delimiters);
-    let delims = std::slice::from_raw_parts(delimiters, n);
+    // G_STR_DELIMITERS as the default set, matching GLib's behaviour when
+    // `delimiters` is NULL.
+    const DEFAULT_DELIMS: &[u8] = b"_-|> <.";
+    let delims: &[gchar] = if delimiters.is_null() {
+        // Reinterpret the static ASCII byte slice as a `[gchar]`.
+        std::slice::from_raw_parts(DEFAULT_DELIMS.as_ptr() as *const gchar, DEFAULT_DELIMS.len())
+    } else {
+        let n = CStr::from_ptr(delimiters).to_bytes().len();
+        std::slice::from_raw_parts(delimiters, n)
+    };
     let mut p = string;
     while *p != 0 {
         if delims.contains(&*p) {
@@ -412,221 +387,6 @@ pub unsafe fn g_strdelimit(string: *mut gchar, mut delimiters: *const gchar, new
 
     orig
 }
-/// Variadic in C (`printf`-style). See note on [`g_strconcat`].
-pub unsafe fn g_printerr(format: *const gchar, varargs: &[*const c_void]) {
-    let s = snprintf_va_to_string(format, varargs);
-    // Write to stderr without a trailing newline (the caller controls that
-    // via the format string).
-    let mut err = std::io::stderr().lock();
-    let _ = err.write_all(s.as_bytes());
-    let _ = err.flush();
-}
-
-/* ------------------------------------------------------------------ */
-/* pure-Rust printf-subset formatter                                    */
-/* ------------------------------------------------------------------ */
-//
-// `snprintf_va_to_string` implements the small subset of printf conversion
-// specifiers used by every in-tree caller of `g_strdup_printf` /
-// `g_printerr`. Supported specifiers:
-//
-//   %s           — C string (`*const c_char`)
-//   %.*s         — width from arg (`usize`-cast pointer), then C string
-//   %d           — signed int (passed as a `c_int`-sized pointer)
-//   %hd          — signed short (treated the same as %d here)
-//   %u, %hhu     — unsigned int
-//   %c           — single character (ASCII)
-//   %x, %X       — hex int, with optional width and `0`-padding (e.g. %02X)
-//   %%           — literal percent
-//
-// Any unrecognised specifier is copied verbatim into the output. Each
-// "argument" is taken as the next entry of `varargs` (a NULL-terminated /
-// fixed-length slice of `*const c_void`), interpreted according to the spec.
-unsafe fn snprintf_va_to_string(format: *const c_char, varargs: &[*const c_void]) -> String {
-    if format.is_null() {
-        return String::new();
-    }
-    let mut out = String::new();
-    let mut i = 0usize;
-    let mut argi = 0usize;
-    loop {
-        let c = *format.add(i) as u8;
-        if c == 0 {
-            break;
-        }
-        if c != b'%' {
-            out.push(c as char);
-            i += 1;
-            continue;
-        }
-        // We have a '%'. Parse: [flags] [width|*] [length-modifier] [conv]
-        i += 1;
-        let mut zero_pad = false;
-        let mut width: Option<usize> = None;
-        let mut precision: Option<usize> = None;
-        let mut precision_star = false;
-        // flags
-        loop {
-            let f = *format.add(i) as u8;
-            match f {
-                b'0' => { zero_pad = true; i += 1; }
-                b'-' | b'+' | b' ' | b'#' => { i += 1; }
-                _ => break,
-            }
-        }
-        // width
-        let mut w = 0usize;
-        let mut have_w = false;
-        while (*format.add(i) as u8).is_ascii_digit() {
-            w = w * 10 + (*format.add(i) as u8 - b'0') as usize;
-            i += 1;
-            have_w = true;
-        }
-        if have_w {
-            width = Some(w);
-        }
-        // precision
-        if *format.add(i) as u8 == b'.' {
-            i += 1;
-            if *format.add(i) as u8 == b'*' {
-                precision_star = true;
-                i += 1;
-            } else {
-                let mut p = 0usize;
-                while (*format.add(i) as u8).is_ascii_digit() {
-                    p = p * 10 + (*format.add(i) as u8 - b'0') as usize;
-                    i += 1;
-                }
-                precision = Some(p);
-            }
-        }
-        // length modifier (h, hh, l, ll) — we ignore size differences and just
-        // consume them.
-        while matches!(*format.add(i) as u8, b'h' | b'l' | b'L' | b'z' | b'j' | b't') {
-            i += 1;
-        }
-        // conversion
-        let conv = *format.add(i) as u8;
-        i += 1;
-
-        match conv {
-            b'%' => out.push('%'),
-            b's' => {
-                // For `%.*s` the precision argument comes BEFORE the string
-                // argument in the varargs list, so consume it first.
-                let prec = if precision_star {
-                    let pp = varargs.get(argi).copied().unwrap_or(std::ptr::null());
-                    argi += 1;
-                    Some(pp as usize)
-                } else {
-                    precision
-                };
-                let arg = varargs.get(argi).copied().unwrap_or(std::ptr::null());
-                argi += 1;
-                if arg.is_null() {
-                    let s = "(null)";
-                    let take = prec.map(|p| s.len().min(p)).unwrap_or(s.len());
-                    out.push_str(&s[..take]);
-                } else {
-                    let p = arg as *const c_char;
-                    let nbytes = match prec {
-                        Some(pr) => {
-                            // Up to `pr` bytes OR until NUL, whichever first.
-                            // %.*s does NOT require NUL-termination of the
-                            // input — it copies exactly `prec` bytes — but the
-                            // C standard says it stops at NUL if encountered
-                            // first.
-                            let mut n = 0usize;
-                            while n < pr && *p.add(n) != 0 {
-                                n += 1;
-                            }
-                            // If the caller asks for an exact-width copy of a
-                            // non-NUL-terminated buffer, allow it: precision
-                            // overrides NUL-stop iff the spec form is %.*s
-                            // without precision capping. For the in-tree
-                            // callers this loop's NUL-stop is correct.
-                            n
-                        }
-                        None => r_strlen(p),
-                    };
-                    let slice = std::slice::from_raw_parts(p as *const u8, nbytes);
-                    out.push_str(&String::from_utf8_lossy(slice));
-                }
-            }
-            b'c' => {
-                let arg = varargs.get(argi).copied().unwrap_or(std::ptr::null());
-                argi += 1;
-                // %c was used with `c_int`-cast char value packed as a pointer.
-                let ch = (arg as usize) as u8 as char;
-                out.push(ch);
-            }
-            b'd' | b'i' => {
-                let arg = varargs.get(argi).copied().unwrap_or(std::ptr::null());
-                argi += 1;
-                // Signed int packed into a pointer-sized slot. Treat as i32
-                // (truncated from usize) to match C's `int` parameter.
-                let v = arg as isize as i32;
-                let s = format!("{}", v);
-                push_padded(&mut out, &s, width, zero_pad, false);
-            }
-            b'u' => {
-                let arg = varargs.get(argi).copied().unwrap_or(std::ptr::null());
-                argi += 1;
-                let v = arg as usize as u32;
-                let s = format!("{}", v);
-                push_padded(&mut out, &s, width, zero_pad, false);
-            }
-            b'x' => {
-                let arg = varargs.get(argi).copied().unwrap_or(std::ptr::null());
-                argi += 1;
-                let v = arg as usize as u32;
-                let s = format!("{:x}", v);
-                push_padded(&mut out, &s, width, zero_pad, false);
-            }
-            b'X' => {
-                let arg = varargs.get(argi).copied().unwrap_or(std::ptr::null());
-                argi += 1;
-                let v = arg as usize as u32;
-                let s = format!("{:X}", v);
-                push_padded(&mut out, &s, width, zero_pad, false);
-            }
-            // Anything else: emit verbatim ("%X" minus the X), best-effort.
-            other => {
-                out.push('%');
-                if zero_pad {
-                    out.push('0');
-                }
-                if let Some(w) = width {
-                    out.push_str(&w.to_string());
-                }
-                if precision_star {
-                    out.push_str(".*");
-                } else if let Some(p) = precision {
-                    out.push('.');
-                    out.push_str(&p.to_string());
-                }
-                out.push(other as char);
-            }
-        }
-    }
-    out
-}
-
-#[inline]
-fn push_padded(out: &mut String, s: &str, width: Option<usize>, zero_pad: bool, _left_align: bool) {
-    match width {
-        Some(w) if s.len() < w => {
-            let pad = w - s.len();
-            let ch = if zero_pad { '0' } else { ' ' };
-            for _ in 0..pad {
-                out.push(ch);
-            }
-            out.push_str(s);
-        }
-        _ => out.push_str(s),
-    }
-}
-
 /* ------------------------------------------------------------------ */
 /* conversion                                                          */
 /* ------------------------------------------------------------------ */
@@ -662,7 +422,7 @@ pub unsafe fn g_locale_to_utf8(
     // behaviour is permissive enough for the all-ASCII MDB identifiers
     // that flow through here.
     if len == usize::MAX {
-        len = r_strlen(opsysstring);
+        len = CStr::from_ptr(opsysstring).to_bytes().len();
     }
     let out = rust_alloc(len + 1) as *mut gchar;
     std::ptr::copy_nonoverlapping(opsysstring as *const u8, out as *mut u8, len);
@@ -683,7 +443,7 @@ pub unsafe fn g_utf8_casefold(str_: *const gchar, len: gssize) -> *mut gchar {
 pub unsafe fn g_utf8_strdown(str_: *const gchar, mut len: gssize) -> *mut gchar {
     let mut i: gssize = 0;
     if len == -1 {
-        len = r_strlen(str_) as gssize;
+        len = CStr::from_ptr(str_).to_bytes().len() as gssize;
     }
     // Worst case: every codepoint stays the same width; allocate `len + 1`.
     let lower = rust_alloc(len as usize + 1) as *mut gchar;
@@ -714,35 +474,39 @@ pub unsafe fn g_utf8_strdown(str_: *const gchar, mut len: gssize) -> *mut gchar 
 /* ------------------------------------------------------------------ */
 pub unsafe fn g_string_new(init: *const gchar) -> *mut GString {
     let str_ = rust_alloc_zeroed(std::mem::size_of::<GString>()) as *mut GString;
-    let init_ptr = if init.is_null() {
-        b"\0".as_ptr() as *const c_char
+    let init_bytes: &[u8] = if init.is_null() {
+        &[]
     } else {
-        init
+        CStr::from_ptr(init).to_bytes()
     };
-    (*str_).str_ = r_strdup(init_ptr);
-    (*str_).len = r_strlen((*str_).str_);
+    (*str_).str_ = r_strdup_bytes(init_bytes);
+    (*str_).len = init_bytes.len();
     (*str_).allocated_len = (*str_).len + 1;
     str_
 }
 pub unsafe fn g_string_assign(string: *mut GString, rval: *const gchar) -> *mut GString {
-    let len = r_strlen(rval);
+    let rval_bytes = CStr::from_ptr(rval).to_bytes();
+    let len = rval_bytes.len();
     (*string).str_ = rust_realloc((*string).str_ as *mut u8, len + 1) as *mut gchar;
-    // Copy rval (including NUL) into the (possibly resized) buffer.
-    std::ptr::copy_nonoverlapping(rval as *const u8, (*string).str_ as *mut u8, len + 1);
+    // Copy rval bytes + NUL into the (possibly resized) buffer.
+    std::ptr::copy_nonoverlapping(rval_bytes.as_ptr(), (*string).str_ as *mut u8, len);
+    *(*string).str_.add(len) = 0;
     (*string).len = len;
     (*string).allocated_len = len + 1;
     string
 }
 pub unsafe fn g_string_append(string: *mut GString, val: *const gchar) -> *mut GString {
-    let len = r_strlen(val);
+    let val_bytes = CStr::from_ptr(val).to_bytes();
+    let len = val_bytes.len();
     let new_total = (*string).len + len + 1;
     (*string).str_ = rust_realloc((*string).str_ as *mut u8, new_total) as *mut gchar;
-    // Append `val` (including NUL) after the existing contents.
+    // Append `val` bytes + NUL after the existing contents.
     std::ptr::copy_nonoverlapping(
-        val as *const u8,
+        val_bytes.as_ptr(),
         (*string).str_.add((*string).len) as *mut u8,
-        len + 1,
+        len,
     );
+    *(*string).str_.add((*string).len + len) = 0;
     (*string).len += len;
     (*string).allocated_len = (*string).len + len + 1;
     string

@@ -106,64 +106,32 @@ unsafe extern "C" fn g_str_hash(v: gconstpointer) -> guint {
     h
 }
 
-/// `strcasecmp(s1, s2)` — case-insensitive ASCII comparison.
-unsafe fn g_ascii_strcasecmp(s1: *const c_char, s2: *const c_char) -> c_int {
-    let mut a = s1 as *const u8;
-    let mut b = s2 as *const u8;
-    loop {
-        let ca = (*a).to_ascii_lowercase();
-        let cb = (*b).to_ascii_lowercase();
-        if ca != cb {
-            return ca as c_int - cb as c_int;
-        }
-        if ca == 0 {
-            return 0;
-        }
-        a = a.add(1);
-        b = b.add(1);
-    }
+/// `strcasecmp(s1, s2)` — case-insensitive ASCII equality.
+fn g_ascii_str_eq_ignore_case(s1: &CStr, s2: &CStr) -> bool {
+    s1.to_bytes().eq_ignore_ascii_case(s2.to_bytes())
 }
 
 /// `strcmp` for NUL-terminated C strings.
-unsafe fn cstr_eq(a: *const c_char, b: *const c_char) -> bool {
-    let mut p = a as *const u8;
-    let mut q = b as *const u8;
-    loop {
-        if *p != *q {
-            return false;
-        }
-        if *p == 0 {
-            return true;
-        }
-        p = p.add(1);
-        q = q.add(1);
-    }
+fn cstr_eq(a: &CStr, b: &CStr) -> bool {
+    a == b
 }
 
-/// `strncmp` for `n` bytes of two NUL-terminated C strings.
-unsafe fn cstr_eq_n(a: *const c_char, b: *const c_char, n: usize) -> bool {
-    let mut i = 0usize;
-    while i < n {
-        let ca = *(a.add(i) as *const u8);
-        let cb = *(b.add(i) as *const u8);
+/// `strncmp` over the first `n` bytes of two NUL-terminated C strings, with
+/// early-exit on NUL (matching the libc semantics).
+fn cstr_eq_n(a: &CStr, b: &CStr, n: usize) -> bool {
+    let ab = a.to_bytes_with_nul();
+    let bb = b.to_bytes_with_nul();
+    for i in 0..n {
+        let ca = ab.get(i).copied().unwrap_or(0);
+        let cb = bb.get(i).copied().unwrap_or(0);
         if ca != cb {
             return false;
         }
         if ca == 0 {
             return true;
         }
-        i += 1;
     }
     true
-}
-
-/// `strlen` over a NUL-terminated C string.
-unsafe fn cstr_len(p: *const c_char) -> usize {
-    let mut n = 0usize;
-    while *p.add(n) != 0 {
-        n += 1;
-    }
-    n
 }
 
 /// static const MdbBackendType mdb_access_types[]
@@ -371,7 +339,7 @@ pub unsafe fn mdb_normalise_and_replace(mdb: *mut MdbHandle, str_: *mut *mut gch
 
 /// static gchar* quote_generic(const gchar *value, gchar quote_char, gchar escape_char)
 unsafe fn quote_generic(mut value: *const gchar, quote_char: gchar, escape_char: gchar) -> *mut gchar {
-    let result = g_malloc(1 + 4 * cstr_len(value) + 2) as *mut gchar; // worst case scenario
+    let result = g_malloc(1 + 4 * CStr::from_ptr(value).to_bytes().len() + 2) as *mut gchar; // worst case scenario
     let mut pr = result;
 
     *pr = quote_char;
@@ -757,15 +725,15 @@ unsafe fn mdb_get_index_name(backend: c_int, table: *mut MdbTableDef, idx: *mut 
                 // for mysql name of primary key is not used
                 index_name = g_strdup(c"_pkey".as_ptr());
             } else {
-                index_name = g_strdup(idx_ref.name.as_ptr());
+                index_name = g_strdup(idx_ref.name().as_ptr());
             }
         }
         _ => {
             let t = &*table;
             if idx_ref.index_type == 1 {
-                index_name = g_strconcat(t.name.as_ptr(), &[c"_pkey".as_ptr(), ptr::null()]);
+                index_name = g_strconcat(t.name().as_ptr(), &[c"_pkey".as_ptr(), ptr::null()]);
             } else {
-                index_name = g_strconcat(t.name.as_ptr(), &[c"_".as_ptr(), idx_ref.name.as_ptr(), c"_idx".as_ptr(), ptr::null()]);
+                index_name = g_strconcat(t.name().as_ptr(), &[c"_".as_ptr(), idx_ref.name().as_ptr(), c"_idx".as_ptr(), ptr::null()]);
             }
         }
     }
@@ -777,7 +745,7 @@ unsafe fn mdb_get_index_name(backend: c_int, table: *mut MdbTableDef, idx: *mut 
 unsafe fn mdb_print_pk_if_sqlite(outfile: &mut dyn Write, table: *mut MdbTableDef) {
     let mdb = (*(*table).entry).mdb;
     // this is only necessary for sqlite
-    if !cstr_eq((*mdb).backend_name, c"sqlite".as_ptr()) {
+    if !cstr_eq(CStr::from_ptr((*mdb).backend_name), c"sqlite") {
         return;
     }
 
@@ -797,7 +765,7 @@ unsafe fn mdb_print_pk_if_sqlite(outfile: &mut dyn Write, table: *mut MdbTableDe
                     let _ = write!(outfile, ", ");
                 }
                 let col = g_ptr_array_index(t.columns, (idx_ref.key_col_num[j as usize] - 1) as usize) as *mut MdbColumn;
-                let mut quoted_name = quote_schema_name(ptr::null(), (*col).name.as_ptr());
+                let mut quoted_name = quote_schema_name(ptr::null(), (*col).name().as_ptr());
                 quoted_name = mdb_normalise_and_replace(mdb, &mut quoted_name);
                 write_cstr(outfile, quoted_name);
                 if idx_ref.index_type != 1 && idx_ref.key_col_order[j as usize] != 0 {
@@ -818,13 +786,14 @@ unsafe fn mdb_print_indexes(outfile: &mut dyn Write, table: *mut MdbTableDef, db
     let mdb = (*(*table).entry).mdb;
     let backend_name = (*mdb).backend_name;
 
-    if cstr_eq(backend_name, c"postgres".as_ptr()) {
+    let backend_name_cstr = CStr::from_ptr(backend_name);
+    if cstr_eq(backend_name_cstr, c"postgres") {
         backend = MDB_BACKEND_POSTGRES;
-    } else if cstr_eq(backend_name, c"mysql".as_ptr()) {
+    } else if cstr_eq(backend_name_cstr, c"mysql") {
         backend = MDB_BACKEND_MYSQL;
-    } else if cstr_eq(backend_name, c"oracle".as_ptr()) {
+    } else if cstr_eq(backend_name_cstr, c"oracle") {
         backend = MDB_BACKEND_ORACLE;
-    } else if cstr_eq(backend_name, c"sqlite".as_ptr()) {
+    } else if cstr_eq(backend_name_cstr, c"sqlite") {
         backend = MDB_BACKEND_SQLITE;
     } else {
         let bn = CStr::from_ptr(backend_name).to_string_lossy();
@@ -842,7 +811,7 @@ unsafe fn mdb_print_indexes(outfile: &mut dyn Write, table: *mut MdbTableDef, db
     let quote_schema_name = (*(*mdb).default_backend).quote_schema_name.unwrap();
     let normalise_case = (*(*mdb).default_backend).normalise_case.unwrap();
     let t = &*table;
-    let mut quoted_table_name = quote_schema_name(dbnamespace, t.name.as_ptr());
+    let mut quoted_table_name = quote_schema_name(dbnamespace, t.name().as_ptr());
     quoted_table_name = normalise_case(quoted_table_name);
 
     for i in 0..t.num_idxs {
@@ -921,7 +890,7 @@ unsafe fn mdb_print_indexes(outfile: &mut dyn Write, table: *mut MdbTableDef, db
                 let _ = write!(outfile, ", ");
             }
             let col = g_ptr_array_index(t.columns, (idx_ref.key_col_num[j as usize] - 1) as usize) as *mut MdbColumn;
-            let mut quoted_name = quote_schema_name(ptr::null(), (*col).name.as_ptr());
+            let mut quoted_name = quote_schema_name(ptr::null(), (*col).name().as_ptr());
             quoted_name = mdb_normalise_and_replace(mdb, &mut quoted_name);
             write_cstr(outfile, quoted_name);
             if idx_ref.index_type != 1 && idx_ref.key_col_order[j as usize] != 0 {
@@ -949,11 +918,12 @@ unsafe fn mdb_get_relationships(mdb: *mut MdbHandle, dbnamespace: *const gchar, 
     let grbit: std::os::raw::c_long;
     let backend_name = (*mdb).backend_name;
 
-    if cstr_eq(backend_name, c"oracle".as_ptr()) {
+    let backend_name_cstr = CStr::from_ptr(backend_name);
+    if cstr_eq(backend_name_cstr, c"oracle") {
         backend = MDB_BACKEND_ORACLE;
-    } else if cstr_eq(backend_name, c"postgres".as_ptr()) {
+    } else if cstr_eq(backend_name_cstr, c"postgres") {
         backend = MDB_BACKEND_POSTGRES;
-    } else if cstr_eq(backend_name, c"mysql".as_ptr()) {
+    } else if cstr_eq(backend_name_cstr, c"mysql") {
         backend = MDB_BACKEND_MYSQL;
     } else if (*mdb).relationships_table.is_null() {
         return ptr::null_mut();
@@ -1001,7 +971,7 @@ unsafe fn mdb_get_relationships(mdb: *mut MdbHandle, dbnamespace: *const gchar, 
             (*mdb).relationships_table = ptr::null_mut();
             return ptr::null_mut();
         }
-        if tablename.is_null() || cstr_eq(*bound.add(1), tablename) {
+        if tablename.is_null() || cstr_eq(CStr::from_ptr(*bound.add(1)), CStr::from_ptr(tablename)) {
             break;
         }
     }
@@ -1135,7 +1105,7 @@ unsafe fn generate_table_schema(outfile: &mut dyn Write, entry: *mut MdbCatalogE
     let mut quoted_name: *mut c_char;
     let backend_ptr: *const MdbBackend = (*mdb).default_backend;
 
-    let mut quoted_table_name = ((*backend_ptr).quote_schema_name.unwrap())(dbnamespace, entry_ref.object_name.as_ptr());
+    let mut quoted_table_name = ((*backend_ptr).quote_schema_name.unwrap())(dbnamespace, entry_ref.name().as_ptr());
     quoted_table_name = mdb_normalise_and_replace(mdb, &mut quoted_table_name);
 
     /* drop the table if it exists */
@@ -1149,7 +1119,7 @@ unsafe fn generate_table_schema(outfile: &mut dyn Write, entry: *mut MdbCatalogE
 
     let table = mdb_read_table(entry);
     if table.is_null() {
-        let name_s = CStr::from_ptr(entry_ref.object_name.as_ptr()).to_string_lossy();
+        let name_s = entry_ref.name_str();
         eprintln!("Error: Table {} does not exist", name_s);
         return;
     }
@@ -1164,7 +1134,7 @@ unsafe fn generate_table_schema(outfile: &mut dyn Write, entry: *mut MdbCatalogE
         col = g_ptr_array_index(columns, i as usize) as *mut MdbColumn;
         let c = &*col;
 
-        quoted_name = ((*backend_ptr).quote_schema_name.unwrap())(ptr::null(), c.name.as_ptr());
+        quoted_name = ((*backend_ptr).quote_schema_name.unwrap())(ptr::null(), c.name().as_ptr());
         quoted_name = mdb_normalise_and_replace(mdb, &mut quoted_name);
         let qn = CStr::from_ptr(quoted_name).to_string_lossy();
         let tp = mdb_get_colbacktype_string(col);
@@ -1216,7 +1186,7 @@ unsafe fn generate_table_schema(outfile: &mut dyn Write, entry: *mut MdbCatalogE
             if !c.props.is_null() {
                 let defval = g_hash_table_lookup((*c.props).hash, c"DefaultValue".as_ptr() as *const c_void) as *mut gchar;
                 if !defval.is_null() {
-                    let def_len = cstr_len(defval);
+                    let def_len = CStr::from_ptr(defval).to_bytes().len();
                     let _ = write!(outfile, " DEFAULT ");
                     /* ugly hack to detect the type */
                     if *defval == b'"' as c_char && *defval.add(def_len - 1) == b'"' as c_char {
@@ -1232,11 +1202,11 @@ unsafe fn generate_table_schema(outfile: &mut dyn Write, entry: *mut MdbCatalogE
                         write_cstr(outfile, output_default_escaped);
                         g_free(output_default_escaped as *mut c_void);
                         g_free(output_default as *mut c_void);
-                    } else if cstr_eq(defval, c"Yes".as_ptr()) {
+                    } else if cstr_eq(CStr::from_ptr(defval), c"Yes") {
                         let _ = write!(outfile, "TRUE");
-                    } else if cstr_eq(defval, c"No".as_ptr()) {
+                    } else if cstr_eq(CStr::from_ptr(defval), c"No") {
                         let _ = write!(outfile, "FALSE");
-                    } else if g_ascii_strcasecmp(defval, c"date()".as_ptr()) == 0 {
+                    } else if g_ascii_str_eq_ignore_case(CStr::from_ptr(defval), c"date()") {
                         if mdb_col_is_shortdate(col) != 0 {
                             write_cstr(outfile, opt_cstr_ptr((*backend_ptr).short_now));
                         } else {
@@ -1286,7 +1256,7 @@ unsafe fn generate_table_schema(outfile: &mut dyn Write, entry: *mut MdbCatalogE
             continue;
         }
 
-        quoted_name = ((*backend_ptr).quote_schema_name.unwrap())(ptr::null(), c.name.as_ptr());
+        quoted_name = ((*backend_ptr).quote_schema_name.unwrap())(ptr::null(), c.name().as_ptr());
         quoted_name = mdb_normalise_and_replace(mdb, &mut quoted_name);
 
         if export_options & MDB_SHEXP_CST_NOTEMPTY as guint32 != 0 {
@@ -1362,7 +1332,7 @@ pub unsafe fn mdb_print_schema(mdb: *mut MdbHandle, outfile: &mut dyn Write, tab
         entry = g_ptr_array_index(catalog, i as usize) as *mut MdbCatalogEntry;
         let e = &*entry;
         if e.object_type == MDB_TABLE {
-            if (!tabname.is_null() && cstr_eq(e.object_name.as_ptr(), tabname))
+            if (!tabname.is_null() && cstr_eq(e.name(), CStr::from_ptr(tabname)))
                 || (tabname.is_null() && mdb_is_user_table(entry) != 0)
             {
                 generate_table_schema(outfile, entry, dbnamespace, export_options);
@@ -1407,9 +1377,9 @@ fn is_quote_type(x: c_int) -> bool {
 /// void mdb_print_col(FILE *outfile, gchar *col_val, int quote_text, int col_type, int bin_len, char *quote_char, char *escape_char, int flags)
 pub unsafe fn mdb_print_col(outfile: &mut dyn Write, mut col_val: *mut gchar, quote_text: c_int, col_type: c_int, mut bin_len: c_int, quote_char: *mut c_char, mut escape_char: *mut c_char, flags: c_int) {
     /* quote_text: Don't quote if 0. */
-    let quote_len = cstr_len(quote_char); /* multibyte */
+    let quote_len = CStr::from_ptr(quote_char).to_bytes().len(); /* multibyte */
 
-    let orig_escape_len = if !escape_char.is_null() { cstr_len(escape_char) } else { 0 };
+    let orig_escape_len = if !escape_char.is_null() { CStr::from_ptr(escape_char).to_bytes().len() } else { 0 };
     let quoting = quote_text != 0 && is_quote_type(col_type);
     let bin_mode = flags & MDB_BINEXPORT_MASK;
     let escape_cr_lf = (flags & MDB_EXPORT_ESCAPE_CONTROL_CHARS) != 0;
@@ -1448,11 +1418,11 @@ pub unsafe fn mdb_print_col(outfile: &mut dyn Write, mut col_val: *mut gchar, qu
             let v = *(col_val as *const c_uchar);
             col_val = col_val.add(1);
             let _ = write!(outfile, "{:02X}", v as c_int);
-        } else if quoting && quote_len != 0 && cstr_eq_n(col_val, quote_char, quote_len) {
+        } else if quoting && quote_len != 0 && cstr_eq_n(CStr::from_ptr(col_val), CStr::from_ptr(quote_char), quote_len) {
             write_cstr(outfile, escape_char);
             write_cstr(outfile, quote_char);
             col_val = col_val.add(quote_len);
-        } else if quoting && orig_escape_len != 0 && cstr_eq_n(col_val, escape_char, orig_escape_len) {
+        } else if quoting && orig_escape_len != 0 && cstr_eq_n(CStr::from_ptr(col_val), CStr::from_ptr(escape_char), orig_escape_len) {
             write_cstr(outfile, escape_char);
             write_cstr(outfile, escape_char);
             col_val = col_val.add(orig_escape_len);

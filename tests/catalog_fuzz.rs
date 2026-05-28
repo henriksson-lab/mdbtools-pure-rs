@@ -86,7 +86,7 @@ fn test_read_catalog_any_vs_tables() {
             any_names_by_type
                 .entry(ot)
                 .or_default()
-                .push(cstr((*entry).object_name.as_ptr()));
+                .push((*entry).name_str().into_owned());
         }
 
         eprintln!("=== MDB_ANY catalog: {any_len} entries ===");
@@ -134,7 +134,7 @@ fn test_read_catalog_any_vs_tables() {
                 (*entry).object_type, MDB_TABLE,
                 "MDB_TABLE catalog contained a non-table object_type"
             );
-            table_names.push(cstr((*entry).object_name.as_ptr()));
+            table_names.push((*entry).name_str().into_owned());
         }
         eprintln!("=== MDB_TABLE catalog: {tlen} entries ===");
 
@@ -186,7 +186,7 @@ fn test_get_catalogentry_by_name() {
         let entry = mdb_get_catalogentry_by_name(mdb, cust.as_ptr() as *const gchar);
         assert!(!entry.is_null(), "Customers not found by name");
         assert_eq!(
-            cstr((*entry).object_name.as_ptr()),
+            (*entry).name_str(),
             "Customers",
             "returned entry has wrong name"
         );

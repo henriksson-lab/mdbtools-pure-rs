@@ -2,6 +2,7 @@
 //!
 //! Prints the number of records in a table.
 
+use std::ffi::CStr;
 use std::os::raw::{c_char, c_void};
 
 use crate::libmdb::catalog::*;
@@ -14,24 +15,8 @@ use crate::mdbtools::*;
 const MDB_FULL_VERSION: &str = "mdbtools v1.0.1";
 
 /// Pure-Rust replacement for `libc::strcasecmp(a, b) == 0`.
-unsafe fn cstr_eq_ignore_ascii_case(a: *const c_char, b: *const c_char) -> bool {
-    let mut i = 0usize;
-    loop {
-        let ca = *a.add(i) as u8;
-        let cb = *b.add(i) as u8;
-        if ca.to_ascii_lowercase() != cb.to_ascii_lowercase() {
-            return false;
-        }
-        if ca == 0 {
-            return true;
-        }
-        i += 1;
-    }
-}
-
-/// Copy a NUL-terminated C string into a Rust String (lossy).
-unsafe fn cstr_to_string(p: *const c_char) -> String {
-    std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned()
+fn cstr_eq_ignore_ascii_case(a: &CStr, b: &CStr) -> bool {
+    a.to_bytes().eq_ignore_ascii_case(b.to_bytes())
 }
 
 // `mdb-count` has a long-only `--version` flag (no short). clap reserves
@@ -82,7 +67,7 @@ pub fn run(args: Args) -> i32 {
             &mut error,
         );
         if table_name.is_null() {
-            let msg = cstr_to_string((*error).message);
+            let msg = CStr::from_ptr((*error).message).to_string_lossy().into_owned();
             eprintln!("Error converting table argument: {}", msg);
             return 1;
         }
@@ -104,7 +89,10 @@ pub fn run(args: Args) -> i32 {
                 g_ptr_array_index(catalog, i as usize) as *mut MdbCatalogEntry;
             let entry_ref: &MdbCatalogEntry = &*entry;
             if entry_ref.object_type == MDB_TABLE
-                && cstr_eq_ignore_ascii_case(entry_ref.object_name.as_ptr(), table_name)
+                && cstr_eq_ignore_ascii_case(
+                    entry_ref.name(),
+                    CStr::from_ptr(table_name),
+                )
             {
                 let table = mdb_read_table(entry);
                 let table_ref: &MdbTableDef = &*table;
@@ -116,7 +104,7 @@ pub fn run(args: Args) -> i32 {
 
         // check was found:
         if found == 0 {
-            let name = cstr_to_string(table_name);
+            let name = CStr::from_ptr(table_name).to_string_lossy().into_owned();
             eprintln!(
                 "No table named {} found (among {} tables in file).",
                 name,

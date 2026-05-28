@@ -95,8 +95,8 @@ impl Parser {
     }
 
     /// `yyerror` equivalent for explicit semantic errors (TOP/LIMIT conflicts).
-    unsafe fn yyerror(&mut self, msg: *const c_char) {
-        mdb_sql_error(self.mdb, c"%s".as_ptr(), &[msg as *const c_void]);
+    unsafe fn yyerror(&mut self, msg: &str) {
+        mdb_sql_set_error(self.mdb, msg);
     }
 
     /* -------------------------------------------------------------- */
@@ -203,7 +203,7 @@ impl Parser {
         if self.tok == PERCENT {
             self.advance();
             if mdb_sql_add_limit(self.mdb, num.name, 1) != 0 {
-                self.yyerror(c"Percent values must be between 0 and 100".as_ptr());
+                self.yyerror("Percent values must be between 0 and 100");
             }
             g_free(num.name as *mut c_void);
         } else {
@@ -232,7 +232,7 @@ impl Parser {
             return;
         }
         if mdb_sql_get_limit(self.mdb) != -1 {
-            self.yyerror(c"Can not have TOP and LIMIT clauses".as_ptr());
+            self.yyerror("Can not have TOP and LIMIT clauses");
         } else {
             mdb_sql_add_limit(self.mdb, num.name, 0);
         }

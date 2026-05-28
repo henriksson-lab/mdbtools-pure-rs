@@ -6,8 +6,8 @@
 //! exact known-answer tests (specific byte values + endianness), cross-checked
 //! against the C in `file.c` / `write.c`.
 
-use std::ffi::{CStr, CString};
-use std::os::raw::{c_char, c_void};
+use std::ffi::CString;
+use std::os::raw::c_void;
 
 use mdbtools::libmdb::file::*;
 use mdbtools::libmdb::write::*;
@@ -20,13 +20,6 @@ fn db_path() -> CString {
     CString::new(p).unwrap()
 }
 
-unsafe fn cstr_to_string(p: *const c_char) -> String {
-    if p.is_null() {
-        return String::new();
-    }
-    CStr::from_ptr(p).to_string_lossy().into_owned()
-}
-
 /// Collect the object names from a freshly-read TABLE catalog.
 unsafe fn catalog_table_names(mdb: *mut MdbHandle) -> Vec<String> {
     let catalog = mdb_read_catalog(mdb, MDB_TABLE);
@@ -35,7 +28,7 @@ unsafe fn catalog_table_names(mdb: *mut MdbHandle) -> Vec<String> {
     let mut names = Vec::new();
     for i in 0..len {
         let entry = g_ptr_array_index(catalog, i as usize) as *mut MdbCatalogEntry;
-        names.push(cstr_to_string((*entry).object_name.as_ptr()));
+        names.push((*entry).name_str().into_owned());
     }
     names
 }
@@ -227,7 +220,7 @@ fn test_put_get_at_offset() {
 fn test_open_buffer_reads_catalog() {
     unsafe {
         let path = db_path();
-        let data = std::fs::read(CStr::from_ptr(path.as_ptr()).to_str().unwrap())
+        let data = std::fs::read(path.to_str().unwrap())
             .expect("read nwind.mdb");
         // fmemopen keeps the pointer; keep `data` alive for the handle's lifetime.
         let mut data = data;
@@ -285,7 +278,7 @@ fn test_clone_handle_independent_and_shared_state() {
         for i in 0..(*clone_cat).len {
             let entry = g_ptr_array_index(clone_cat, i as usize) as *mut MdbCatalogEntry;
             assert_eq!((*entry).mdb, clone, "cloned entry must point at the clone");
-            clone_names.push(cstr_to_string((*entry).object_name.as_ptr()));
+            clone_names.push((*entry).name_str().into_owned());
         }
         assert!(clone_names.iter().any(|n| n == "Customers"));
 

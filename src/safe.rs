@@ -266,7 +266,7 @@ pub struct CatalogEntry<'a> {
 impl<'a> CatalogEntry<'a> {
     /// The object's name (borrowed from the entry).
     pub fn name(&self) -> &str {
-        unsafe { cstr_to_str((*self.raw).object_name.as_ptr()) }
+        unsafe { (*self.raw).name().to_str().unwrap_or("") }
     }
 
     /// One of the `MDB_TABLE`/`MDB_FORM`/`MDB_QUERY`/... constants.
@@ -309,7 +309,7 @@ pub struct Table<'a> {
 impl<'a> Table<'a> {
     /// Table name.
     pub fn name(&self) -> &str {
-        unsafe { cstr_to_str((*self.raw).name.as_ptr()) }
+        unsafe { (*self.raw).name().to_str().unwrap_or("") }
     }
 
     /// Number of columns.
@@ -422,7 +422,7 @@ pub struct Column<'a> {
 impl<'a> Column<'a> {
     /// Column name (borrowed from the underlying `MdbColumn`).
     pub fn name(&self) -> &str {
-        unsafe { cstr_to_str((*self.raw).name.as_ptr()) }
+        unsafe { (*self.raw).name().to_str().unwrap_or("") }
     }
 
     /// Column type — one of the `MDB_BOOL`/`MDB_INT`/`MDB_TEXT`/... constants.

@@ -51,7 +51,7 @@ unsafe fn col_at(table: *mut MdbTableDef, i: usize) -> *mut MdbColumn {
 unsafe fn col_index(table: *mut MdbTableDef, name: &str) -> Option<usize> {
     let ncols = (*table).num_cols as usize;
     for i in 0..ncols {
-        if cstr((*col_at(table, i)).name.as_ptr()) == name {
+        if (*col_at(table, i)).name_str() == name {
             return Some(i);
         }
     }

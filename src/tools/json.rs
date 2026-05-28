@@ -300,7 +300,7 @@ pub fn run(args: Args) -> i32 {
                         }
                         print_col(
                             &mut outfile,
-                            (*col).name.as_mut_ptr(),
+                            (*col).name().as_ptr() as *mut c_char,
                             value,
                             col_type,
                             length as c_int,

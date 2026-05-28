@@ -515,3 +515,82 @@ impl std::io::Seek for MdbStream {
         }
     }
 }
+
+/* ------------------------------------------------------------------ */
+/* idiomatic accessors over the inline `[c_char; N]` name/format        */
+/* buffers (saves callers from `CStr::from_ptr(self.X.as_ptr())`)      */
+/* ------------------------------------------------------------------ */
+
+/// Helper: a `[c_char; N]` field is a NUL-terminated C string up to N bytes.
+/// Reinterpret as `&[u8]` and slice up to (and including) the NUL terminator.
+#[inline]
+fn cbuf_to_cstr<const N: usize>(buf: &[c_char; N]) -> &std::ffi::CStr {
+    // SAFETY: the buffer's lifetime is tied to `buf`'s borrow. We bound the
+    // search to N bytes; `CStr::from_bytes_until_nul` returns an error if no
+    // NUL is found (fall back to empty CStr in that pathological case).
+    let bytes: &[u8] = unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const u8, N) };
+    std::ffi::CStr::from_bytes_until_nul(bytes).unwrap_or(c"")
+}
+
+impl MdbCatalogEntry {
+    /// Object name as a borrowed `&CStr`.
+    #[inline]
+    pub fn name(&self) -> &std::ffi::CStr { cbuf_to_cstr(&self.object_name) }
+    /// Object name as raw bytes (no trailing NUL).
+    #[inline]
+    pub fn name_bytes(&self) -> &[u8] { self.name().to_bytes() }
+    /// Object name as a UTF-8 string (lossy on invalid bytes).
+    #[inline]
+    pub fn name_str(&self) -> std::borrow::Cow<'_, str> { self.name().to_string_lossy() }
+}
+
+impl MdbColumn {
+    #[inline]
+    pub fn name(&self) -> &std::ffi::CStr { cbuf_to_cstr(&self.name) }
+    #[inline]
+    pub fn name_bytes(&self) -> &[u8] { self.name().to_bytes() }
+    #[inline]
+    pub fn name_str(&self) -> std::borrow::Cow<'_, str> { self.name().to_string_lossy() }
+}
+
+impl MdbTableDef {
+    #[inline]
+    pub fn name(&self) -> &std::ffi::CStr { cbuf_to_cstr(&self.name) }
+    #[inline]
+    pub fn name_bytes(&self) -> &[u8] { self.name().to_bytes() }
+    #[inline]
+    pub fn name_str(&self) -> std::borrow::Cow<'_, str> { self.name().to_string_lossy() }
+}
+
+impl mdbindex {
+    #[inline]
+    pub fn name(&self) -> &std::ffi::CStr { cbuf_to_cstr(&self.name) }
+    #[inline]
+    pub fn name_bytes(&self) -> &[u8] { self.name().to_bytes() }
+    #[inline]
+    pub fn name_str(&self) -> std::borrow::Cow<'_, str> { self.name().to_string_lossy() }
+}
+
+impl MdbColumnProp {
+    #[inline]
+    pub fn name(&self) -> &std::ffi::CStr { cbuf_to_cstr(&self.name) }
+    #[inline]
+    pub fn name_bytes(&self) -> &[u8] { self.name().to_bytes() }
+    #[inline]
+    pub fn name_str(&self) -> std::borrow::Cow<'_, str> { self.name().to_string_lossy() }
+}
+
+impl MdbHandle {
+    /// The current date format (set by `mdb_set_date_fmt`).
+    #[inline]
+    pub fn date_fmt(&self) -> &std::ffi::CStr { cbuf_to_cstr(&self.date_fmt) }
+    /// The current short-date format (set by `mdb_set_shortdate_fmt`).
+    #[inline]
+    pub fn shortdate_fmt(&self) -> &std::ffi::CStr { cbuf_to_cstr(&self.shortdate_fmt) }
+}
+
+impl MdbFile {
+    /// Database password (empty if none).
+    #[inline]
+    pub fn db_passwd(&self) -> &std::ffi::CStr { cbuf_to_cstr(&self.db_passwd) }
+}

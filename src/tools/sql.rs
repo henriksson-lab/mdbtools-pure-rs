@@ -73,36 +73,15 @@ pub struct Args {
     file: Option<String>,
 }
 
-/// strlen for a NUL-terminated C string.
-unsafe fn cstrlen(p: *const c_char) -> usize {
-    let mut n = 0usize;
-    while *p.add(n) != 0 {
-        n += 1;
+/// strncmp(a,b,n) == 0 — compare up to n bytes, stopping early on NUL in a.
+/// Returns false if a or b is shorter than n bytes.
+fn cstr_eq_n(a: &[u8], b: &[u8], n: usize) -> bool {
+    if a.len() < n || b.len() < n {
+        return false;
     }
-    n
-}
-
-/// strcmp == 0
-unsafe fn cstr_eq(a: *const c_char, b: *const c_char) -> bool {
-    let mut i = 0usize;
-    loop {
-        let ca = *a.add(i) as u8;
-        let cb = *b.add(i) as u8;
-        if ca != cb {
-            return false;
-        }
-        if ca == 0 {
-            return true;
-        }
-        i += 1;
-    }
-}
-
-/// strncmp(a,b,n) == 0
-unsafe fn cstr_eq_n(a: *const c_char, b: *const c_char, n: usize) -> bool {
     for i in 0..n {
-        let ca = *a.add(i) as u8;
-        let cb = *b.add(i) as u8;
+        let ca = a[i];
+        let cb = b[i];
         if ca != cb {
             return false;
         }
@@ -113,23 +92,31 @@ unsafe fn cstr_eq_n(a: *const c_char, b: *const c_char, n: usize) -> bool {
     true
 }
 
-/// strcpy
-unsafe fn cstrcpy(dst: *mut c_char, src: *const c_char) {
-    let mut i = 0usize;
-    loop {
-        let b = *src.add(i);
-        *dst.add(i) = b;
-        if b == 0 {
-            break;
-        }
-        i += 1;
+/// strcat: append `src` bytes (excluding NUL) plus terminator to `dst`.
+fn cstrcat(dst: &mut [c_char], src: &[u8]) {
+    let mut dlen = 0usize;
+    while dst[dlen] != 0 {
+        dlen += 1;
     }
+    for (i, &b) in src.iter().enumerate() {
+        dst[dlen + i] = b as c_char;
+    }
+    dst[dlen + src.len()] = 0;
 }
 
-/// strcat
-unsafe fn cstrcat(dst: *mut c_char, src: *const c_char) {
-    let dlen = cstrlen(dst);
-    cstrcpy(dst.add(dlen), src);
+/// Find the offset of the trailing `;` (after trimming trailing whitespace)
+/// in a NUL-terminated buffer. Returns None if absent.
+fn find_sql_terminator(s: &[u8]) -> Option<usize> {
+    // length up to NUL
+    let len = s.iter().position(|&b| b == 0).unwrap_or(s.len());
+    if len == 0 {
+        return None;
+    }
+    let mut i = len - 1;
+    while i > 0 && s[i].is_ascii_whitespace() {
+        i -= 1;
+    }
+    if s[i] == b';' { Some(i) } else { None }
 }
 
 /// State for the hand-rolled `strtok` (C strtok keeps a static pointer).
@@ -212,16 +199,16 @@ unsafe fn do_set_cmd(sql: *mut MdbSQL, s: *mut c_char) {
         println!("Usage: set [stats|showplan|noexec] [on|off]");
         return;
     }
-    if cstr_eq(level1, c"stats".as_ptr()) {
+    if CStr::from_ptr(level1) == c"stats" {
         let level2 = tok.next_tok(None, b" \t");
         if level2.is_null() {
             println!("Usage: set stats [on|off]");
             return;
         }
         let sql_mdb = (*sql).mdb;
-        if cstr_eq(level2, c"on".as_ptr()) {
+        if CStr::from_ptr(level2) == c"on" {
             mdb_stats_on(sql_mdb);
-        } else if cstr_eq(level2, c"off".as_ptr()) {
+        } else if CStr::from_ptr(level2) == c"off" {
             mdb_stats_off(sql_mdb);
             let stdout = std::io::stdout();
             let mut lock = stdout.lock();
@@ -231,30 +218,30 @@ unsafe fn do_set_cmd(sql: *mut MdbSQL, s: *mut c_char) {
             println!("Unknown stats option {}", l2);
             println!("Usage: set stats [on|off]");
         }
-    } else if cstr_eq(level1, c"showplan".as_ptr()) {
+    } else if CStr::from_ptr(level1) == c"showplan" {
         let level2 = tok.next_tok(None, b" \t");
         if level2.is_null() {
             println!("Usage: set showplan [on|off]");
             return;
         }
-        if cstr_eq(level2, c"on".as_ptr()) {
+        if CStr::from_ptr(level2) == c"on" {
             SHOWPLAN = 1;
-        } else if cstr_eq(level2, c"off".as_ptr()) {
+        } else if CStr::from_ptr(level2) == c"off" {
             SHOWPLAN = 0;
         } else {
             let l2 = CStr::from_ptr(level2).to_string_lossy();
             println!("Unknown showplan option {}", l2);
             println!("Usage: set showplan [on|off]");
         }
-    } else if cstr_eq(level1, c"noexec".as_ptr()) {
+    } else if CStr::from_ptr(level1) == c"noexec" {
         let level2 = tok.next_tok(None, b" \t");
         if level2.is_null() {
             println!("Usage: set noexec [on|off]");
             return;
         }
-        if cstr_eq(level2, c"on".as_ptr()) {
+        if CStr::from_ptr(level2) == c"on" {
             NOEXEC = 1;
-        } else if cstr_eq(level2, c"off".as_ptr()) {
+        } else if CStr::from_ptr(level2) == c"off" {
             NOEXEC = 0;
         } else {
             let l2 = CStr::from_ptr(level2).to_string_lossy();
@@ -285,12 +272,11 @@ unsafe fn run_query(
             if !table_ref.sarg_tree.is_null() {
                 mdb_sql_dump_node(table_ref.sarg_tree, 0);
             }
-            let name = CStr::from_ptr(table_ref.name.as_ptr()).to_string_lossy();
+            let name = table_ref.name_str();
             if table_ref.strategy == MdbStrategy::MDB_TABLE_SCAN {
                 println!("Table scanning {}", name);
             } else {
-                let idx_name =
-                    CStr::from_ptr((*table_ref.scan_idx).name.as_ptr()).to_string_lossy();
+                let idx_name = (*table_ref.scan_idx).name_str();
                 println!("Index scanning {} using {}", name, idx_name);
             }
         }
@@ -396,7 +382,7 @@ unsafe fn dump_results_pp(out: &mut dyn Write, sql: *mut MdbSQL) {
         for j in 0..num_columns {
             let sqlcol = g_ptr_array_index(columns, j as usize) as *mut MdbSQLColumn;
             let sqlcol_ref: &mut MdbSQLColumn = &mut *sqlcol;
-            let name_len = cstrlen(sqlcol_ref.name);
+            let name_len = CStr::from_ptr(sqlcol_ref.name).to_bytes().len();
             if name_len > sqlcol_ref.disp_size as usize {
                 sqlcol_ref.disp_size = name_len as c_int;
             }
@@ -448,27 +434,6 @@ unsafe fn dump_results_pp(out: &mut dyn Write, sql: *mut MdbSQL) {
     if FOOTERS != 0 {
         print_rows_retrieved(out, (*sql).row_count as c_ulong);
     }
-}
-
-/// static char *find_sql_terminator(char *s)
-unsafe fn find_sql_terminator(s: *mut c_char) -> *mut c_char {
-    let mut sp: *mut c_char;
-    let len = cstrlen(s) as isize;
-
-    if len == 0 {
-        return std::ptr::null_mut();
-    }
-
-    sp = s.offset(len - 1);
-    while sp > s && (*sp as u8).is_ascii_whitespace() {
-        sp = sp.sub(1);
-    }
-
-    if *sp == b';' as c_char {
-        return sp;
-    }
-
-    std::ptr::null_mut()
 }
 
 /// Generic line reader. EOF returns None.
@@ -659,7 +624,7 @@ pub fn run(args: Args) -> i32 {
                         // Backwards compatibility with older MDBTools
                         // Files read from the command line had an
                         // implicit "go" at the end
-                        if in_from_colon_r == 0 && cstrlen(mybuf) != 0 {
+                        if in_from_colon_r == 0 && CStr::from_ptr(mybuf).to_bytes().len() != 0 {
                             s_buf = b"go".to_vec();
                         } else if in_from_colon_r != 0 {
                             line = 0;
@@ -687,29 +652,29 @@ pub fn run(args: Args) -> i32 {
             s_buf.push(0);
             let s = s_buf.as_mut_ptr() as *mut c_char;
 
-            if cstr_eq(s, c"exit".as_ptr())
-                || cstr_eq(s, c"quit".as_ptr())
-                || cstr_eq(s, c"bye".as_ptr())
-            {
+            let s_cstr = CStr::from_ptr(s);
+            if s_cstr == c"exit" || s_cstr == c"quit" || s_cstr == c"bye" {
                 break 'outer;
             }
 
+            // For cstr_eq_n we need byte slices including NUL terminator.
+            let s_bytes_nul = &s_buf[..]; // includes the trailing NUL
             if line == 1
-                && (cstr_eq_n(s, c"set ".as_ptr(), 4) || cstr_eq(s, c"set".as_ptr()))
+                && (cstr_eq_n(s_bytes_nul, b"set \0", 4) || s_cstr == c"set")
             {
                 // do_set_cmd is destructive on its buffer (strtok); call on
                 // s+3 (pointing at the space after "set", or the trailing NUL
                 // if exactly "set").
                 do_set_cmd(sql, s.add(3));
                 line = 0;
-            } else if cstr_eq(s, c"go".as_ptr()) {
+            } else if s_cstr == c"go" {
                 line = 0;
                 run_query(out_sink.as_writer(), sql, mybuf, delimiter);
                 *mybuf.add(0) = b'\0' as c_char;
-            } else if cstr_eq(s, c"reset".as_ptr()) {
+            } else if s_cstr == c"reset" {
                 line = 0;
                 *mybuf.add(0) = b'\0' as c_char;
-            } else if cstr_eq_n(s, c":r".as_ptr(), 2) {
+            } else if cstr_eq_n(s_bytes_nul, b":r\0", 2) {
                 let mut fname = s.add(2);
                 if in_lines.is_some() {
                     eprintln!("Can not handle nested opens");
@@ -730,19 +695,21 @@ pub fn run(args: Args) -> i32 {
                     }
                 }
             } else {
-                let p: *mut c_char;
-
-                while cstrlen(mybuf) + cstrlen(s) > bufsz {
+                let s_len = CStr::from_ptr(s).to_bytes().len();
+                while CStr::from_ptr(mybuf).to_bytes().len() + s_len > bufsz {
                     bufsz *= 2;
                     mybuf = g_realloc(mybuf as *mut c_void, bufsz) as *mut c_char;
                 }
-                cstrcat(mybuf, s);
+                let s_bytes = CStr::from_ptr(s).to_bytes().to_vec();
+                let mybuf_slice = std::slice::from_raw_parts_mut(mybuf, bufsz);
+                cstrcat(mybuf_slice, &s_bytes);
                 /* preserve line numbering for the parser */
-                cstrcat(mybuf, c"\n".as_ptr());
+                cstrcat(mybuf_slice, b"\n");
 
-                p = find_sql_terminator(mybuf);
-                if !p.is_null() {
-                    *p = b'\0' as c_char;
+                // find_sql_terminator on the buffer (NUL-terminated).
+                let mybuf_full = std::slice::from_raw_parts(mybuf as *const u8, bufsz);
+                if let Some(off) = find_sql_terminator(mybuf_full) {
+                    *mybuf.add(off) = b'\0' as c_char;
                     line = 0;
                     run_query(out_sink.as_writer(), sql, mybuf, delimiter);
                     *mybuf.add(0) = b'\0' as c_char;

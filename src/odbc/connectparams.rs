@@ -1,5 +1,6 @@
 //! Translation of `src/odbc/connectparams.h` + `connectparams.c`.
 
+use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_void};
 use crate::mdbtools::*;
 use crate::libmdb::fakeglib::*;
@@ -9,45 +10,27 @@ use crate::libmdb::fakeglib::*;
 // the original C code used.
 // ------------------------------------------------------------------
 
-/// strlen(s)
-#[inline]
-unsafe fn r_strlen(p: *const c_char) -> usize {
-    let mut n = 0usize;
-    while *p.add(n) != 0 {
-        n += 1;
-    }
-    n
-}
-
 /// strchr(s, c): pointer to first occurrence of `c` in `s` (NUL-included), or NULL.
+/// Internal helper: safe-Rust core takes a CStr; FFI boundary is at the caller.
 #[inline]
-unsafe fn r_strchr(mut s: *const c_char, ch: u8) -> *mut c_char {
-    loop {
-        let v = *s as u8;
-        if v == ch {
-            return s as *mut c_char;
-        }
-        if v == 0 {
-            return std::ptr::null_mut();
-        }
-        s = s.add(1);
-    }
+fn r_strchr_pos(s: &CStr, ch: u8) -> Option<usize> {
+    s.to_bytes().iter().position(|&b| b == ch)
 }
 
-/// strncasecmp(a, b, n): ASCII case-insensitive compare of up to `n` bytes.
-#[inline]
-unsafe fn r_strncasecmp(a: *const c_char, b: *const c_char, n: usize) -> c_int {
-    let mut i = 0usize;
-    while i < n {
-        let ca = (*a.add(i) as u8).to_ascii_lowercase();
-        let cb = (*b.add(i) as u8).to_ascii_lowercase();
+/// strncasecmp over byte slices: ASCII case-insensitive prefix compare. Returns
+/// 0 if the first `n` bytes (or until either side has a NUL) compare equal,
+/// else a positive/negative discriminator like libc strncasecmp.
+fn r_strncasecmp_bytes(a: &[u8], b: &[u8], n: usize) -> c_int {
+    let lim = n.min(a.len()).min(b.len());
+    for i in 0..lim {
+        let ca = a[i].to_ascii_lowercase();
+        let cb = b[i].to_ascii_lowercase();
         if ca != cb {
             return ca as c_int - cb as c_int;
         }
         if ca == 0 {
             return 0;
         }
-        i += 1;
     }
     0
 }
@@ -160,15 +143,11 @@ pub struct ConnectParams {
 ///
 /// Make a hash from all the characters
 unsafe extern "C" fn HashFunction(key: gconstpointer) -> guint {
-    let mut value: guint = 0;
-    let mut s = key as *const c_char;
-
-    while *s != 0 {
-        value += *s as guint;
-        s = s.add(1);
-    }
-
-    value
+    CStr::from_ptr(key as *const c_char)
+        .to_bytes()
+        .iter()
+        .map(|&b| b as i8 as guint)
+        .fold(0 as guint, |acc, v| acc.wrapping_add(v))
 }
 
 /// g_str_equal callback wrapper matching GEqualFunc signature
@@ -284,9 +263,19 @@ pub unsafe fn SetConnectString(params: *mut ConnectParams, connectString: *const
     cs = g_strdup(connectString) as *mut c_char;
     s = cs;
     /*
-     * Loop over ';' seperated name=value pairs
+     * Loop over ';' seperated name=value pairs.
+     *
+     * Helper: find the first occurrence of byte `ch` in the NUL-terminated
+     * string at `p`, returning a *mut c_char (or null). The safe core walks
+     * the byte slice via CStr.
      */
-    p = r_strchr(s, b'=');
+    unsafe fn find_byte(p: *mut c_char, ch: u8) -> *mut c_char {
+        match r_strchr_pos(CStr::from_ptr(p), ch) {
+            Some(off) => p.add(off),
+            None => std::ptr::null_mut(),
+        }
+    }
+    p = find_byte(s, b'=');
     while !p.is_null() {
         if !p.is_null() {
             *p = b'\0' as c_char;
@@ -301,7 +290,7 @@ pub unsafe fn SetConnectString(params: *mut ConnectParams, connectString: *const
         /*
          * Extract value
          */
-        p = r_strchr(s, b';');
+        p = find_byte(s, b';');
         if !p.is_null() {
             *p = b'\0' as c_char;
         }
@@ -312,7 +301,7 @@ pub unsafe fn SetConnectString(params: *mut ConnectParams, connectString: *const
         /*
          * remove trailing spaces from name
          */
-        let mut end: c_int = r_strlen(name) as c_int - 1;
+        let mut end: c_int = CStr::from_ptr(name).to_bytes().len() as c_int - 1;
         while end > 0 && (*name.add(end as usize) as u8).is_ascii_whitespace() {
             *name.add(end as usize) = b'\0' as c_char;
             end -= 1;
@@ -353,7 +342,7 @@ pub unsafe fn SetConnectString(params: *mut ConnectParams, connectString: *const
             g_strdup(value) as *mut c_void,
         );
 
-        p = r_strchr(s, b'=');
+        p = find_byte(s, b'=');
     }
 
     g_free(cs as *mut c_void);
@@ -367,22 +356,22 @@ pub unsafe fn SetConnectString(params: *mut ConnectParams, connectString: *const
 /// dropped along with the libc::FILE alias.
 pub unsafe fn DumpParams(params: *mut ConnectParams) {
     if params.is_null() {
-        g_printerr(c"NULL ConnectionParams pointer\n".as_ptr(), &[]);
+        eprintln!("NULL ConnectionParams pointer");
         return;
     }
 
     let p: &ConnectParams = &*params;
     if !p.dsnName.is_null() {
-        g_printerr(
-            c"Parameter values for DSN: %s\n".as_ptr(),
-            &[(*p.dsnName).str_ as *const c_void],
+        eprintln!(
+            "Parameter values for DSN: {}",
+            CStr::from_ptr((*p.dsnName).str_ as *const c_char).to_string_lossy()
         );
     }
 
     if !p.iniFileName.is_null() {
-        g_printerr(
-            c"Ini File is %s\n".as_ptr(),
-            &[(*p.iniFileName).str_ as *const c_void],
+        eprintln!(
+            "Ini File is {}",
+            CStr::from_ptr((*p.iniFileName).str_ as *const c_char).to_string_lossy()
         );
     }
 
@@ -406,10 +395,10 @@ pub unsafe fn ExtractDSN(params: *mut ConnectParams, connectString: *const gchar
     /*
      * Position ourselves to the "="
      */
-    let q = r_strchr(p, b'=');
-    if q.is_null() {
-        return std::ptr::null_mut();
-    }
+    let q = match r_strchr_pos(CStr::from_ptr(p), b'=') {
+        Some(off) => p.add(off),
+        None => return std::ptr::null_mut(),
+    };
     /*
      * Skip over any leading spaces
      */
@@ -442,7 +431,10 @@ pub unsafe fn ExtractDBQ(params: *mut ConnectParams, connectString: *const gchar
     /*
      * Position ourselves to the "="
      */
-    let q = r_strchr(p, b'=');
+    let q = match r_strchr_pos(CStr::from_ptr(p), b'=') {
+        Some(off) => p.add(off),
+        None => std::ptr::null_mut(),
+    };
     if q.is_null() {
         return std::ptr::null_mut();
     }
@@ -466,16 +458,16 @@ pub unsafe fn ExtractDBQ(params: *mut ConnectParams, connectString: *const gchar
 /// strcasestr() helper - locate case-insensitive substring `needle` in `haystack`.
 /// (POSIX/GNU extension; not exposed by the `libc` crate, so provided here.)
 unsafe fn strcasestr(haystack: *const c_char, needle: *const c_char) -> *mut c_char {
-    if *needle == 0 {
+    let needle_bytes = CStr::from_ptr(needle).to_bytes();
+    if needle_bytes.is_empty() {
         return haystack as *mut c_char;
     }
-    let needle_len = r_strlen(needle);
-    let mut h = haystack;
-    while *h != 0 {
-        if r_strncasecmp(h, needle, needle_len) == 0 {
-            return h as *mut c_char;
+    let haystack_bytes = CStr::from_ptr(haystack).to_bytes();
+    let nlen = needle_bytes.len();
+    for i in 0..haystack_bytes.len() {
+        if r_strncasecmp_bytes(&haystack_bytes[i..], needle_bytes, nlen) == 0 {
+            return haystack.add(i) as *mut c_char;
         }
-        h = h.add(1);
     }
     std::ptr::null_mut()
 }

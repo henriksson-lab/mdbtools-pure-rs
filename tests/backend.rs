@@ -52,7 +52,7 @@ unsafe fn find_col_of_type(
 unsafe fn open_table(mdb: *mut MdbHandle, catalog: *mut GPtrArray, name: &str) -> *mut MdbTableDef {
     for i in 0..(*catalog).len {
         let entry = g_ptr_array_index(catalog, i as usize) as *mut MdbCatalogEntry;
-        if cstr((*entry).object_name.as_ptr()) == name {
+        if (*entry).name_str() == name {
             let table = mdb_read_table(entry);
             assert!(!table.is_null(), "read_table failed for `{name}`");
             let cols = mdb_read_columns(table);

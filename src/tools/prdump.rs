@@ -33,8 +33,7 @@ use crate::libmdb::catalog::*;
 /// were seen, matching the original C behavior — `sscanf` would leave `out`
 /// untouched, but the C callers zero-init their out vars, so the observable
 /// effect is the same).
-fn c_sscanf_int(s: &str) -> c_int {
-    let bytes = s.as_bytes();
+fn c_sscanf_int(bytes: &[u8]) -> c_int {
     let mut i = 0usize;
     while i < bytes.len() && bytes[i].is_ascii_whitespace() {
         i += 1;
@@ -71,9 +70,9 @@ pub fn run(args: Args) -> i32 {
     unsafe {
         let db = CString::new(args.database).unwrap();
 
-        let page = c_sscanf_int(&args.page);
-        let start = c_sscanf_int(&args.start);
-        let stop = c_sscanf_int(&args.stop);
+        let page = c_sscanf_int(args.page.as_bytes());
+        let start = c_sscanf_int(args.start.as_bytes());
+        let stop = c_sscanf_int(args.stop.as_bytes());
 
         let mdb = mdb_open(db.as_ptr() as *mut c_char, MdbFileFlags::MDB_NOFLAGS);
 

@@ -37,31 +37,6 @@ pub struct Args {
 /// The original GOption help text, written to stderr on usage errors.
 const HELP_TEXT: &str = "Usage:\n  mdbtools prop [OPTION\u{2026}] <file> <object name> [<prop col>] - display properties of an object in an Access database\n\nHelp Options:\n  -h, --help        Show help options\n\nApplication Options:\n  --version         Show mdbtools version and exit\n\n";
 
-/// Helper: byte length of a NUL-terminated C string at `ptr`.
-unsafe fn cstr_len(ptr: *const c_char) -> usize {
-    let mut n = 0usize;
-    while *ptr.add(n) != 0 {
-        n += 1;
-    }
-    n
-}
-
-/// Byte compare two NUL-terminated C strings (libc::strcmp == 0 equivalent).
-unsafe fn cstr_eq(a: *const c_char, b: *const c_char) -> bool {
-    let mut i = 0usize;
-    loop {
-        let ca = *a.add(i) as u8;
-        let cb = *b.add(i) as u8;
-        if ca != cb {
-            return false;
-        }
-        if ca == 0 {
-            return true;
-        }
-        i += 1;
-    }
-}
-
 pub fn run(args: Args) -> i32 {
     unsafe {
         let print_mdbver = args.version;
@@ -154,13 +129,11 @@ pub fn run(args: Args) -> i32 {
 
         let mut found = 0;
         while mdb_fetch_row(table) != 0 {
-            if cstr_eq(name, table_name) {
+            if CStr::from_ptr(name) == CStr::from_ptr(table_name) {
                 found = 1;
                 break;
             }
         }
-        // Silence unused-warning for cstr_len if not used elsewhere.
-        let _ = cstr_len;
 
         if found != 0 {
             let columns = (*table).columns;

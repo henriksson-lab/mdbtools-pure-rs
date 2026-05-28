@@ -56,14 +56,14 @@ fn test_create_temp_table_and_columns() {
         assert_eq!((*table).num_var_cols, 0, "fresh temp table should have 0 var cols");
 
         // The catalog entry name is copied into the table def's name.
-        assert_eq!(cstr((*table).name.as_ptr()), "mytemp", "table name mismatch");
+        assert_eq!((*table).name_str(), "mytemp", "table name mismatch");
 
         // Column 0: variable TEXT "name" size 30, not fixed.
         let cname0 = CString::new("name").unwrap();
         let mut tcol0: MdbColumn = std::mem::zeroed();
         mdb_fill_temp_col(&mut tcol0, cname0.as_ptr() as *mut c_char, 30, MDB_TEXT, 0);
         // fill sets the name/type/size on the stack column.
-        assert_eq!(cstr(tcol0.name.as_ptr()), "name");
+        assert_eq!(tcol0.name_str(), "name");
         assert_eq!(tcol0.col_type, MDB_TEXT);
         // TEXT keeps the requested col_size verbatim.
         assert_eq!(tcol0.col_size, 30, "TEXT col_size should be the requested size");
@@ -83,7 +83,7 @@ fn test_create_temp_table_and_columns() {
         let cname1 = CString::new("id").unwrap();
         let mut tcol1: MdbColumn = std::mem::zeroed();
         mdb_fill_temp_col(&mut tcol1, cname1.as_ptr() as *mut c_char, 0, MDB_INT, 1);
-        assert_eq!(cstr(tcol1.name.as_ptr()), "id");
+        assert_eq!(tcol1.name_str(), "id");
         assert_eq!(tcol1.col_type, MDB_INT);
         assert_eq!(tcol1.col_size, 2, "INT col_size should be fixed size 2");
         assert_eq!(tcol1.is_fixed, 1);
@@ -103,14 +103,14 @@ fn test_create_temp_table_and_columns() {
         let stored1 = g_ptr_array_index((*table).columns, 1) as *mut MdbColumn;
         assert!(!stored0.is_null() && !stored1.is_null());
 
-        assert_eq!(cstr((*stored0).name.as_ptr()), "name");
+        assert_eq!((*stored0).name_str(), "name");
         assert_eq!((*stored0).col_type, MDB_TEXT);
         assert_eq!((*stored0).col_size, 30);
         assert_eq!((*stored0).is_fixed, 0);
         assert_eq!((*stored0).col_num, 0);
         assert_eq!((*stored0).var_col_num, 0);
 
-        assert_eq!(cstr((*stored1).name.as_ptr()), "id");
+        assert_eq!((*stored1).name_str(), "id");
         assert_eq!((*stored1).col_type, MDB_INT);
         assert_eq!((*stored1).col_size, 2);
         assert_eq!((*stored1).is_fixed, 1);

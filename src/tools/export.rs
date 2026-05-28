@@ -100,13 +100,10 @@ fn is_binary_type(x: c_int) -> bool {
     x == MDB_OLE || x == MDB_BINARY || x == MDB_REPID
 }
 
-/// Pure-Rust equivalent of `libc::strcmp(a, c"foo".as_ptr()) == 0`.
+/// Pure-Rust equivalent of `libc::strcmp(p, c"foo".as_ptr()) == 0`.
+/// Returns false if `p` is null.
 unsafe fn cstr_eq(p: *const c_char, expected: &[u8]) -> bool {
-    if p.is_null() {
-        return false;
-    }
-    let bytes = CStr::from_ptr(p).to_bytes();
-    bytes == expected
+    !p.is_null() && CStr::from_ptr(p).to_bytes() == expected
 }
 
 /// static char *escapes(char *s);
@@ -257,7 +254,7 @@ pub fn run(args: Args) -> i32 {
         /* Process options */
         if !quote_char.is_null() {
             quote_char = escapes(quote_char);
-        } else if !insert_dialect.is_null() && cstr_eq(insert_dialect, b"postgres") {
+        } else if cstr_eq(insert_dialect, b"postgres") {
             quote_char = g_strdup(c"'".as_ptr());
         } else {
             quote_char = g_strdup(c"\"".as_ptr());
@@ -368,7 +365,7 @@ pub fn run(args: Args) -> i32 {
                     if _i != 0 {
                         write_cstr(&mut outfile, delimiter);
                     }
-                    write_cstr(&mut outfile, (*col).name.as_ptr());
+                    write_cstr(&mut outfile, (*col).name().as_ptr());
                 }
                 write_cstr(&mut outfile, row_delimiter);
             }
@@ -388,7 +385,7 @@ pub fn run(args: Args) -> i32 {
                         for _i in 0..num_cols {
                             if _i > 0 { outfile.write_all(b", ").ok(); }
                             col = g_ptr_array_index(columns, _i as usize) as *mut MdbColumn;
-                            quoted_name = ((*(*mdb).default_backend).quote_schema_name.unwrap())(std::ptr::null(), (*col).name.as_ptr());
+                            quoted_name = ((*(*mdb).default_backend).quote_schema_name.unwrap())(std::ptr::null(), (*col).name().as_ptr());
                             quoted_name = mdb_normalise_and_replace(mdb, &mut quoted_name);
                             write_cstr(&mut outfile, quoted_name);
                             g_free(quoted_name as *mut c_void);
@@ -448,7 +445,7 @@ pub fn run(args: Args) -> i32 {
                         for _i in 0..num_cols {
                             if _i > 0 { outfile.write_all(b", ").ok(); }
                             col = g_ptr_array_index(columns, _i as usize) as *mut MdbColumn;
-                            quoted_name = ((*(*mdb).default_backend).quote_schema_name.unwrap())(std::ptr::null(), (*col).name.as_ptr());
+                            quoted_name = ((*(*mdb).default_backend).quote_schema_name.unwrap())(std::ptr::null(), (*col).name().as_ptr());
                             quoted_name = mdb_normalise_and_replace(mdb, &mut quoted_name);
                             write_cstr(&mut outfile, quoted_name);
                             g_free(quoted_name as *mut c_void);

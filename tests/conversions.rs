@@ -424,7 +424,7 @@ fn test_real_products_unitprice() {
         let mut price_idx = None;
         for i in 0..ncols {
             let c = g_ptr_array_index(cols, i) as *mut MdbColumn;
-            let name = CStr::from_ptr((*c).name.as_ptr()).to_string_lossy().into_owned();
+            let name = (*c).name_str();
             if name == "UnitPrice" {
                 assert_eq!((*c).col_type, MDB_MONEY, "UnitPrice should be MDB_MONEY");
                 price_idx = Some(i);

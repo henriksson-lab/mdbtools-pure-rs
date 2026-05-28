@@ -110,7 +110,7 @@ fn test_accdb_all_user_tables() {
             if mdb_is_system_table(entry) != 0 {
                 continue;
             }
-            let name = cstr((*entry).object_name.as_ptr());
+            let name = (*entry).name_str().into_owned();
             let table = mdb_read_table(entry);
             assert!(!table.is_null(), "read_table failed for `{name}`");
             let cols = mdb_read_columns(table);
@@ -161,7 +161,7 @@ fn test_accdb_asset_items_table() {
         let mut colmeta: Vec<(String, c_int)> = Vec::new();
         for i in 0..ncols {
             let c = g_ptr_array_index(cols, i) as *mut MdbColumn;
-            let cname = cstr((*c).name.as_ptr());
+            let cname = (*c).name_str().into_owned();
             // Every column must have a non-empty name (Unicode-decoded).
             assert!(!cname.is_empty(), "column {i} has empty name");
             colmeta.push((cname, (*c).col_type));
@@ -232,7 +232,7 @@ fn test_accdb_sql() {
         let mut direct_colnames: Vec<String> = Vec::new();
         for i in 0..direct_ncols {
             let c = g_ptr_array_index(cols, i) as *mut MdbColumn;
-            direct_colnames.push(cstr((*c).name.as_ptr()));
+            direct_colnames.push((*c).name_str().into_owned());
         }
         let direct_rows = read_all_rows(table, (*table).num_rows as usize + 100);
         mdb_close(mdb);
@@ -330,7 +330,7 @@ fn test_accdb_version_and_unicode() {
         let mut saw_asset_items = false;
         for i in 0..(*catalog).len {
             let entry = g_ptr_array_index(catalog, i as usize) as *mut MdbCatalogEntry;
-            let name = cstr((*entry).object_name.as_ptr());
+            let name = (*entry).name_str().into_owned();
             assert!(!name.is_empty(), "catalog entry {i} has empty name");
             if name == "Asset Items" {
                 saw_asset_items = true;

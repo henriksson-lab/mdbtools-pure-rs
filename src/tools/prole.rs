@@ -3,7 +3,7 @@
 //! Ported from `mdbtools/src/util/prole.c`.
 //! C usage: `prole <file> <table.column> [sargs]`.
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::io::Write;
 use std::os::raw::{c_char, c_int, c_void};
 
@@ -14,35 +14,12 @@ use crate::libmdb::data::*;
 use crate::libmdb::sargs::*;
 use crate::libmdb::dump::*;
 
-/// Find the first occurrence of `needle` byte in a NUL-terminated C buffer.
-/// Returns a pointer to the byte, or null if not found before the NUL.
-unsafe fn cstr_chr(s: *mut c_char, needle: u8) -> *mut c_char {
-    let mut p = s;
-    loop {
-        let c = *p as u8;
-        if c == needle {
-            return p;
-        }
-        if c == 0 {
-            return std::ptr::null_mut();
-        }
-        p = p.add(1);
+/// strcpy(dst, src): copy src bytes plus NUL terminator into dst.
+fn cstr_cpy(dst: &mut [c_char], src: &[u8]) {
+    for (i, &b) in src.iter().enumerate() {
+        dst[i] = b as c_char;
     }
-}
-
-/// strlen of a NUL-terminated C string.
-unsafe fn cstr_len(p: *const c_char) -> usize {
-    let mut n = 0usize;
-    while *p.add(n) != 0 {
-        n += 1;
-    }
-    n
-}
-
-/// strcpy(dst, src): copy src bytes including the NUL terminator into dst.
-unsafe fn cstr_cpy(dst: *mut c_char, src: *const c_char) {
-    let n = cstr_len(src);
-    std::ptr::copy_nonoverlapping(src as *const u8, dst as *mut u8, n + 1);
+    dst[src.len()] = 0;
 }
 
 /// Slice view of a NUL-terminated C string. Returns "(null)" bytes for null
@@ -51,8 +28,7 @@ unsafe fn cstr_slice<'a>(p: *const c_char) -> &'a [u8] {
     if p.is_null() {
         return b"(null)";
     }
-    let len = cstr_len(p);
-    std::slice::from_raw_parts(p as *const u8, len)
+    CStr::from_ptr(p).to_bytes()
 }
 
 /// Hand-rolled destructive strtok: scans `*state` for the first byte equal to
@@ -113,20 +89,23 @@ pub fn run(args: Args) -> i32 {
         });
 
         let mdb = mdb_open(c_database.as_ptr() as *mut c_char, MdbFileFlags::MDB_NOFLAGS);
-        let dot = cstr_chr(c_tabcol.as_mut_ptr() as *mut c_char, b'.');
+        let dot_off = c_tabcol.iter().position(|&b| b == b'.');
         let sargname: *mut c_char = match c_sargs_owned.as_mut() {
             Some(v) => v.as_mut_ptr() as *mut c_char,
             None => std::ptr::null_mut(),
         };
 
-        if dot.is_null() {
-            // C: fprintf(stderr, "Usage: %s <file> <table.column> [sarg]\n", argv[0]);
-            eprintln!("Usage: prole <file> <table.column> [sarg]");
-            std::process::exit(1);
-        }
+        let dot_off = match dot_off {
+            Some(o) => o,
+            None => {
+                // C: fprintf(stderr, "Usage: %s <file> <table.column> [sarg]\n", argv[0]);
+                eprintln!("Usage: prole <file> <table.column> [sarg]");
+                std::process::exit(1);
+            }
+        };
         let tabname = c_tabcol.as_mut_ptr() as *mut c_char;
-        *dot = b'\0' as c_char;
-        let colname = dot.add(1);
+        c_tabcol[dot_off] = 0;
+        let colname = tabname.add(dot_off + 1);
 
         let table = mdb_read_table_by_name(mdb, tabname, MDB_TABLE);
 
@@ -169,7 +148,7 @@ unsafe fn dump_ole(table: *mut MdbTableDef, colname: *mut c_char, sargname: *mut
 
         sarg.op = MDB_EQUAL; /* only support = for now, sorry */
         if !sargval.is_null() {
-            cstr_cpy(sarg.value.s.as_mut_ptr(), sargval);
+            cstr_cpy(&mut sarg.value.s, CStr::from_ptr(sargval).to_bytes());
         }
         mdb_add_sarg_by_name(table, sargcol, &mut sarg);
     }

@@ -56,7 +56,7 @@ fn test_catalog_table_names() {
         assert!(len > 0, "catalog is empty");
         for i in 0..len {
             let entry = g_ptr_array_index(catalog, i as usize) as *mut MdbCatalogEntry;
-            let name = cstr_to_string((*entry).object_name.as_ptr());
+            let name = (*entry).name_str().into_owned();
             names.push(name);
         }
 
@@ -92,7 +92,7 @@ fn test_read_columns() {
         let mut colnames = Vec::new();
         for i in 0..ncols {
             let col = g_ptr_array_index(cols, i as usize) as *mut MdbColumn;
-            colnames.push(cstr_to_string((*col).name.as_ptr()));
+            colnames.push((*col).name_str().into_owned());
         }
         eprintln!("Customers columns ({ncols}): {:?}", colnames);
         assert!(

@@ -10,7 +10,8 @@ use crate::libmdb::file::{mdb_read_pg, mdb_get_byte, mdb_get_int16, mdb_get_int3
 use crate::libmdb::data::mdb_find_pg_row;
 use crate::libmdb::index::{mdb_read_indices, mdb_free_indices, mdb_index_dump};
 use crate::libmdb::iconv::mdb_unicode2ascii;
-use crate::libmdb::options::{mdb_get_option, mdb_debug};
+use crate::libmdb::options::mdb_get_option;
+use crate::mdb_debug;
 use crate::libmdb::dump::mdb_buffer_dump;
 use crate::libmdb::backend::mdb_get_colbacktype_string;
 use crate::libmdb::props::mdb_dump_props;
@@ -23,57 +24,32 @@ unsafe fn g_memdup2(src: *const c_void, len: usize) -> *mut c_void {
     g_memdup(src, len)
 }
 
-/// `strcasecmp(s1, s2)` — case-insensitive ASCII compare.
-unsafe fn ascii_strcasecmp(s1: *const c_char, s2: *const c_char) -> c_int {
-    let mut a = s1 as *const u8;
-    let mut b = s2 as *const u8;
-    loop {
-        let ca = (*a).to_ascii_lowercase();
-        let cb = (*b).to_ascii_lowercase();
-        if ca != cb {
-            return ca as c_int - cb as c_int;
-        }
-        if ca == 0 {
-            return 0;
-        }
-        a = a.add(1);
-        b = b.add(1);
-    }
+/// `strcasecmp(s1, s2)` — case-insensitive ASCII equality.
+fn ascii_str_eq_ignore_case(s1: &CStr, s2: &CStr) -> bool {
+    s1.to_bytes().eq_ignore_ascii_case(s2.to_bytes())
 }
 
 /// `strcmp` for NUL-terminated C strings.
-unsafe fn cstr_eq(a: *const c_char, b: *const c_char) -> bool {
-    let mut p = a as *const u8;
-    let mut q = b as *const u8;
-    loop {
-        if *p != *q {
-            return false;
-        }
-        if *p == 0 {
-            return true;
-        }
-        p = p.add(1);
-        q = q.add(1);
-    }
+fn cstr_eq(a: &CStr, b: &CStr) -> bool {
+    a == b
 }
 
 /// `snprintf(dst, dst_len, "%s", src)` — copy C-string `src` into the
-/// fixed-size buffer with NUL termination.
-unsafe fn copy_cstr_into(dst: *mut c_char, dst_len: usize, src: *const c_char) {
-    if dst_len == 0 || dst.is_null() {
+/// destination buffer with NUL termination, never overflowing.
+fn copy_cstr_into(dst: &mut [u8], src: Option<&CStr>) {
+    if dst.is_empty() {
         return;
     }
-    let n = if src.is_null() {
-        0
+    let n = if let Some(src) = src {
+        let bytes = src.to_bytes();
+        let cap = dst.len() - 1;
+        let n = bytes.len().min(cap);
+        dst[..n].copy_from_slice(&bytes[..n]);
+        n
     } else {
-        let mut k = 0usize;
-        while k + 1 < dst_len && *src.add(k) != 0 {
-            *dst.add(k) = *src.add(k);
-            k += 1;
-        }
-        k
+        0
     };
-    *dst.add(n) = 0;
+    dst[n] = 0;
 }
 
 /// IS_JET3(mdb) macro
@@ -104,11 +80,8 @@ pub unsafe fn mdb_alloc_tabledef(entry: *mut MdbCatalogEntry) -> *mut MdbTableDe
     let t = &mut *table;
     t.entry = entry;
     let entry_ref = &*entry;
-    copy_cstr_into(
-        t.name.as_mut_ptr(),
-        std::mem::size_of_val(&t.name),
-        entry_ref.object_name.as_ptr(),
-    );
+    let dst = std::slice::from_raw_parts_mut(t.name.as_mut_ptr() as *mut u8, t.name.len());
+    copy_cstr_into(dst, Some(entry_ref.name()));
 
     table
 }
@@ -212,15 +185,13 @@ pub unsafe fn mdb_read_table(entry: *mut MdbCatalogEntry) -> *mut MdbTableDef {
             let mut lock = stdout.lock();
             mdb_buffer_dump(&mut lock, buf, row_start as std::os::raw::c_long, t.map_sz);
         }
-        mdb_debug(
+        mdb_debug!(
             MDB_DEBUG_USAGE,
-            c"usage map found on page %ld row %d start %d len %d".as_ptr() as *mut c_char,
-            &[
-                (pg_row >> 8) as *const c_void,
-                (pg_row & 0xff) as *const c_void,
-                row_start as *const c_void,
-                t.map_sz as *const c_void,
-            ],
+            "usage map found on page {} row {} start {} len {}",
+            pg_row >> 8,
+            pg_row & 0xff,
+            row_start,
+            t.map_sz
         );
     }
 
@@ -244,15 +215,13 @@ pub unsafe fn mdb_read_table(entry: *mut MdbCatalogEntry) -> *mut MdbTableDef {
             (buf as *mut c_char).add(row_start as usize) as *const c_void,
             t.freemap_sz,
         ) as *mut std::os::raw::c_uchar;
-        mdb_debug(
+        mdb_debug!(
             MDB_DEBUG_USAGE,
-            c"free map found on page %ld row %d start %d len %d\n".as_ptr() as *mut c_char,
-            &[
-                (pg_row >> 8) as *const c_void,
-                (pg_row & 0xff) as *const c_void,
-                row_start as *const c_void,
-                t.freemap_sz as *const c_void,
-            ],
+            "free map found on page {} row {} start {} len {}",
+            pg_row >> 8,
+            pg_row & 0xff,
+            row_start,
+            t.freemap_sz
         );
 
         t.first_data_pg =
@@ -278,7 +247,7 @@ pub unsafe fn mdb_read_table_by_name(mdb: *mut MdbHandle, table_name: *mut gchar
     let mdb_ref = &*mdb;
     for i in 0..mdb_ref.num_catalog {
         let entry = g_ptr_array_index(mdb_ref.catalog, i as usize) as *mut MdbCatalogEntry;
-        if ascii_strcasecmp((*entry).object_name.as_ptr(), table_name) == 0 {
+        if ascii_str_eq_ignore_case((*entry).name(), CStr::from_ptr(table_name)) {
             return mdb_read_table(entry);
         }
     }
@@ -513,7 +482,7 @@ pub unsafe fn mdb_read_columns(table: *mut MdbTableDef) -> *mut GPtrArray {
             let pc = &mut *pcol;
             for j in 0..(*allprops).len {
                 let props = g_ptr_array_index(allprops, j as usize) as *mut MdbProperties;
-                if !(*props).name.is_null() && cstr_eq((*props).name, pc.name.as_ptr()) {
+                if !(*props).name.is_null() && cstr_eq(CStr::from_ptr((*props).name), pc.name()) {
                     pc.props = props;
                     break;
                 }
@@ -560,7 +529,7 @@ pub unsafe fn mdb_table_dump(entry: *mut MdbCatalogEntry, outfile: &mut dyn Writ
         col = g_ptr_array_index(t.columns, i as usize) as *mut MdbColumn;
         let c = &*col;
 
-        let name_s = CStr::from_ptr(c.name.as_ptr()).to_string_lossy();
+        let name_s = c.name_str();
         let type_p = mdb_get_colbacktype_string(col);
         let type_s = if type_p.is_null() {
             std::borrow::Cow::Borrowed("")
@@ -642,5 +611,5 @@ pub unsafe fn mdb_col_get_prop(col: *const MdbColumn, key: *const gchar) -> *con
 /// int mdb_col_is_shortdate(const MdbColumn *col)
 pub unsafe fn mdb_col_is_shortdate(col: *const MdbColumn) -> c_int {
     let format = mdb_col_get_prop(col, c"Format".as_ptr());
-    (!format.is_null() && cstr_eq(format, c"Short Date".as_ptr())) as c_int
+    (!format.is_null() && cstr_eq(CStr::from_ptr(format), c"Short Date")) as c_int
 }

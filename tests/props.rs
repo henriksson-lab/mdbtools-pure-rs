@@ -223,7 +223,7 @@ fn test_table_and_column_props_well_formed() {
         let mut cols_with_props = 0usize;
         for i in 0..ncols {
             let col = g_ptr_array_index(cols, i) as *mut MdbColumn;
-            let cname = cstr((*col).name.as_ptr());
+            let cname = (*col).name_str().into_owned();
             if (*col).props.is_null() {
                 continue;
             }
@@ -260,7 +260,7 @@ fn test_table_and_column_props_well_formed() {
         // Concrete checks on the CustomerID column (stable in nwind.mdb).
         let cid = (0..ncols)
             .map(|i| g_ptr_array_index(cols, i) as *mut MdbColumn)
-            .find(|c| cstr((**c).name.as_ptr()) == "CustomerID")
+            .find(|c| (**c).name_str() == "CustomerID")
             .expect("CustomerID column not found");
         assert!(!(*cid).props.is_null(), "CustomerID has no props");
         let caption = mdb_col_get_prop(cid, c"Caption".as_ptr());

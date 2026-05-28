@@ -5,19 +5,10 @@ use crate::libmdb::file::{mdb_clone_handle, mdb_read_pg, mdb_get_byte, mdb_get_i
 use crate::libmdb::data::mdb_find_row;
 use crate::libmdb::dump::mdb_buffer_dump_stdout as mdb_buffer_dump;
 use crate::libmdb::options::mdb_get_option;
+use crate::mdb_debug;
 use crate::libmdb::rc4::mdbi_rc4;
 use crate::libmdb::index::{mdb_index_find_row, mdb_index_page_reset, mdb_index_find_next_on_page, mdb_index_swap_n, mdb_index_pack_bitmap};
 use crate::libmdb::map::mdb_map_find_next_freepage;
-
-/// Translation of the C `mdb_debug(klass, fmt, ...)` helper, which only emits
-/// output when the matching debug option is enabled (and DEBUG was compiled in).
-macro_rules! mdb_debug {
-    ($klass:expr, $($arg:tt)*) => {
-        if mdb_get_option($klass as std::os::raw::c_ulong) != 0 {
-            eprintln!($($arg)*);
-        }
-    };
-}
 
 /// IS_JET3(mdb) macro
 ///
@@ -293,7 +284,7 @@ pub unsafe fn mdb_crack_row(table: *mut MdbTableDef, row_start: c_int, row_size:
         }
         if (*fields.add(i as usize)).start.wrapping_add((*fields.add(i as usize)).siz) as usize > row_start as usize + row_size {
             eprintln!("warning: Invalid data location detected in mdb_crack_row. Table:{} Column:{}",
-                std::ffi::CStr::from_ptr((*table).name.as_ptr()).to_string_lossy(), i);
+                (*table).name_str(), i);
             return -1;
         }
     }
@@ -558,7 +549,7 @@ pub unsafe fn mdb_update_indexes(table: *mut MdbTableDef, num_fields: c_int, fie
         let idx: *mut MdbIndex = g_ptr_array_index(indices, i as usize) as *mut MdbIndex;
         let idx_ref: &MdbIndex = &*idx;
         mdb_debug!(MDB_DEBUG_WRITE, "Updating {} ({}).",
-            std::ffi::CStr::from_ptr(idx_ref.name.as_ptr()).to_string_lossy(), idx_ref.index_type);
+            idx_ref.name_str(), idx_ref.index_type);
         if idx_ref.index_type == 1 {
             mdb_update_index(table, idx, num_fields as c_uint, fields, pgnum, rownum);
         }

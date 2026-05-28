@@ -51,7 +51,7 @@ unsafe fn open_table(name: &str) -> (*mut MdbHandle, *mut MdbTableDef) {
 unsafe fn find_index(table: *mut MdbTableDef, name: &str) -> *mut MdbIndex {
     for i in 0..(*table).num_idxs {
         let idx = g_ptr_array_index((*table).indices, i as usize) as *mut MdbIndex;
-        if cstr((*idx).name.as_ptr()) == name {
+        if (*idx).name_str() == name {
             return idx;
         }
     }
@@ -96,14 +96,14 @@ fn test_read_indices_metadata() {
                 // Real indexes (type 0/1) have keys and a root page; type-2
                 // relationship pseudo-indexes carry no keys.
                 if (*idx).index_type != 2 {
-                    assert!(nkeys >= 1, "{tname}: real index '{}' has no keys", cstr((*idx).name.as_ptr()));
-                    assert!((*idx).first_pg != 0, "{tname}: real index '{}' has first_pg 0", cstr((*idx).name.as_ptr()));
+                    assert!(nkeys >= 1, "{tname}: real index '{}' has no keys", (*idx).name_str());
+                    assert!((*idx).first_pg != 0, "{tname}: real index '{}' has first_pg 0", (*idx).name_str());
                     // each key column number is 1-based within the table cols
                     for k in 0..nkeys as usize {
                         let kc = (*idx).key_col_num[k];
                         assert!(kc >= 1 && (kc as u32) <= (*table).num_cols,
                             "{tname}: index '{}' key_col_num[{k}]={kc} out of range",
-                            cstr((*idx).name.as_ptr()));
+                            (*idx).name_str());
                     }
                 }
             }
@@ -141,7 +141,7 @@ fn test_customers_primarykey_is_customerid() {
         assert!(!pk.is_null());
         let col = g_ptr_array_index((*table).columns, ((*pk).key_col_num[0] - 1) as usize)
             as *mut MdbColumn;
-        assert_eq!(cstr((*col).name.as_ptr()), "CustomerID");
+        assert_eq!((*col).name_str(), "CustomerID");
         mdb_close(mdb);
     }
 }
@@ -254,7 +254,7 @@ unsafe fn fetch_all(table: *mut MdbTableDef) -> Vec<Vec<String>> {
 unsafe fn col_index(table: *mut MdbTableDef, name: &str) -> usize {
     for i in 0..(*table).num_cols as usize {
         let col = g_ptr_array_index((*table).columns, i) as *mut MdbColumn;
-        if cstr((*col).name.as_ptr()) == name {
+        if (*col).name_str() == name {
             return i;
         }
     }

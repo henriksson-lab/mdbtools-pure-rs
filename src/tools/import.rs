@@ -196,27 +196,29 @@ unsafe fn free_values(fields: *mut MdbField, num_fields: c_int) {
     }
 }
 
-/// Parse leading signed hex digits and return (value, position_of_first_unparsed_byte).
-unsafe fn strtol_hex(s: *const c_char) -> (i64, *const c_char) {
-    let mut p = s;
+/// Parse leading signed hex digits and return (value, offset_of_first_unparsed_byte).
+/// Caller passes a slice including the trailing NUL; the returned offset stops at NUL
+/// or at the first non-hex byte (whichever comes first).
+fn strtol_hex(s: &[u8]) -> (i64, usize) {
+    let mut i = 0usize;
     // Skip whitespace.
-    while *p != 0 && (*p as u8).is_ascii_whitespace() {
-        p = p.add(1);
+    while i < s.len() && s[i] != 0 && s[i].is_ascii_whitespace() {
+        i += 1;
     }
     let mut neg = false;
-    if *p as u8 == b'-' {
+    if i < s.len() && s[i] == b'-' {
         neg = true;
-        p = p.add(1);
-    } else if *p as u8 == b'+' {
-        p = p.add(1);
+        i += 1;
+    } else if i < s.len() && s[i] == b'+' {
+        i += 1;
     }
     // Optional 0x/0X prefix.
-    if *p as u8 == b'0' && (*p.add(1) as u8 == b'x' || *p.add(1) as u8 == b'X') {
-        p = p.add(2);
+    if i + 1 < s.len() && s[i] == b'0' && (s[i + 1] == b'x' || s[i + 1] == b'X') {
+        i += 2;
     }
     let mut v: i64 = 0;
-    while *p != 0 {
-        let c = *p as u8;
+    while i < s.len() && s[i] != 0 {
+        let c = s[i];
         let d = if c.is_ascii_digit() {
             (c - b'0') as i64
         } else if (b'a'..=b'f').contains(&c) {
@@ -227,9 +229,9 @@ unsafe fn strtol_hex(s: *const c_char) -> (i64, *const c_char) {
             break;
         };
         v = v.saturating_mul(16).saturating_add(d);
-        p = p.add(1);
+        i += 1;
     }
-    if neg { (-v, p) } else { (v, p) }
+    (if neg { -v } else { v }, i)
 }
 
 /// int convert_field(MdbColumn *col, char *s, MdbField *field)
@@ -243,17 +245,13 @@ unsafe fn convert_field(col: *mut MdbColumn, s: *mut c_char, field: *mut MdbFiel
     match col_ref.col_type {
         MDB_TEXT => {
             field_ref.value = g_strdup(s) as *mut c_void;
-            // strlen(s) — count to NUL.
-            let mut n = 0usize;
-            while *s.add(n) != 0 {
-                n += 1;
-            }
-            field_ref.siz = n as c_int;
+            field_ref.siz = CStr::from_ptr(s).to_bytes().len() as c_int;
         }
         MDB_BYTE => {
-            let (v, end) = strtol_hex(s);
+            let s_bytes = CStr::from_ptr(s).to_bytes_with_nul();
+            let (v, end) = strtol_hex(s_bytes);
             any.i = v as c_int;
-            if *end != 0 {
+            if s_bytes[end] != 0 {
                 return 1;
             }
             field_ref.siz = mdb_col_fixed_size(col);
@@ -261,9 +259,10 @@ unsafe fn convert_field(col: *mut MdbColumn, s: *mut c_char, field: *mut MdbFiel
             *(field_ref.value as *mut std::os::raw::c_uchar) = any.i as std::os::raw::c_uchar;
         }
         MDB_INT => {
-            let (v, end) = strtol_hex(s);
+            let s_bytes = CStr::from_ptr(s).to_bytes_with_nul();
+            let (v, end) = strtol_hex(s_bytes);
             any.i = v as c_int;
-            if *end != 0 {
+            if s_bytes[end] != 0 {
                 return 1;
             }
             field_ref.siz = mdb_col_fixed_size(col);
@@ -271,9 +270,10 @@ unsafe fn convert_field(col: *mut MdbColumn, s: *mut c_char, field: *mut MdbFiel
             mdb_put_int16(field_ref.value, 0, any.i as guint32);
         }
         MDB_LONGINT => {
-            let (v, end) = strtol_hex(s);
+            let s_bytes = CStr::from_ptr(s).to_bytes_with_nul();
+            let (v, end) = strtol_hex(s_bytes);
             any.i = v as c_int;
-            if *end != 0 {
+            if s_bytes[end] != 0 {
                 return 1;
             }
             field_ref.siz = mdb_col_fixed_size(col);
@@ -320,11 +320,7 @@ unsafe fn prep_row(
         if s.is_null() {
             break;
         }
-        // strlen(s)
-        let mut slen: usize = 0;
-        while *s.add(slen) != 0 {
-            slen += 1;
-        }
+        let slen = CStr::from_ptr(s).to_bytes().len();
         if slen == 0 {
             i += 1;
             continue;

@@ -3,6 +3,7 @@
 use std::os::raw::{c_char, c_int, c_uchar, c_uint};
 use crate::mdbtools::*;
 use crate::libmdb::fakeglib::g_malloc;
+use crate::libmdb::data::take_cstr_to_string;
 
 pub const MAX_MONEY_PRECISION: usize = 20;
 pub const MAX_NUMERIC_PRECISION: usize = 40;
@@ -164,4 +165,16 @@ unsafe fn array_to_string(array: &[c_uchar], len: usize, scale: c_uint, neg: c_i
     out[j] = b'\0' as c_char;
 
     s
+}
+
+/// Like `mdb_money_to_string`, but returns the formatted text as an owned
+/// Rust `String`. No `g_free` needed.
+pub unsafe fn mdb_money_string(mdb: *mut MdbHandle, start: c_int) -> String {
+    take_cstr_to_string(mdb_money_to_string(mdb, start))
+}
+
+/// Like `mdb_numeric_to_string`, but returns the formatted text as an owned
+/// Rust `String`. No `g_free` needed.
+pub unsafe fn mdb_numeric_string(mdb: *mut MdbHandle, start: c_int, scale: c_int, prec: c_int) -> String {
+    take_cstr_to_string(mdb_numeric_to_string(mdb, start, scale, prec))
 }

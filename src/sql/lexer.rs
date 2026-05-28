@@ -8,6 +8,7 @@
 //! the flex "longest match, earliest rule on tie" semantics by hand.
 
 use crate::libmdb::fakeglib::*;
+use std::ffi::CStr;
 use std::os::raw::{c_char, c_int};
 
 /* ------------------------------------------------------------------ */
@@ -137,14 +138,11 @@ impl Lexer {
     /// Equivalent to `yylex_init` + `yy_scan_string`: build a scanner over a
     /// copy of `str` (a C string).
     pub unsafe fn new(str: *const c_char) -> Lexer {
-        let mut buf: Vec<u8> = Vec::new();
-        if !str.is_null() {
-            let mut p = str;
-            while *p != 0 {
-                buf.push(*p as u8);
-                p = p.add(1);
-            }
-        }
+        let mut buf: Vec<u8> = if str.is_null() {
+            Vec::new()
+        } else {
+            CStr::from_ptr(str).to_bytes().to_vec()
+        };
         buf.push(0); // keep a NUL sentinel
         Lexer { buf, pos: 0 }
     }

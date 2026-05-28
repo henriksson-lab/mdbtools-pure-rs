@@ -1,26 +1,19 @@
 //! Translation of `src/libmdb/like.c`
 
+use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_void};
 use crate::libmdb::options::*;
 use crate::libmdb::fakeglib::*;
+use crate::mdb_debug;
 use crate::mdbtools::MDB_DEBUG_LIKE;
 
-/// Inline strlen replacement: byte loop scanning until NUL.
+/// strncmp-like compare over byte slices: stops at first NUL or after `n`
+/// bytes, returning a C-`strncmp`-shaped int (`0` on equal-prefix).
 #[inline]
-unsafe fn r_strlen(p: *const c_char) -> usize {
-    let mut n = 0usize;
-    while *p.add(n) != 0 {
-        n += 1;
-    }
-    n
-}
-
-/// Inline strncmp replacement.
-#[inline]
-unsafe fn r_strncmp(a: *const c_char, b: *const c_char, n: usize) -> c_int {
+fn r_strncmp_bytes(a: &[u8], b: &[u8], n: usize) -> c_int {
     for i in 0..n {
-        let ca = *a.add(i) as u8;
-        let cb = *b.add(i) as u8;
+        let ca = *a.get(i).unwrap_or(&0);
+        let cb = *b.get(i).unwrap_or(&0);
         if ca != cb {
             return ca as c_int - cb as c_int;
         }
@@ -39,10 +32,11 @@ unsafe fn r_strncmp(a: *const c_char, b: *const c_char, n: usize) -> c_int {
 ///
 /// Returns: 1 if the string matches, 0 if the string does not match.
 pub unsafe fn mdb_like_cmp(s: *mut c_char, r: *mut c_char) -> c_int {
-    mdb_debug(
+    mdb_debug!(
         MDB_DEBUG_LIKE,
-        b"comparing %s and %s\0".as_ptr() as *mut c_char,
-        &[s as *const c_void, r as *const c_void],
+        "comparing {} and {}",
+        CStr::from_ptr(s).to_string_lossy(),
+        CStr::from_ptr(r).to_string_lossy()
     );
     match *r.add(0) as u8 {
         b'\0' => (*s.add(0) == 0) as c_int,
@@ -54,7 +48,8 @@ pub unsafe fn mdb_like_cmp(s: *mut c_char, r: *mut c_char) -> c_int {
             /* skip any number of characters */
             /* the strlen(s)+1 is important so the next call can */
             /* if there are trailing characters */
-            for i in 0..r_strlen(s) + 1 {
+            let slen = CStr::from_ptr(s).to_bytes().len();
+            for i in 0..slen + 1 {
                 if mdb_like_cmp(s.add(i), r.add(1)) != 0 {
                     return 1;
                 }
@@ -62,33 +57,30 @@ pub unsafe fn mdb_like_cmp(s: *mut c_char, r: *mut c_char) -> c_int {
             0
         }
         _ => {
-            let rlen = r_strlen(r);
-            let rslice = std::slice::from_raw_parts(r as *const u8, rlen);
+            let rslice = CStr::from_ptr(r).to_bytes();
+            let rlen = rslice.len();
             let i = rslice
                 .iter()
                 .position(|&c| c == b'_' || c == b'%')
                 .unwrap_or(rlen);
-            if r_strncmp(s, r, i) != 0 {
+            let sslice = CStr::from_ptr(s).to_bytes();
+            if r_strncmp_bytes(sslice, rslice, i) != 0 {
                 0
             } else {
-                mdb_debug(
+                mdb_debug!(
                     MDB_DEBUG_LIKE,
-                    b"at pos %d comparing %s and %s\0".as_ptr() as *mut c_char,
-                    &[
-                        i as *const c_void,
-                        s.add(i) as *const c_void,
-                        r.add(i) as *const c_void,
-                    ],
+                    "at pos {} comparing {} and {}",
+                    i,
+                    CStr::from_ptr(s.add(i)).to_string_lossy(),
+                    CStr::from_ptr(r.add(i)).to_string_lossy()
                 );
                 let ret = mdb_like_cmp(s.add(i), r.add(i));
-                mdb_debug(
+                mdb_debug!(
                     MDB_DEBUG_LIKE,
-                    b"returning %d (%s and %s)\0".as_ptr() as *mut c_char,
-                    &[
-                        ret as usize as *const c_void,
-                        s.add(i) as *const c_void,
-                        r.add(i) as *const c_void,
-                    ],
+                    "returning {} ({} and {})",
+                    ret,
+                    CStr::from_ptr(s.add(i)).to_string_lossy(),
+                    CStr::from_ptr(r.add(i)).to_string_lossy()
                 );
                 ret
             }

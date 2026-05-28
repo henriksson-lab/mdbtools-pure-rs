@@ -1,3 +1,4 @@
+use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_uchar};
 use crate::mdbtools::*;
 use crate::libmdb::fakeglib::*;
@@ -10,14 +11,6 @@ use crate::libmdb::data::mdb_col_fixed_size;
 use crate::libmdb::iconv::mdb_unicode2ascii;
 use crate::libmdb::sargs::{mdb_test_sarg, mdb_test_string};
 use crate::libmdb::options::mdb_get_option;
-
-/// Inline strlen of a NUL-terminated C string.
-#[inline]
-unsafe fn r_strlen(p: *const c_char) -> usize {
-    let mut n = 0usize;
-    while *p.add(n) != 0 { n += 1; }
-    n
-}
 
 /// `IS_JET3(mdb)` macro: `mdb->f->jet_version==MDB_VER_JET3`
 ///
@@ -254,7 +247,7 @@ pub unsafe fn mdb_read_indices(table: *mut MdbTableDef) -> *mut GPtrArray {
                     eprintln!(
                         "CRITICAL: can't find column with internal id {} in index {}",
                         col_num,
-                        std::ffi::CStr::from_ptr((*pidx).name.as_ptr()).to_string_lossy()
+                        (*pidx).name_str()
                     );
                     cur_pos += 1;
                     continue;
@@ -290,7 +283,7 @@ pub unsafe fn mdb_read_indices(table: *mut MdbTableDef) -> *mut GPtrArray {
 
 /// void mdb_index_hash_text(MdbHandle *mdb, char *text, char *hash)
 pub unsafe fn mdb_index_hash_text(mdb: *mut MdbHandle, text: *mut c_char, hash: *mut c_char) {
-    let len: std::os::raw::c_uint = r_strlen(text) as std::os::raw::c_uint;
+    let len: std::os::raw::c_uint = CStr::from_ptr(text).to_bytes().len() as std::os::raw::c_uint;
     let transtbl: *const c_char;
 
     if !IS_JET3(&*mdb) {
@@ -379,7 +372,7 @@ pub unsafe fn mdb_index_test_sargs(
          * This will go away eventually
          */
         if (*col).col_type == MDB_TEXT {
-            c_len = r_strlen(buf) as c_int;
+            c_len = CStr::from_ptr(buf).to_bytes().len() as c_int;
         } else {
             c_len = (*col).col_size;
         }
@@ -930,7 +923,7 @@ pub unsafe fn mdb_index_dump(table: *mut MdbTableDef, idx: *mut MdbIndex) {
     println!("index number     {}", idx_ref.index_num);
     println!(
         "index name       {}",
-        std::ffi::CStr::from_ptr(idx_ref.name.as_ptr()).to_string_lossy()
+        idx_ref.name_str()
     );
     println!("index first page {}", idx_ref.first_pg);
     println!("index rows       {}", idx_ref.num_rows);
@@ -943,7 +936,7 @@ pub unsafe fn mdb_index_dump(table: *mut MdbTableDef, idx: *mut MdbIndex) {
             as *mut MdbColumn;
         println!(
             "Column {}({}) Sorted {} Unique: {}",
-            std::ffi::CStr::from_ptr((*col).name.as_ptr()).to_string_lossy(),
+            (*col).name_str(),
             idx_ref.key_col_num[i as usize],
             if idx_ref.key_col_order[i as usize] as c_int == MDB_ASC {
                 "ascending"

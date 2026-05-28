@@ -25,6 +25,7 @@
 //! mirrors what `mdb_open` writes before `mdb_iconv_init` runs and what the C
 //! code checked for in `mdb_iconv_close`.
 
+use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_void};
 use crate::mdbtools::*;
 use crate::libmdb::fakeglib::*;
@@ -482,11 +483,7 @@ pub unsafe fn mdb_ascii2unicode(mdb: *mut MdbHandle, src: *const c_char, slen: u
         slen
     } else {
         // strlen equivalent for a NUL-terminated source.
-        let mut n = 0usize;
-        while *src.add(n) != 0 {
-            n += 1;
-        }
-        n
+        CStr::from_ptr(src).to_bytes().len()
     };
 
     let written = match desc.encoding {

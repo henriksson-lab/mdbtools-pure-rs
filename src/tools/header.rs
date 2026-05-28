@@ -87,7 +87,7 @@ pub fn run(args: Args) -> i32 {
                 continue;
             }
 
-            let object_name_bytes = CStr::from_ptr((*entry).object_name.as_ptr()).to_bytes();
+            let object_name_bytes = (*entry).name_bytes();
 
             let _ = typesfile.write_all(b"typedef struct _");
             let _ = typesfile.write_all(object_name_bytes);
@@ -129,8 +129,8 @@ pub fn run(args: Args) -> i32 {
                 let col = g_ptr_array_index(columns, k as usize) as *mut MdbColumn;
                 let col_ref: &MdbColumn = &*col;
                 let _ = cfile.write_all(b"\tfprintf (stdout, \"x.");
-                for &ch in col_ref.name.iter().take_while(|&&c| c != 0) {
-                    let lc = (ch as u8).to_ascii_lowercase();
+                for &ch in col_ref.name_bytes() {
+                    let lc = ch.to_ascii_lowercase();
                     let _ = cfile.write_all(&[lc]);
                 }
                 let _ = cfile.write_all(b" = \");\n");
@@ -152,8 +152,8 @@ pub fn run(args: Args) -> i32 {
                         unsupported = 1;
                     }
                 }
-                for &ch in col_ref.name.iter().take_while(|&&c| c != 0) {
-                    let lc = (ch as u8).to_ascii_lowercase();
+                for &ch in col_ref.name_bytes() {
+                    let lc = ch.to_ascii_lowercase();
                     let _ = typesfile.write_all(&[lc]);
                     let _ = cfile.write_all(&[lc]);
                 }

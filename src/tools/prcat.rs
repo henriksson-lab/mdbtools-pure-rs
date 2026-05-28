@@ -23,8 +23,7 @@ use crate::libmdb::catalog::*;
 /// Lenient C-style atoi: skip leading whitespace, accept optional sign, then
 /// read decimal digits until non-digit. Garbage / missing args yield 0, matching
 /// the original byte-identical behavior.
-fn c_atoi(s: &str) -> i32 {
-    let bytes = s.as_bytes();
+fn c_atoi(bytes: &[u8]) -> i32 {
     let mut i = 0usize;
     while i < bytes.len() && bytes[i].is_ascii_whitespace() {
         i += 1;
@@ -56,7 +55,7 @@ pub fn run(args: Args) -> i32 {
     // atoi() (not a strict parse): garbage and missing args both yield 0, so
     // mirror that with a hand-rolled lenient parse for byte-identical output.
     let obj_type = match &args.objtype {
-        Some(s) => c_atoi(s),
+        Some(s) => c_atoi(s.as_bytes()),
         None => MDB_TABLE,
     };
 

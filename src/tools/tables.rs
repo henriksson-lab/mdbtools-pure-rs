@@ -158,7 +158,7 @@ pub fn run(args: Args) -> i32 {
                 // libc::printf("%d ", entry.object_type)
                 print!("{} ", entry_ref.object_type);
             }
-            let name = cstr(entry_ref.object_name.as_ptr());
+            let name = entry_ref.name_str();
             if line_break {
                 println!("{}", name);
             } else {
