@@ -62,7 +62,12 @@ pub struct Args {
     namespace: Option<String>,
 
     /// Size of insert batches on supported platforms.
-    #[arg(short = 'S', long = "batch-size", value_name = "int", default_value_t = 1000)]
+    #[arg(
+        short = 'S',
+        long = "batch-size",
+        value_name = "int",
+        default_value_t = 1000
+    )]
     batch_size: i32,
 
     /// Set the date format (see strftime(3) for details)
@@ -118,10 +123,24 @@ unsafe fn escapes(s_in: *mut c_char) -> *mut c_char {
     while *s != 0 {
         if encode != 0 {
             match *s as u8 {
-                b'n' => { *t = b'\n' as c_char; t = t.add(1); }
-                b't' => { *t = b'\t' as c_char; t = t.add(1); }
-                b'r' => { *t = b'\r' as c_char; t = t.add(1); }
-                _ => { *t = b'\\' as c_char; t = t.add(1); *t = *s; t = t.add(1); }
+                b'n' => {
+                    *t = b'\n' as c_char;
+                    t = t.add(1);
+                }
+                b't' => {
+                    *t = b'\t' as c_char;
+                    t = t.add(1);
+                }
+                b'r' => {
+                    *t = b'\r' as c_char;
+                    t = t.add(1);
+                }
+                _ => {
+                    *t = b'\\' as c_char;
+                    t = t.add(1);
+                    *t = *s;
+                    t = t.add(1);
+                }
             }
             encode = 0;
         } else if *s == b'\\' as c_char {
@@ -156,7 +175,16 @@ unsafe fn format_value(
     {
         let quote_char_binary_sqlite = g_strdup(c"'".as_ptr());
         outfile.write_all(b"X").ok();
-        mdb_print_col(outfile, value, quote_text, col_type, length as c_int, quote_char_binary_sqlite, escape_char, bin_mode | export_flags);
+        mdb_print_col(
+            outfile,
+            value,
+            quote_text,
+            col_type,
+            length as c_int,
+            quote_char_binary_sqlite,
+            escape_char,
+            bin_mode | export_flags,
+        );
         g_free(quote_char_binary_sqlite as *mut c_void);
     } else if cstr_eq(backend_name, b"mysql")
         && is_binary_type(col_type)
@@ -164,7 +192,16 @@ unsafe fn format_value(
     {
         let quote_char_binary_sqlite = g_strdup(c"".as_ptr());
         outfile.write_all(b"0x").ok();
-        mdb_print_col(outfile, value, quote_text, col_type, length as c_int, quote_char_binary_sqlite, escape_char, bin_mode | export_flags);
+        mdb_print_col(
+            outfile,
+            value,
+            quote_text,
+            col_type,
+            length as c_int,
+            quote_char_binary_sqlite,
+            escape_char,
+            bin_mode | export_flags,
+        );
         g_free(quote_char_binary_sqlite as *mut c_void);
     } else if cstr_eq(backend_name, b"postgres")
         && is_binary_type(col_type)
@@ -172,11 +209,29 @@ unsafe fn format_value(
     {
         let quote_char_binary_postgres = g_strdup(c"'".as_ptr());
         outfile.write_all(b"decode(").ok();
-        mdb_print_col(outfile, value, quote_text, col_type, length as c_int, quote_char_binary_postgres, escape_char, bin_mode | export_flags);
+        mdb_print_col(
+            outfile,
+            value,
+            quote_text,
+            col_type,
+            length as c_int,
+            quote_char_binary_postgres,
+            escape_char,
+            bin_mode | export_flags,
+        );
         outfile.write_all(b", 'hex')").ok();
         g_free(quote_char_binary_postgres as *mut c_void);
     } else {
-        mdb_print_col(outfile, value, quote_text, col_type, length as c_int, quote_char, escape_char, bin_mode | export_flags);
+        mdb_print_col(
+            outfile,
+            value,
+            quote_text,
+            col_type,
+            length as c_int,
+            quote_char,
+            escape_char,
+            bin_mode | export_flags,
+        );
     }
 }
 
@@ -344,11 +399,17 @@ pub fn run(args: Args) -> i32 {
         let num_cols = (*table).num_cols;
         let columns = (*table).columns;
 
-        bound_values = g_malloc(num_cols as usize * std::mem::size_of::<*mut c_char>()) as *mut *mut c_char;
+        bound_values =
+            g_malloc(num_cols as usize * std::mem::size_of::<*mut c_char>()) as *mut *mut c_char;
         bound_lens = g_malloc(num_cols as usize * std::mem::size_of::<c_int>()) as *mut c_int;
         for _i in 0..num_cols {
             *bound_values.add(_i as usize) = g_malloc0(EXPORT_BIND_SIZE) as *mut c_char;
-            let r = mdb_bind_column(table, _i as c_int + 1, *bound_values.add(_i as usize) as *mut c_void, bound_lens.add(_i as usize));
+            let r = mdb_bind_column(
+                table,
+                _i as c_int + 1,
+                *bound_values.add(_i as usize) as *mut c_void,
+                bound_lens.add(_i as usize),
+            );
             if r == -1 {
                 eprintln!("Failed to bind column {}", _i as c_int + 1);
                 return 1;
@@ -376,16 +437,23 @@ pub fn run(args: Args) -> i32 {
                     if counter % batch_size == 0 {
                         counter = 0;
                         let mut quoted_name: *mut c_char;
-                        quoted_name = ((*(*mdb).default_backend).quote_schema_name.unwrap())(namespace, table_name);
+                        quoted_name = ((*(*mdb).default_backend).quote_schema_name.unwrap())(
+                            namespace, table_name,
+                        );
                         quoted_name = mdb_normalise_and_replace(mdb, &mut quoted_name);
                         outfile.write_all(b"INSERT INTO ").ok();
                         write_cstr(&mut outfile, quoted_name);
                         outfile.write_all(b" (").ok();
                         g_free(quoted_name as *mut c_void);
                         for _i in 0..num_cols {
-                            if _i > 0 { outfile.write_all(b", ").ok(); }
+                            if _i > 0 {
+                                outfile.write_all(b", ").ok();
+                            }
                             col = g_ptr_array_index(columns, _i as usize) as *mut MdbColumn;
-                            quoted_name = ((*(*mdb).default_backend).quote_schema_name.unwrap())(std::ptr::null(), (*col).name().as_ptr());
+                            quoted_name = ((*(*mdb).default_backend).quote_schema_name.unwrap())(
+                                std::ptr::null(),
+                                (*col).name().as_ptr(),
+                            );
                             quoted_name = mdb_normalise_and_replace(mdb, &mut quoted_name);
                             write_cstr(&mut outfile, quoted_name);
                             g_free(quoted_name as *mut c_void);
@@ -415,7 +483,18 @@ pub fn run(args: Args) -> i32 {
                                 value = *bound_values.add(_i as usize);
                                 length = *bound_lens.add(_i as usize) as usize;
                             }
-                            format_value(&mut outfile, value, length, quote_text, col_type, escape_char, quote_char, bin_mode, export_flags, (*mdb).backend_name);
+                            format_value(
+                                &mut outfile,
+                                value,
+                                length,
+                                quote_text,
+                                col_type,
+                                escape_char,
+                                quote_char,
+                                bin_mode,
+                                export_flags,
+                                (*mdb).backend_name,
+                            );
                             if col_type == MDB_OLE {
                                 g_free(value as *mut c_void);
                             }
@@ -436,16 +515,23 @@ pub fn run(args: Args) -> i32 {
                 while mdb_fetch_row(table) != 0 {
                     if !insert_dialect.is_null() {
                         let mut quoted_name: *mut c_char;
-                        quoted_name = ((*(*mdb).default_backend).quote_schema_name.unwrap())(namespace, table_name);
+                        quoted_name = ((*(*mdb).default_backend).quote_schema_name.unwrap())(
+                            namespace, table_name,
+                        );
                         quoted_name = mdb_normalise_and_replace(mdb, &mut quoted_name);
                         outfile.write_all(b"INSERT INTO ").ok();
                         write_cstr(&mut outfile, quoted_name);
                         outfile.write_all(b" (").ok();
                         g_free(quoted_name as *mut c_void);
                         for _i in 0..num_cols {
-                            if _i > 0 { outfile.write_all(b", ").ok(); }
+                            if _i > 0 {
+                                outfile.write_all(b", ").ok();
+                            }
                             col = g_ptr_array_index(columns, _i as usize) as *mut MdbColumn;
-                            quoted_name = ((*(*mdb).default_backend).quote_schema_name.unwrap())(std::ptr::null(), (*col).name().as_ptr());
+                            quoted_name = ((*(*mdb).default_backend).quote_schema_name.unwrap())(
+                                std::ptr::null(),
+                                (*col).name().as_ptr(),
+                            );
                             quoted_name = mdb_normalise_and_replace(mdb, &mut quoted_name);
                             write_cstr(&mut outfile, quoted_name);
                             g_free(quoted_name as *mut c_void);
@@ -473,13 +559,26 @@ pub fn run(args: Args) -> i32 {
                                 value = *bound_values.add(_i as usize);
                                 length = *bound_lens.add(_i as usize) as usize;
                             }
-                            format_value(&mut outfile, value, length, quote_text, col_type, escape_char, quote_char, bin_mode, export_flags, (*mdb).backend_name);
+                            format_value(
+                                &mut outfile,
+                                value,
+                                length,
+                                quote_text,
+                                col_type,
+                                escape_char,
+                                quote_char,
+                                bin_mode,
+                                export_flags,
+                                (*mdb).backend_name,
+                            );
                             if col_type == MDB_OLE {
                                 g_free(value as *mut c_void);
                             }
                         }
                     }
-                    if !insert_dialect.is_null() { outfile.write_all(b");").ok(); }
+                    if !insert_dialect.is_null() {
+                        outfile.write_all(b");").ok();
+                    }
                     write_cstr(&mut outfile, row_delimiter);
                 }
             }

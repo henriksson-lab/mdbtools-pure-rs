@@ -18,7 +18,11 @@ use mdbtools::libmdb::sargs::{mdb_add_sarg_by_name, mdb_test_int, mdb_test_strin
 use mdbtools::libmdb::table::{mdb_read_columns, mdb_read_table_by_name};
 
 fn db_path() -> CString {
-    CString::new(format!("{}/tests/data/nwind.mdb", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    CString::new(format!(
+        "{}/tests/data/nwind.mdb",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
 }
 
 unsafe fn cstr(p: *const c_char) -> String {
@@ -33,28 +37,47 @@ unsafe fn cstr(p: *const c_char) -> String {
 fn like(s: &str, pat: &str) -> bool {
     let mut s = CString::new(s).unwrap().into_bytes_with_nul();
     let mut pat = CString::new(pat).unwrap().into_bytes_with_nul();
-    unsafe { mdb_like_cmp(s.as_mut_ptr() as *mut c_char, pat.as_mut_ptr() as *mut c_char) != 0 }
+    unsafe {
+        mdb_like_cmp(
+            s.as_mut_ptr() as *mut c_char,
+            pat.as_mut_ptr() as *mut c_char,
+        ) != 0
+    }
 }
 
 fn ilike(s: &str, pat: &str) -> bool {
     let mut s = CString::new(s).unwrap().into_bytes_with_nul();
     let mut pat = CString::new(pat).unwrap().into_bytes_with_nul();
-    unsafe { mdb_ilike_cmp(s.as_mut_ptr() as *mut c_char, pat.as_mut_ptr() as *mut c_char) != 0 }
+    unsafe {
+        mdb_ilike_cmp(
+            s.as_mut_ptr() as *mut c_char,
+            pat.as_mut_ptr() as *mut c_char,
+        ) != 0
+    }
 }
 
 #[test]
 fn test_like_cmp() {
     // exact match
     assert!(like("Germany", "Germany"), "exact match should succeed");
-    assert!(!like("Germany", "France"), "different strings must not match");
+    assert!(
+        !like("Germany", "France"),
+        "different strings must not match"
+    );
 
     // % wildcard: prefix, suffix, middle
     assert!(like("Germany", "Ger%"), "% suffix prefix-match");
     assert!(like("Germany", "%many"), "% prefix suffix-match");
     assert!(like("Germany", "%rma%"), "% on both sides middle-match");
     assert!(like("Germany", "%"), "lone %% matches anything");
-    assert!(!like("Germany", "Fra%"), "% with wrong prefix must not match");
-    assert!(!like("Germany", "%xyz"), "% with wrong suffix must not match");
+    assert!(
+        !like("Germany", "Fra%"),
+        "% with wrong prefix must not match"
+    );
+    assert!(
+        !like("Germany", "%xyz"),
+        "% with wrong suffix must not match"
+    );
 
     // _ single-char wildcard
     assert!(like("cat", "c_t"), "_ matches a single char");
@@ -66,7 +89,10 @@ fn test_like_cmp() {
     assert!(like("Germany", "G_r%"), "_ and %% combined");
 
     // case sensitivity of plain LIKE
-    assert!(!like("Germany", "germany"), "mdb_like_cmp is case-sensitive");
+    assert!(
+        !like("Germany", "germany"),
+        "mdb_like_cmp is case-sensitive"
+    );
 
     // empty pattern only matches empty string
     assert!(like("", ""), "empty pattern matches empty string");
@@ -80,7 +106,10 @@ fn test_ilike_cmp_case_insensitive() {
     assert!(ilike("Germany", "ger%"), "ilike with %% ignores case");
     assert!(ilike("Germany", "%MANY"), "ilike %% suffix ignores case");
     assert!(ilike("Germany", "g_rmany"), "ilike _ ignores case");
-    assert!(!ilike("Germany", "france"), "ilike still rejects non-matches");
+    assert!(
+        !ilike("Germany", "france"),
+        "ilike still rejects non-matches"
+    );
 }
 
 /// Build a string sarg node and run mdb_test_string directly across ops.
@@ -100,29 +129,63 @@ fn test_sarg_string_ops() {
 
         // EQUAL
         let mut n = mk(MDB_EQUAL, "Germany");
-        assert_eq!(mdb_test_string(&mut n, c"Germany".as_ptr() as *mut c_char), 1);
-        assert_eq!(mdb_test_string(&mut n, c"France".as_ptr() as *mut c_char), 0);
+        assert_eq!(
+            mdb_test_string(&mut n, c"Germany".as_ptr() as *mut c_char),
+            1
+        );
+        assert_eq!(
+            mdb_test_string(&mut n, c"France".as_ptr() as *mut c_char),
+            0
+        );
 
         // NEQ
         let mut n = mk(MDB_NEQ, "Germany");
-        assert_eq!(mdb_test_string(&mut n, c"France".as_ptr() as *mut c_char), 1);
-        assert_eq!(mdb_test_string(&mut n, c"Germany".as_ptr() as *mut c_char), 0);
+        assert_eq!(
+            mdb_test_string(&mut n, c"France".as_ptr() as *mut c_char),
+            1
+        );
+        assert_eq!(
+            mdb_test_string(&mut n, c"Germany".as_ptr() as *mut c_char),
+            0
+        );
 
         // GT / LT.  Note mdb_test_string computes strcoll(node.value, s):
         //   GT returns 1 when rc<0, i.e. node.value < s  =>  "field s > node.value".
         // So sarg "GT 'M'" is satisfied by strings collating after "M".
         let mut n = mk(MDB_GT, "M");
-        assert_eq!(mdb_test_string(&mut n, c"Norway".as_ptr() as *mut c_char), 1, "Norway > M");
-        assert_eq!(mdb_test_string(&mut n, c"Austria".as_ptr() as *mut c_char), 0, "Austria !> M");
+        assert_eq!(
+            mdb_test_string(&mut n, c"Norway".as_ptr() as *mut c_char),
+            1,
+            "Norway > M"
+        );
+        assert_eq!(
+            mdb_test_string(&mut n, c"Austria".as_ptr() as *mut c_char),
+            0,
+            "Austria !> M"
+        );
 
         let mut n = mk(MDB_LT, "M");
-        assert_eq!(mdb_test_string(&mut n, c"Austria".as_ptr() as *mut c_char), 1, "Austria < M");
-        assert_eq!(mdb_test_string(&mut n, c"Norway".as_ptr() as *mut c_char), 0, "Norway !< M");
+        assert_eq!(
+            mdb_test_string(&mut n, c"Austria".as_ptr() as *mut c_char),
+            1,
+            "Austria < M"
+        );
+        assert_eq!(
+            mdb_test_string(&mut n, c"Norway".as_ptr() as *mut c_char),
+            0,
+            "Norway !< M"
+        );
 
         // LIKE
         let mut n = mk(MDB_LIKE, "Ger%");
-        assert_eq!(mdb_test_string(&mut n, c"Germany".as_ptr() as *mut c_char), 1);
-        assert_eq!(mdb_test_string(&mut n, c"France".as_ptr() as *mut c_char), 0);
+        assert_eq!(
+            mdb_test_string(&mut n, c"Germany".as_ptr() as *mut c_char),
+            1
+        );
+        assert_eq!(
+            mdb_test_string(&mut n, c"France".as_ptr() as *mut c_char),
+            0
+        );
     }
 }
 
@@ -210,7 +273,11 @@ fn test_sarg_filter_country_germany() {
         let colname = CString::new("Country").unwrap();
         let added = mdb_add_sarg_by_name(table, colname.as_ptr() as *mut c_char, &mut sarg);
         assert_eq!(added, 1, "mdb_add_sarg_by_name should find the column");
-        assert_eq!((*country).num_sargs, 1, "sarg should be registered on column");
+        assert_eq!(
+            (*country).num_sargs,
+            1,
+            "sarg should be registered on column"
+        );
         assert!(!(*country).sargs.is_null());
         assert_eq!((*(*country).sargs).len, 1);
 
@@ -256,7 +323,10 @@ fn test_sarg_filter_country_germany() {
         eprintln!("Customers with Country='Germany': {matched}");
         assert!(matched > 0, "expected at least one German customer");
         // Northwind has 91 customers; the filtered subset must be a proper subset.
-        assert!(matched < 91, "filter returned too many rows ({matched}); not filtering");
+        assert!(
+            matched < 91,
+            "filter returned too many rows ({matched}); not filtering"
+        );
 
         // sanity: clear sarg_tree before closing (node is stack-local)
         (*table).sarg_tree = std::ptr::null_mut();
@@ -289,7 +359,11 @@ fn test_money_unitprice_stringifies() {
         for i in 0..ncols {
             let col = g_ptr_array_index((*table).columns, i) as *mut MdbColumn;
             if (*col).name_str() == "UnitPrice" {
-                assert_eq!((*col).col_type, MDB_MONEY, "UnitPrice should be MONEY/currency");
+                assert_eq!(
+                    (*col).col_type,
+                    MDB_MONEY,
+                    "UnitPrice should be MONEY/currency"
+                );
                 price_idx = i;
             }
         }

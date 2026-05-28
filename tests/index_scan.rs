@@ -13,17 +13,21 @@
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int, c_void};
 
-use mdbtools::libmdb::index::*;
-use mdbtools::libmdb::table::*;
 use mdbtools::libmdb::catalog::*;
 use mdbtools::libmdb::data::*;
-use mdbtools::libmdb::file::*;
-use mdbtools::libmdb::sargs::*;
-use mdbtools::mdbtools::*;
 use mdbtools::libmdb::fakeglib::*;
+use mdbtools::libmdb::file::*;
+use mdbtools::libmdb::index::*;
+use mdbtools::libmdb::sargs::*;
+use mdbtools::libmdb::table::*;
+use mdbtools::mdbtools::*;
 
 fn db_path() -> CString {
-    CString::new(format!("{}/tests/data/nwind.mdb", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    CString::new(format!(
+        "{}/tests/data/nwind.mdb",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
 }
 
 unsafe fn cstr(p: *const c_char) -> String {
@@ -76,34 +80,47 @@ fn test_read_indices_metadata() {
         for (tname, num_idxs, pk_first_pg, num_rows) in cases {
             let (mdb, table) = open_table(tname);
 
-            assert!(!(*table).indices.is_null(), "{tname}: indices array is null");
+            assert!(
+                !(*table).indices.is_null(),
+                "{tname}: indices array is null"
+            );
             assert_eq!(
                 (*(*table).indices).len,
                 (*table).num_idxs,
                 "{tname}: indices.len disagrees with num_idxs"
             );
-            assert_eq!(
-                (*table).num_idxs, num_idxs,
-                "{tname}: unexpected num_idxs"
-            );
+            assert_eq!((*table).num_idxs, num_idxs, "{tname}: unexpected num_idxs");
 
             // Every index entry must be readable and internally consistent.
             for i in 0..(*table).num_idxs {
                 let idx = g_ptr_array_index((*table).indices, i as usize) as *mut MdbIndex;
                 assert!(!idx.is_null(), "{tname}: index #{i} is null");
                 let nkeys = (*idx).num_keys;
-                assert!(nkeys as usize <= MDB_MAX_IDX_COLS, "{tname}: num_keys too large");
+                assert!(
+                    nkeys as usize <= MDB_MAX_IDX_COLS,
+                    "{tname}: num_keys too large"
+                );
                 // Real indexes (type 0/1) have keys and a root page; type-2
                 // relationship pseudo-indexes carry no keys.
                 if (*idx).index_type != 2 {
-                    assert!(nkeys >= 1, "{tname}: real index '{}' has no keys", (*idx).name_str());
-                    assert!((*idx).first_pg != 0, "{tname}: real index '{}' has first_pg 0", (*idx).name_str());
+                    assert!(
+                        nkeys >= 1,
+                        "{tname}: real index '{}' has no keys",
+                        (*idx).name_str()
+                    );
+                    assert!(
+                        (*idx).first_pg != 0,
+                        "{tname}: real index '{}' has first_pg 0",
+                        (*idx).name_str()
+                    );
                     // each key column number is 1-based within the table cols
                     for k in 0..nkeys as usize {
                         let kc = (*idx).key_col_num[k];
-                        assert!(kc >= 1 && (kc as u32) <= (*table).num_cols,
+                        assert!(
+                            kc >= 1 && (kc as u32) <= (*table).num_cols,
                             "{tname}: index '{}' key_col_num[{k}]={kc} out of range",
-                            (*idx).name_str());
+                            (*idx).name_str()
+                        );
                     }
                 }
             }
@@ -117,7 +134,8 @@ fn test_read_indices_metadata() {
             assert_eq!((*pk).first_pg, pk_first_pg, "{tname}: PrimaryKey first_pg");
             assert_eq!((*pk).num_rows, num_rows, "{tname}: PrimaryKey num_rows");
             assert_ne!(
-                (*pk).flags as c_int & MDB_IDX_UNIQUE, 0,
+                (*pk).flags as c_int & MDB_IDX_UNIQUE,
+                0,
                 "{tname}: PrimaryKey should carry the UNIQUE flag"
             );
             // PrimaryKey's key column is the first table column (CustomerID /
@@ -174,7 +192,10 @@ fn test_index_walk_customers_primarykey() {
             assert!(entries.len() < cap, "index walk did not terminate");
         }
 
-        eprintln!("Customers PrimaryKey index yielded {} entries", entries.len());
+        eprintln!(
+            "Customers PrimaryKey index yielded {} entries",
+            entries.len()
+        );
         assert_eq!(
             entries.len(),
             91,
@@ -184,7 +205,11 @@ fn test_index_walk_customers_primarykey() {
         let mut sorted = entries.clone();
         sorted.sort_unstable();
         sorted.dedup();
-        assert_eq!(sorted.len(), entries.len(), "duplicate (pg,row) entries in PK index");
+        assert_eq!(
+            sorted.len(),
+            entries.len(),
+            "duplicate (pg,row) entries in PK index"
+        );
         // pages must be real data pages (non-zero)
         for (p, _) in &entries {
             assert!(*p != 0, "index pointed at page 0");
@@ -214,7 +239,10 @@ fn test_index_walk_products_primarykey() {
             count += 1;
             assert!(count < 100_000, "index walk did not terminate");
         }
-        assert_eq!(count, 77, "Products PrimaryKey index should yield 77 entries");
+        assert_eq!(
+            count, 77,
+            "Products PrimaryKey index should yield 77 entries"
+        );
 
         mdb_close(mdbidx);
         mdb_close(mdb);
@@ -319,8 +347,15 @@ fn test_index_scan_vs_table_scan_with_text_sarg() {
 
         let scan_rows = fetch_all(table_a);
         (*table_a).sarg_tree = std::ptr::null_mut();
-        eprintln!("table scan returned {} row(s) for CustomerID={target}", scan_rows.len());
-        assert_eq!(scan_rows.len(), 1, "exactly one customer should match CustomerID={target}");
+        eprintln!(
+            "table scan returned {} row(s) for CustomerID={target}",
+            scan_rows.len()
+        );
+        assert_eq!(
+            scan_rows.len(),
+            1,
+            "exactly one customer should match CustomerID={target}"
+        );
         assert_eq!(scan_rows[0][cust_idx], target);
 
         // --- (b) index scan over the PrimaryKey index (same sarg) ---
@@ -359,7 +394,10 @@ fn test_index_scan_vs_table_scan_with_text_sarg() {
         // again is a no-op (it nulls chain/mdbidx), and guards the case where
         // the scan was aborted early.
         mdb_index_scan_free(table_b);
-        eprintln!("index scan returned {} row(s) for CustomerID={target}", idx_rows.len());
+        eprintln!(
+            "index scan returned {} row(s) for CustomerID={target}",
+            idx_rows.len()
+        );
 
         // NOTE (see doc comment): TEXT-key index sarg matching is disabled
         // without libmswstr, so the index scan under-filters to zero rows.
@@ -370,7 +408,10 @@ fn test_index_scan_vs_table_scan_with_text_sarg() {
             "index scan returned more rows than the table scan"
         );
         for r in &idx_rows {
-            assert!(scan_rows.contains(r), "index scan returned a row the table scan did not");
+            assert!(
+                scan_rows.contains(r),
+                "index scan returned a row the table scan did not"
+            );
         }
         assert_eq!(
             idx_rows.len(),
@@ -414,7 +455,10 @@ fn test_index_scan_full_table_equivalence() {
         idx_ids.sort();
 
         assert_eq!(idx_ids.len(), 91, "index scan should fetch 91 rows");
-        assert_eq!(idx_ids, scan_ids, "index scan visited a different row set than table scan");
+        assert_eq!(
+            idx_ids, scan_ids,
+            "index scan visited a different row set than table scan"
+        );
 
         mdb_close(mdb_a);
         mdb_close(mdb_b);

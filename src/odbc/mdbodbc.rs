@@ -1,10 +1,10 @@
 //! Translation of `src/odbc/mdbodbc.h` - shared ODBC types for the driver.
 
-use std::os::raw::{c_char, c_int, c_void};
-use crate::mdbtools::*;
 use crate::libmdb::fakeglib::*;
-use crate::sql::mdbsql::*;
+use crate::mdbtools::*;
 use crate::odbc::connectparams::*;
+use crate::sql::mdbsql::*;
+use std::os::raw::{c_char, c_int, c_void};
 
 // ---------------------------------------------------------------------------
 // unixODBC type aliases (from <sql.h> / <sqlext.h>), matching ABI widths.

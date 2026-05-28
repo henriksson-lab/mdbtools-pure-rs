@@ -1,16 +1,16 @@
-use std::ffi::CStr;
-use std::os::raw::{c_char, c_int, c_uchar};
-use crate::mdbtools::*;
+use crate::libmdb::data::mdb_col_fixed_size;
 use crate::libmdb::fakeglib::*;
-use crate::libmdb::table::{read_pg_if_8, read_pg_if_16, read_pg_if_32, read_pg_if_n};
 use crate::libmdb::file::{
     mdb_clone_handle, mdb_close, mdb_get_int16, mdb_get_int32, mdb_get_int32_msb, mdb_read_alt_pg,
     mdb_read_pg,
 };
-use crate::libmdb::data::mdb_col_fixed_size;
 use crate::libmdb::iconv::mdb_unicode2ascii;
-use crate::libmdb::sargs::{mdb_test_sarg, mdb_test_string};
 use crate::libmdb::options::mdb_get_option;
+use crate::libmdb::sargs::{mdb_test_sarg, mdb_test_string};
+use crate::libmdb::table::{read_pg_if_16, read_pg_if_32, read_pg_if_8, read_pg_if_n};
+use crate::mdbtools::*;
+use std::ffi::CStr;
+use std::os::raw::{c_char, c_int, c_uchar};
 
 /// `IS_JET3(mdb)` macro: `mdb->f->jet_version==MDB_VER_JET3`
 ///
@@ -25,38 +25,262 @@ unsafe fn IS_JET3(mdb: &MdbHandle) -> bool {
 
 /// char idx_to_text[]
 pub static idx_to_text: [c_char; 256] = [
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, /* 0-7     0x00-0x07 */
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, /* 8-15    0x09-0x0f */
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, /* 16-23   0x10-0x17 */
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, /* 24-31   0x19-0x1f */
-    b' ' as c_char, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, /* 32-39   0x20-0x27 */
-    0x00, 0x00, 0x00, 0x00, 0x00, b' ' as c_char, b' ' as c_char, 0x00, /* 40-47   0x29-0x2f */
-    b'V' as c_char, b'W' as c_char, b'X' as c_char, b'Y' as c_char, b'Z' as c_char, b'[' as c_char, b'\\' as c_char, b']' as c_char, /* 48-55   0x30-0x37 */
-    b'^' as c_char, b'_' as c_char, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, /* 56-63   0x39-0x3f */
-    0x00, b'`' as c_char, b'a' as c_char, b'b' as c_char, b'd' as c_char, b'f' as c_char, b'g' as c_char, b'h' as c_char, /* 64-71   0x40-0x47 */
-    b'i' as c_char, b'j' as c_char, b'k' as c_char, b'l' as c_char, b'm' as c_char, b'o' as c_char, b'p' as c_char, b'r' as c_char, /* 72-79   0x49-0x4f  H */
-    b's' as c_char, b't' as c_char, b'u' as c_char, b'v' as c_char, b'w' as c_char, b'x' as c_char, b'z' as c_char, b'{' as c_char, /* 80-87   0x50-0x57  P */
-    b'|' as c_char, b'}' as c_char, b'~' as c_char, b'5' as c_char, b'6' as c_char, b'7' as c_char, b'8' as c_char, b'9' as c_char, /* 88-95   0x59-0x5f */
-    0x00, b'`' as c_char, b'a' as c_char, b'b' as c_char, b'd' as c_char, b'f' as c_char, b'g' as c_char, b'h' as c_char, /* 96-103  0x60-0x67 */
-    b'i' as c_char, b'j' as c_char, b'k' as c_char, b'l' as c_char, b'm' as c_char, b'o' as c_char, b'p' as c_char, b'r' as c_char, /* 014-111 0x69-0x6f  h */
-    b's' as c_char, b't' as c_char, b'u' as c_char, b'v' as c_char, b'w' as c_char, b'x' as c_char, b'z' as c_char, b'{' as c_char, /* 112-119 0x70-0x77  p */
-    b'|' as c_char, b'}' as c_char, b'~' as c_char, 0x00, 0x00, 0x00, 0x00, 0x00, /* 120-127 0x78-0x7f */
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, /* 128-135 0x80-0x87 */
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, /* 0x88-0x8f */
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, /* 0x90-0x97 */
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, /* 0x98-0x9f */
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, /* 0xa0-0xa7 */
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, /* 0xa8-0xaf */
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, /* 0xb0-0xb7 */
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, /* 0xb8-0xbf */
-    0x00, 0x00, 0x00, 0x00, 0x00, b'`' as c_char, 0x00, 0x00, /* 0xc0-0xc7 */
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, /* 0xc8-0xcf */
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, /* 0xd0-0xd7 */
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, /* 0xd8-0xdf */
-    0x00, b'`' as c_char, 0x00, b'`' as c_char, b'`' as c_char, b'`' as c_char, 0x00, 0x00, /* 0xe0-0xe7 */
-    b'f' as c_char, b'f' as c_char, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, /* 0xe8-0xef */
-    0x00, 0x00, 0x00, b'r' as c_char, 0x00, 0x00, b'r' as c_char, 0x00, /* 0xf0-0xf7 */
-    0x81u8 as c_char, 0x00, 0x00, 0x00, b'x' as c_char, 0x00, 0x00, 0x00, /* 0xf8-0xff */
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00, /* 0-7     0x00-0x07 */
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00, /* 8-15    0x09-0x0f */
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00, /* 16-23   0x10-0x17 */
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00, /* 24-31   0x19-0x1f */
+    b' ' as c_char,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00, /* 32-39   0x20-0x27 */
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    b' ' as c_char,
+    b' ' as c_char,
+    0x00, /* 40-47   0x29-0x2f */
+    b'V' as c_char,
+    b'W' as c_char,
+    b'X' as c_char,
+    b'Y' as c_char,
+    b'Z' as c_char,
+    b'[' as c_char,
+    b'\\' as c_char,
+    b']' as c_char, /* 48-55   0x30-0x37 */
+    b'^' as c_char,
+    b'_' as c_char,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00, /* 56-63   0x39-0x3f */
+    0x00,
+    b'`' as c_char,
+    b'a' as c_char,
+    b'b' as c_char,
+    b'd' as c_char,
+    b'f' as c_char,
+    b'g' as c_char,
+    b'h' as c_char, /* 64-71   0x40-0x47 */
+    b'i' as c_char,
+    b'j' as c_char,
+    b'k' as c_char,
+    b'l' as c_char,
+    b'm' as c_char,
+    b'o' as c_char,
+    b'p' as c_char,
+    b'r' as c_char, /* 72-79   0x49-0x4f  H */
+    b's' as c_char,
+    b't' as c_char,
+    b'u' as c_char,
+    b'v' as c_char,
+    b'w' as c_char,
+    b'x' as c_char,
+    b'z' as c_char,
+    b'{' as c_char, /* 80-87   0x50-0x57  P */
+    b'|' as c_char,
+    b'}' as c_char,
+    b'~' as c_char,
+    b'5' as c_char,
+    b'6' as c_char,
+    b'7' as c_char,
+    b'8' as c_char,
+    b'9' as c_char, /* 88-95   0x59-0x5f */
+    0x00,
+    b'`' as c_char,
+    b'a' as c_char,
+    b'b' as c_char,
+    b'd' as c_char,
+    b'f' as c_char,
+    b'g' as c_char,
+    b'h' as c_char, /* 96-103  0x60-0x67 */
+    b'i' as c_char,
+    b'j' as c_char,
+    b'k' as c_char,
+    b'l' as c_char,
+    b'm' as c_char,
+    b'o' as c_char,
+    b'p' as c_char,
+    b'r' as c_char, /* 014-111 0x69-0x6f  h */
+    b's' as c_char,
+    b't' as c_char,
+    b'u' as c_char,
+    b'v' as c_char,
+    b'w' as c_char,
+    b'x' as c_char,
+    b'z' as c_char,
+    b'{' as c_char, /* 112-119 0x70-0x77  p */
+    b'|' as c_char,
+    b'}' as c_char,
+    b'~' as c_char,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00, /* 120-127 0x78-0x7f */
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00, /* 128-135 0x80-0x87 */
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00, /* 0x88-0x8f */
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00, /* 0x90-0x97 */
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00, /* 0x98-0x9f */
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00, /* 0xa0-0xa7 */
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00, /* 0xa8-0xaf */
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00, /* 0xb0-0xb7 */
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00, /* 0xb8-0xbf */
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    b'`' as c_char,
+    0x00,
+    0x00, /* 0xc0-0xc7 */
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00, /* 0xc8-0xcf */
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00, /* 0xd0-0xd7 */
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00, /* 0xd8-0xdf */
+    0x00,
+    b'`' as c_char,
+    0x00,
+    b'`' as c_char,
+    b'`' as c_char,
+    b'`' as c_char,
+    0x00,
+    0x00, /* 0xe0-0xe7 */
+    b'f' as c_char,
+    b'f' as c_char,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00, /* 0xe8-0xef */
+    0x00,
+    0x00,
+    0x00,
+    b'r' as c_char,
+    0x00,
+    0x00,
+    b'r' as c_char,
+    0x00, /* 0xf0-0xf7 */
+    0x81u8 as c_char,
+    0x00,
+    0x00,
+    0x00,
+    b'x' as c_char,
+    0x00,
+    0x00,
+    0x00, /* 0xf8-0xff */
 ];
 
 /* This table doesn't really work accurately, as it is missing
@@ -67,38 +291,262 @@ pub static idx_to_text: [c_char; 256] = [
  */
 /// char idx_to_text_ling[]
 pub static idx_to_text_ling: [c_char; 256] = [
-    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, /* 0-7      0x00-0x07 */
-    0x01, 0x08, 0x08, 0x08, 0x08, 0x08, 0x01, 0x01, /* 8-15     0x08-0x0F */
-    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, /* 16-23    0x10-0x17 */
-    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, /* 24-31    0x18-0x1F */
-    0x07, 0x09, 0x0A, 0x0C, 0x0E, 0x10, 0x12, 0x01, /* 32-39    0x20-0x27 */
-    0x14, 0x16, 0x18, b',' as c_char, 0x1A, 0x01, 0x1C, 0x1E, /* 40-47    0x28-0x2F */
-    b'6' as c_char, b'8' as c_char, b':' as c_char, b'<' as c_char, b'>' as c_char, b'@' as c_char, b'B' as c_char, b'D' as c_char, /* 48-55    0x30-0x37 */
-    b'F' as c_char, b'H' as c_char, b' ' as c_char, b'"' as c_char, b'.' as c_char, b'0' as c_char, b'2' as c_char, b'$' as c_char, /* 56-63    0x38-0x3F */
-    b'&' as c_char, b'J' as c_char, b'L' as c_char, b'M' as c_char, b'O' as c_char, b'Q' as c_char, b'S' as c_char, b'U' as c_char, /* 64-71    0x40-0x47 */
-    b'W' as c_char, b'Y' as c_char, b'[' as c_char, b'\\' as c_char, b'^' as c_char, b'`' as c_char, b'b' as c_char, b'd' as c_char, /* 72-79    0x48-0x4F */
-    b'f' as c_char, b'h' as c_char, b'i' as c_char, b'k' as c_char, b'm' as c_char, b'o' as c_char, b'q' as c_char, b's' as c_char, /* 80-87    0x50-0x57 */
-    b'u' as c_char, b'v' as c_char, b'x' as c_char, b'\'' as c_char, b')' as c_char, b'*' as c_char, b'+' as c_char, b'+' as c_char, /* 88-95    0x58-0x5F */
-    b'+' as c_char, b'J' as c_char, b'L' as c_char, b'M' as c_char, b'O' as c_char, b'Q' as c_char, b'S' as c_char, b'U' as c_char, /* 96-103   0x60-0x67 */
-    b'W' as c_char, b'Y' as c_char, b'[' as c_char, b'\\' as c_char, b'^' as c_char, b'`' as c_char, b'b' as c_char, b'd' as c_char, /* 104-111  0x68-0x6F */
-    b'f' as c_char, b'h' as c_char, b'i' as c_char, b'k' as c_char, b'm' as c_char, b'o' as c_char, b'q' as c_char, b's' as c_char, /* 112-119  0x70-0x77 */
-    b'u' as c_char, b'v' as c_char, b'x' as c_char, b'+' as c_char, b'+' as c_char, b'+' as c_char, b'+' as c_char, 0x01, /* 120-127  0x78-0x7F */
-    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, /* 128-135  0x80-0x87 */
-    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, /* 136-143  0x88-0x8F */
-    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, /* 144-151  0x90-0x97 */
-    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, /* 152-159  0x98-0x9F */
-    0x08, b'+' as c_char, b'4' as c_char, b'4' as c_char, b'4' as c_char, b'4' as c_char, b'+' as c_char, b'4' as c_char, /* 160-167  0xA0-0xA7 */
-    b'+' as c_char, b'4' as c_char, b'J' as c_char, b'3' as c_char, b'4' as c_char, 0x01, b'4' as c_char, b'+' as c_char, /* 168-175  0xA8-0xAF */
-    b'4' as c_char, b'3' as c_char, b':' as c_char, b'<' as c_char, b'+' as c_char, b'4' as c_char, b'4' as c_char, b'4' as c_char, /* 176-183  0xB0-0xB7 */
-    b'+' as c_char, b'8' as c_char, b'd' as c_char, b'3' as c_char, b'7' as c_char, b'7' as c_char, b'7' as c_char, b'+' as c_char, /* 184-191  0xB8-0xBF */
-    b'J' as c_char, b'J' as c_char, b'J' as c_char, b'J' as c_char, b'J' as c_char, b'J' as c_char, b'J' as c_char, b'M' as c_char, /* 192-199  0xC0-0xC7 */
-    b'Q' as c_char, b'Q' as c_char, b'Q' as c_char, b'Q' as c_char, b'Y' as c_char, b'Y' as c_char, b'Y' as c_char, b'Y' as c_char, /* 200-207  0xC8-0xCF */
-    b'O' as c_char, b'b' as c_char, b'd' as c_char, b'd' as c_char, b'd' as c_char, b'd' as c_char, b'd' as c_char, b'3' as c_char, /* 208-215  0xD0-0xD7 */
-    b'd' as c_char, b'o' as c_char, b'o' as c_char, b'o' as c_char, b'o' as c_char, b'v' as c_char, b'm' as c_char, b'k' as c_char, /* 216-223  0xD8-0xDF */
-    b'J' as c_char, b'J' as c_char, b'J' as c_char, b'J' as c_char, b'J' as c_char, b'J' as c_char, b'J' as c_char, b'M' as c_char, /* 224-231  0xE0-0xE7 */
-    b'Q' as c_char, b'Q' as c_char, b'Q' as c_char, b'Q' as c_char, b'Y' as c_char, b'Y' as c_char, b'Y' as c_char, b'Y' as c_char, /* 232-239  0xE8-0xEF */
-    b'O' as c_char, b'b' as c_char, b'd' as c_char, b'd' as c_char, b'd' as c_char, b'd' as c_char, b'd' as c_char, b'3' as c_char, /* 240-247  0xF0-0xF7 */
-    b'd' as c_char, b'o' as c_char, b'o' as c_char, b'o' as c_char, b'o' as c_char, b'v' as c_char, b'm' as c_char, b'v' as c_char, /* 248-255  0xF8-0xFF */
+    0x01,
+    0x01,
+    0x01,
+    0x01,
+    0x01,
+    0x01,
+    0x01,
+    0x01, /* 0-7      0x00-0x07 */
+    0x01,
+    0x08,
+    0x08,
+    0x08,
+    0x08,
+    0x08,
+    0x01,
+    0x01, /* 8-15     0x08-0x0F */
+    0x01,
+    0x01,
+    0x01,
+    0x01,
+    0x01,
+    0x01,
+    0x01,
+    0x01, /* 16-23    0x10-0x17 */
+    0x01,
+    0x01,
+    0x01,
+    0x01,
+    0x01,
+    0x01,
+    0x01,
+    0x01, /* 24-31    0x18-0x1F */
+    0x07,
+    0x09,
+    0x0A,
+    0x0C,
+    0x0E,
+    0x10,
+    0x12,
+    0x01, /* 32-39    0x20-0x27 */
+    0x14,
+    0x16,
+    0x18,
+    b',' as c_char,
+    0x1A,
+    0x01,
+    0x1C,
+    0x1E, /* 40-47    0x28-0x2F */
+    b'6' as c_char,
+    b'8' as c_char,
+    b':' as c_char,
+    b'<' as c_char,
+    b'>' as c_char,
+    b'@' as c_char,
+    b'B' as c_char,
+    b'D' as c_char, /* 48-55    0x30-0x37 */
+    b'F' as c_char,
+    b'H' as c_char,
+    b' ' as c_char,
+    b'"' as c_char,
+    b'.' as c_char,
+    b'0' as c_char,
+    b'2' as c_char,
+    b'$' as c_char, /* 56-63    0x38-0x3F */
+    b'&' as c_char,
+    b'J' as c_char,
+    b'L' as c_char,
+    b'M' as c_char,
+    b'O' as c_char,
+    b'Q' as c_char,
+    b'S' as c_char,
+    b'U' as c_char, /* 64-71    0x40-0x47 */
+    b'W' as c_char,
+    b'Y' as c_char,
+    b'[' as c_char,
+    b'\\' as c_char,
+    b'^' as c_char,
+    b'`' as c_char,
+    b'b' as c_char,
+    b'd' as c_char, /* 72-79    0x48-0x4F */
+    b'f' as c_char,
+    b'h' as c_char,
+    b'i' as c_char,
+    b'k' as c_char,
+    b'm' as c_char,
+    b'o' as c_char,
+    b'q' as c_char,
+    b's' as c_char, /* 80-87    0x50-0x57 */
+    b'u' as c_char,
+    b'v' as c_char,
+    b'x' as c_char,
+    b'\'' as c_char,
+    b')' as c_char,
+    b'*' as c_char,
+    b'+' as c_char,
+    b'+' as c_char, /* 88-95    0x58-0x5F */
+    b'+' as c_char,
+    b'J' as c_char,
+    b'L' as c_char,
+    b'M' as c_char,
+    b'O' as c_char,
+    b'Q' as c_char,
+    b'S' as c_char,
+    b'U' as c_char, /* 96-103   0x60-0x67 */
+    b'W' as c_char,
+    b'Y' as c_char,
+    b'[' as c_char,
+    b'\\' as c_char,
+    b'^' as c_char,
+    b'`' as c_char,
+    b'b' as c_char,
+    b'd' as c_char, /* 104-111  0x68-0x6F */
+    b'f' as c_char,
+    b'h' as c_char,
+    b'i' as c_char,
+    b'k' as c_char,
+    b'm' as c_char,
+    b'o' as c_char,
+    b'q' as c_char,
+    b's' as c_char, /* 112-119  0x70-0x77 */
+    b'u' as c_char,
+    b'v' as c_char,
+    b'x' as c_char,
+    b'+' as c_char,
+    b'+' as c_char,
+    b'+' as c_char,
+    b'+' as c_char,
+    0x01, /* 120-127  0x78-0x7F */
+    0x01,
+    0x01,
+    0x01,
+    0x01,
+    0x01,
+    0x01,
+    0x01,
+    0x01, /* 128-135  0x80-0x87 */
+    0x01,
+    0x01,
+    0x01,
+    0x01,
+    0x01,
+    0x01,
+    0x01,
+    0x01, /* 136-143  0x88-0x8F */
+    0x01,
+    0x01,
+    0x01,
+    0x01,
+    0x01,
+    0x01,
+    0x01,
+    0x01, /* 144-151  0x90-0x97 */
+    0x01,
+    0x01,
+    0x01,
+    0x01,
+    0x01,
+    0x01,
+    0x01,
+    0x01, /* 152-159  0x98-0x9F */
+    0x08,
+    b'+' as c_char,
+    b'4' as c_char,
+    b'4' as c_char,
+    b'4' as c_char,
+    b'4' as c_char,
+    b'+' as c_char,
+    b'4' as c_char, /* 160-167  0xA0-0xA7 */
+    b'+' as c_char,
+    b'4' as c_char,
+    b'J' as c_char,
+    b'3' as c_char,
+    b'4' as c_char,
+    0x01,
+    b'4' as c_char,
+    b'+' as c_char, /* 168-175  0xA8-0xAF */
+    b'4' as c_char,
+    b'3' as c_char,
+    b':' as c_char,
+    b'<' as c_char,
+    b'+' as c_char,
+    b'4' as c_char,
+    b'4' as c_char,
+    b'4' as c_char, /* 176-183  0xB0-0xB7 */
+    b'+' as c_char,
+    b'8' as c_char,
+    b'd' as c_char,
+    b'3' as c_char,
+    b'7' as c_char,
+    b'7' as c_char,
+    b'7' as c_char,
+    b'+' as c_char, /* 184-191  0xB8-0xBF */
+    b'J' as c_char,
+    b'J' as c_char,
+    b'J' as c_char,
+    b'J' as c_char,
+    b'J' as c_char,
+    b'J' as c_char,
+    b'J' as c_char,
+    b'M' as c_char, /* 192-199  0xC0-0xC7 */
+    b'Q' as c_char,
+    b'Q' as c_char,
+    b'Q' as c_char,
+    b'Q' as c_char,
+    b'Y' as c_char,
+    b'Y' as c_char,
+    b'Y' as c_char,
+    b'Y' as c_char, /* 200-207  0xC8-0xCF */
+    b'O' as c_char,
+    b'b' as c_char,
+    b'd' as c_char,
+    b'd' as c_char,
+    b'd' as c_char,
+    b'd' as c_char,
+    b'd' as c_char,
+    b'3' as c_char, /* 208-215  0xD0-0xD7 */
+    b'd' as c_char,
+    b'o' as c_char,
+    b'o' as c_char,
+    b'o' as c_char,
+    b'o' as c_char,
+    b'v' as c_char,
+    b'm' as c_char,
+    b'k' as c_char, /* 216-223  0xD8-0xDF */
+    b'J' as c_char,
+    b'J' as c_char,
+    b'J' as c_char,
+    b'J' as c_char,
+    b'J' as c_char,
+    b'J' as c_char,
+    b'J' as c_char,
+    b'M' as c_char, /* 224-231  0xE0-0xE7 */
+    b'Q' as c_char,
+    b'Q' as c_char,
+    b'Q' as c_char,
+    b'Q' as c_char,
+    b'Y' as c_char,
+    b'Y' as c_char,
+    b'Y' as c_char,
+    b'Y' as c_char, /* 232-239  0xE8-0xEF */
+    b'O' as c_char,
+    b'b' as c_char,
+    b'd' as c_char,
+    b'd' as c_char,
+    b'd' as c_char,
+    b'd' as c_char,
+    b'd' as c_char,
+    b'3' as c_char, /* 240-247  0xF0-0xF7 */
+    b'd' as c_char,
+    b'o' as c_char,
+    b'o' as c_char,
+    b'o' as c_char,
+    b'o' as c_char,
+    b'v' as c_char,
+    b'm' as c_char,
+    b'v' as c_char, /* 248-255  0xF8-0xFF */
 ];
 
 /// GPtrArray *mdb_read_indices(MdbTableDef *table)
@@ -139,8 +587,13 @@ pub unsafe fn mdb_read_indices(table: *mut MdbTableDef) -> *mut GPtrArray {
     let mut tmpbuf = g_malloc(idx2_sz as usize) as *mut gchar;
     let mut i: std::os::raw::c_uint = 0;
     while i < (*table).num_idxs {
-        if read_pg_if_n(mdb, tmpbuf as *mut std::os::raw::c_void, &mut cur_pos, idx2_sz as usize)
-            .is_null()
+        if read_pg_if_n(
+            mdb,
+            tmpbuf as *mut std::os::raw::c_void,
+            &mut cur_pos,
+            idx2_sz as usize,
+        )
+        .is_null()
         {
             g_free(tmpbuf as *mut std::os::raw::c_void);
             mdb_free_indices((*table).indices);
@@ -173,8 +626,13 @@ pub unsafe fn mdb_read_indices(table: *mut MdbTableDef) -> *mut GPtrArray {
             name_sz = read_pg_if_16(mdb, &mut cur_pos) as c_int;
         }
         tmpbuf = g_malloc(name_sz as usize) as *mut gchar;
-        if !read_pg_if_n(mdb, tmpbuf as *mut std::os::raw::c_void, &mut cur_pos, name_sz as usize)
-            .is_null()
+        if !read_pg_if_n(
+            mdb,
+            tmpbuf as *mut std::os::raw::c_void,
+            &mut cur_pos,
+            name_sz as usize,
+        )
+        .is_null()
         {
             mdb_unicode2ascii(
                 mdb,
@@ -321,7 +779,11 @@ pub unsafe fn mdb_index_swap_n(src: *mut c_uchar, sz: c_int, dest: *mut c_uchar)
 }
 
 /// void mdb_index_cache_sarg(MdbColumn *col, MdbSarg *sarg, MdbSarg *idx_sarg)
-pub unsafe fn mdb_index_cache_sarg(col: *mut MdbColumn, sarg: *mut MdbSarg, idx_sarg: *mut MdbSarg) {
+pub unsafe fn mdb_index_cache_sarg(
+    col: *mut MdbColumn,
+    sarg: *mut MdbSarg,
+    idx_sarg: *mut MdbSarg,
+) {
     // Bind-once: `col` is read-only; `idx_sarg` is the write target. `sarg`
     // stays as a raw `*mut` because `mdb_index_hash_text` wants `*mut c_char`.
     let col: &MdbColumn = &*col;
@@ -366,8 +828,10 @@ pub unsafe fn mdb_index_test_sargs(
 
     let mut i: std::os::raw::c_uint = 0;
     while i < (*idx).num_keys {
-        col = g_ptr_array_index((*table).columns, ((*idx).key_col_num[i as usize] - 1) as usize)
-            as *mut MdbColumn;
+        col = g_ptr_array_index(
+            (*table).columns,
+            ((*idx).key_col_num[i as usize] - 1) as usize,
+        ) as *mut MdbColumn;
         /*
          * This will go away eventually
          */
@@ -385,8 +849,10 @@ pub unsafe fn mdb_index_test_sargs(
             let mut j: std::os::raw::c_uint = 0;
             while j < (*col).num_sargs {
                 sarg = g_ptr_array_index((*col).sargs, j as usize) as *mut MdbSarg;
-                idx_sarg = g_memdup(sarg as *const std::os::raw::c_void, std::mem::size_of::<MdbSarg>())
-                    as *mut MdbSarg;
+                idx_sarg = g_memdup(
+                    sarg as *const std::os::raw::c_void,
+                    std::mem::size_of::<MdbSarg>(),
+                ) as *mut MdbSarg;
                 mdb_index_cache_sarg(col, sarg, idx_sarg);
                 g_ptr_array_add((*col).idx_sarg_cache, idx_sarg as *mut std::os::raw::c_void);
                 j += 1;
@@ -785,8 +1251,10 @@ pub unsafe fn mdb_index_find_next(
         ) as guint32;
         *row = (pg_row & 0xff) as guint16;
         *pg = pg_row >> 8;
-        col = g_ptr_array_index((*(*idx).table).columns, ((*idx).key_col_num[0] - 1) as usize)
-            as *mut MdbColumn;
+        col = g_ptr_array_index(
+            (*(*idx).table).columns,
+            ((*idx).key_col_num[0] - 1) as usize,
+        ) as *mut MdbColumn;
         idx_sz = mdb_col_fixed_size(col);
         /* handle compressed indexes, single key indexes only? */
         if idx_sz < 0 {
@@ -800,7 +1268,8 @@ pub unsafe fn mdb_index_find_next(
         if (*idx).num_keys == 1 && idx_sz > 0 && compress_bytes > 1 && (*ipg).start_pos > 1 {
             std::ptr::copy_nonoverlapping(
                 std::ptr::addr_of!((*mdb).pg_buf[(*ipg).offset as usize]) as *const u8,
-                std::ptr::addr_of_mut!((*ipg).cache_value[(compress_bytes - 1) as usize]) as *mut u8,
+                std::ptr::addr_of_mut!((*ipg).cache_value[(compress_bytes - 1) as usize])
+                    as *mut u8,
                 (*ipg).len as usize,
             );
         } else {
@@ -812,7 +1281,12 @@ pub unsafe fn mdb_index_find_next(
             );
         }
 
-        passed = mdb_index_test_sargs(mdb, idx, (*ipg).cache_value.as_mut_ptr() as *mut c_char, idx_sz);
+        passed = mdb_index_test_sargs(
+            mdb,
+            idx,
+            (*ipg).cache_value.as_mut_ptr() as *mut c_char,
+            idx_sz,
+        );
         if passed != 0 {
             (*ipg).rc = 1;
         } else if (*ipg).rc != 0 {
@@ -921,10 +1395,7 @@ pub unsafe fn mdb_index_dump(table: *mut MdbTableDef, idx: *mut MdbIndex) {
     let idx_ref: &MdbIndex = &*idx;
     let table_ref: &MdbTableDef = &*table;
     println!("index number     {}", idx_ref.index_num);
-    println!(
-        "index name       {}",
-        idx_ref.name_str()
-    );
+    println!("index name       {}", idx_ref.name_str());
     println!("index first page {}", idx_ref.first_pg);
     println!("index rows       {}", idx_ref.num_rows);
     if idx_ref.index_type == 1 {
@@ -932,8 +1403,10 @@ pub unsafe fn mdb_index_dump(table: *mut MdbTableDef, idx: *mut MdbIndex) {
     }
     let mut i: std::os::raw::c_uint = 0;
     while i < idx_ref.num_keys {
-        let col = g_ptr_array_index(table_ref.columns, (idx_ref.key_col_num[i as usize] - 1) as usize)
-            as *mut MdbColumn;
+        let col = g_ptr_array_index(
+            table_ref.columns,
+            (idx_ref.key_col_num[i as usize] - 1) as usize,
+        ) as *mut MdbColumn;
         println!(
             "Column {}({}) Sorted {} Unique: {}",
             (*col).name_str(),
@@ -1102,7 +1575,10 @@ pub unsafe fn mdb_index_scan_init(mdb: *mut MdbHandle, table: *mut MdbTableDef) 
         table.scan_idx = g_ptr_array_index(table.indices, i as usize) as *mut MdbIndex;
         table.chain = g_malloc0(std::mem::size_of::<MdbIndexChain>()) as *mut MdbIndexChain;
         table.mdbidx = mdb_clone_handle(mdb);
-        mdb_read_pg(table.mdbidx, (*table.scan_idx).first_pg as std::os::raw::c_ulong);
+        mdb_read_pg(
+            table.mdbidx,
+            (*table.scan_idx).first_pg as std::os::raw::c_ulong,
+        );
     }
 }
 

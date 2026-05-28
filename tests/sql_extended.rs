@@ -26,7 +26,11 @@ use mdbtools::mdbtools::*;
 use mdbtools::sql::mdbsql::*;
 
 fn db_path_c() -> CString {
-    CString::new(format!("{}/tests/data/nwind.mdb", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    CString::new(format!(
+        "{}/tests/data/nwind.mdb",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
 }
 
 unsafe fn cstr(p: *const c_char) -> String {
@@ -78,8 +82,15 @@ unsafe fn run_query(sql: *mut MdbSQL, query: &str) -> (Vec<String>, Vec<Vec<Stri
 unsafe fn assert_query_fails(sql: *mut MdbSQL, query: &str) {
     let q = CString::new(query).unwrap();
     let res = mdb_sql_run_query(sql, q.as_ptr());
-    assert!(res.is_null(), "query should have failed but did not: `{query}`");
-    assert_ne!(mdb_sql_has_error(sql), 0, "error flag should be set for `{query}`");
+    assert!(
+        res.is_null(),
+        "query should have failed but did not: `{query}`"
+    );
+    assert_ne!(
+        mdb_sql_has_error(sql),
+        0,
+        "error flag should be set for `{query}`"
+    );
     mdb_sql_reset(sql);
 }
 
@@ -154,7 +165,11 @@ fn test_top_and_limit_conflict_reports_error() {
         // message was recorded.
         let q = CString::new("select top 5 CustomerID from Customers limit 5").unwrap();
         let _ = mdb_sql_run_query(sql, q.as_ptr());
-        assert_ne!(mdb_sql_has_error(sql), 0, "TOP+LIMIT should record an error");
+        assert_ne!(
+            mdb_sql_has_error(sql),
+            0,
+            "TOP+LIMIT should record an error"
+        );
         let msg = cstr(mdb_sql_last_error(sql));
         assert!(
             msg.contains("TOP and LIMIT"),
@@ -172,8 +187,10 @@ fn test_like_pattern() {
     unsafe {
         let sql = open();
         // Customers whose CompanyName starts with 'A'.
-        let (_c, rows) =
-            run_query(sql, "select CompanyName from Customers where CompanyName like 'A%'");
+        let (_c, rows) = run_query(
+            sql,
+            "select CompanyName from Customers where CompanyName like 'A%'",
+        );
         assert!(rows.len() > 0, "expected some 'A%' companies");
         assert!(rows.len() < 91);
         assert!(
@@ -183,13 +200,17 @@ fn test_like_pattern() {
         );
 
         // single-char wildcard '_'
-        let (_c, rows2) =
-            run_query(sql, "select CustomerID from Customers where CustomerID like 'ALFK_'");
+        let (_c, rows2) = run_query(
+            sql,
+            "select CustomerID from Customers where CustomerID like 'ALFK_'",
+        );
         assert!(
             rows2.iter().any(|r| r[0] == "ALFKI"),
             "LIKE 'ALFK_' should match ALFKI"
         );
-        assert!(rows2.iter().all(|r| r[0].len() == 5 && r[0].starts_with("ALFK")));
+        assert!(rows2
+            .iter()
+            .all(|r| r[0].len() == 5 && r[0].starts_with("ALFK")));
 
         mdb_sql_exit(sql);
     }
@@ -200,18 +221,24 @@ fn test_ilike_is_case_insensitive() {
     unsafe {
         let sql = open();
         // lower-case pattern; ILIKE should still match 'A...' company names.
-        let (_c, ilike_rows) =
-            run_query(sql, "select CompanyName from Customers where CompanyName ilike 'a%'");
+        let (_c, ilike_rows) = run_query(
+            sql,
+            "select CompanyName from Customers where CompanyName ilike 'a%'",
+        );
         assert!(ilike_rows.len() > 0, "ILIKE 'a%' should match A-companies");
         assert!(
-            ilike_rows.iter().all(|r| r[0].to_lowercase().starts_with('a')),
+            ilike_rows
+                .iter()
+                .all(|r| r[0].to_lowercase().starts_with('a')),
             "ILIKE returned a non-a row"
         );
 
         // case-sensitive LIKE with lower-case 'a%' should match no fewer with
         // upper-case 'A%' than ILIKE matches with lower-case 'a%'.
-        let (_c, like_upper) =
-            run_query(sql, "select CompanyName from Customers where CompanyName like 'A%'");
+        let (_c, like_upper) = run_query(
+            sql,
+            "select CompanyName from Customers where CompanyName like 'A%'",
+        );
         assert_eq!(
             like_upper.len(),
             ilike_rows.len(),
@@ -233,7 +260,10 @@ fn test_and_predicate() {
             "select CustomerID, Country, City from Customers \
              where Country = 'Germany' and City = 'Berlin'",
         );
-        assert!(rows.len() > 0, "expected at least one Berlin/Germany customer");
+        assert!(
+            rows.len() > 0,
+            "expected at least one Berlin/Germany customer"
+        );
         assert!(
             rows.iter().all(|r| r[1] == "Germany" && r[2] == "Berlin"),
             "AND predicate not fully applied: {:?}",
@@ -241,8 +271,10 @@ fn test_and_predicate() {
         );
 
         // The AND result must be a subset of each single-condition result.
-        let (_c, germany) =
-            run_query(sql, "select CustomerID from Customers where Country = 'Germany'");
+        let (_c, germany) = run_query(
+            sql,
+            "select CustomerID from Customers where Country = 'Germany'",
+        );
         assert!(rows.len() <= germany.len());
 
         mdb_sql_exit(sql);
@@ -253,10 +285,14 @@ fn test_and_predicate() {
 fn test_or_predicate() {
     unsafe {
         let sql = open();
-        let (_c, germany) =
-            run_query(sql, "select CustomerID from Customers where Country = 'Germany'");
-        let (_c, france) =
-            run_query(sql, "select CustomerID from Customers where Country = 'France'");
+        let (_c, germany) = run_query(
+            sql,
+            "select CustomerID from Customers where Country = 'Germany'",
+        );
+        let (_c, france) = run_query(
+            sql,
+            "select CustomerID from Customers where Country = 'France'",
+        );
         let (_c, both) = run_query(
             sql,
             "select CustomerID, Country from Customers \
@@ -281,8 +317,10 @@ fn test_not_predicate() {
     unsafe {
         let sql = open();
         let (_c, all) = run_query(sql, "select Country from Customers");
-        let (_c, germany) =
-            run_query(sql, "select Country from Customers where Country = 'Germany'");
+        let (_c, germany) = run_query(
+            sql,
+            "select Country from Customers where Country = 'Germany'",
+        );
         let (_c, not_germany) = run_query(
             sql,
             "select Country from Customers where not Country = 'Germany'",
@@ -317,13 +355,17 @@ fn test_parenthesized_predicate() {
             grouped.iter().all(|r| r[1] == "France"),
             "parenthesized (G or F) and F should yield only France"
         );
-        let (_c, france) =
-            run_query(sql, "select CustomerID from Customers where Country = 'France'");
+        let (_c, france) = run_query(
+            sql,
+            "select CustomerID from Customers where Country = 'France'",
+        );
         assert_eq!(grouped.len(), france.len());
 
         // A plain parenthesized group should equal the unparenthesized form.
-        let (_c, plain) =
-            run_query(sql, "select CustomerID from Customers where Country = 'Germany'");
+        let (_c, plain) = run_query(
+            sql,
+            "select CustomerID from Customers where Country = 'Germany'",
+        );
         let (_c, paren) = run_query(
             sql,
             "select CustomerID from Customers where ( Country = 'Germany' )",
@@ -352,8 +394,10 @@ fn test_is_null_and_is_not_null_parse_and_run() {
         let (_c, all) = run_query(sql, "select CustomerID, Region from Customers");
         assert_eq!(all.len(), 91);
 
-        let (cols_n, null_rows) =
-            run_query(sql, "select CustomerID, Region from Customers where Region is null");
+        let (cols_n, null_rows) = run_query(
+            sql,
+            "select CustomerID, Region from Customers where Region is null",
+        );
         assert_eq!(cols_n.len(), 2, "IS NULL query should project 2 columns");
         // Whatever rows come back must have an empty Region rendering.
         assert!(
@@ -361,9 +405,15 @@ fn test_is_null_and_is_not_null_parse_and_run() {
             "IS NULL returned a row with a non-empty Region"
         );
 
-        let (cols_nn, notnull_rows) =
-            run_query(sql, "select CustomerID, Region from Customers where Region is not null");
-        assert_eq!(cols_nn.len(), 2, "IS NOT NULL query should project 2 columns");
+        let (cols_nn, notnull_rows) = run_query(
+            sql,
+            "select CustomerID, Region from Customers where Region is not null",
+        );
+        assert_eq!(
+            cols_nn.len(),
+            2,
+            "IS NOT NULL query should project 2 columns"
+        );
         assert!(
             notnull_rows.iter().all(|r| !r[1].is_empty()),
             "IS NOT NULL returned a row with an empty Region"
@@ -391,7 +441,10 @@ fn test_numeric_comparison() {
             sql,
             "select ProductName, UnitsInStock from Products where UnitsInStock > 20",
         );
-        assert!(gt.len() > 0 && gt.len() < 77, "UnitsInStock > 20 should filter some rows");
+        assert!(
+            gt.len() > 0 && gt.len() < 77,
+            "UnitsInStock > 20 should filter some rows"
+        );
         assert!(
             gt.iter().all(|r| r[1].parse::<i64>().unwrap() > 20),
             "UnitsInStock > 20 returned a row with stock <= 20"
@@ -408,8 +461,10 @@ fn test_numeric_comparison() {
         );
 
         // reversed operand order: constant op identifier (grammar flips the op)
-        let (_c, gt_rev) =
-            run_query(sql, "select ProductName from Products where 20 < UnitsInStock");
+        let (_c, gt_rev) = run_query(
+            sql,
+            "select ProductName from Products where 20 < UnitsInStock",
+        );
         assert_eq!(
             gt_rev.len(),
             gt.len(),
@@ -417,11 +472,19 @@ fn test_numeric_comparison() {
         );
 
         // equality and inequality
-        let (_c, eq0) =
-            run_query(sql, "select ProductName from Products where UnitsInStock = 0");
-        let (_c, neq0) =
-            run_query(sql, "select ProductName from Products where UnitsInStock <> 0");
-        assert_eq!(eq0.len() + neq0.len(), 77, "= 0 and <> 0 should partition products");
+        let (_c, eq0) = run_query(
+            sql,
+            "select ProductName from Products where UnitsInStock = 0",
+        );
+        let (_c, neq0) = run_query(
+            sql,
+            "select ProductName from Products where UnitsInStock <> 0",
+        );
+        assert_eq!(
+            eq0.len() + neq0.len(),
+            77,
+            "= 0 and <> 0 should partition products"
+        );
 
         mdb_sql_exit(sql);
     }
@@ -479,15 +542,17 @@ fn test_select_star_vs_explicit_columns() {
     unsafe {
         let sql = open();
         let (star_cols, star_rows) = run_query(sql, "select * from Shippers");
-        let (exp_cols, exp_rows) =
-            run_query(sql, "select ShipperID, CompanyName from Shippers");
+        let (exp_cols, exp_rows) = run_query(sql, "select ShipperID, CompanyName from Shippers");
 
         assert_eq!(star_rows.len(), exp_rows.len(), "row count should match");
         assert!(
             star_cols.len() >= exp_cols.len(),
             "select * should have at least as many columns as the explicit projection"
         );
-        assert_eq!(exp_cols, vec!["ShipperID".to_string(), "CompanyName".to_string()]);
+        assert_eq!(
+            exp_cols,
+            vec!["ShipperID".to_string(), "CompanyName".to_string()]
+        );
 
         mdb_sql_exit(sql);
     }
@@ -502,12 +567,24 @@ fn test_describe_table() {
         let (cols, rows) = run_query(sql, "describe table Customers");
         assert_eq!(
             cols,
-            vec!["Column Name".to_string(), "Type".to_string(), "Size".to_string()]
+            vec![
+                "Column Name".to_string(),
+                "Type".to_string(),
+                "Size".to_string()
+            ]
         );
         // Customers has 11 columns -> one describe row per column.
-        assert_eq!(rows.len(), 11, "DESCRIBE should list all 11 Customers columns");
+        assert_eq!(
+            rows.len(),
+            11,
+            "DESCRIBE should list all 11 Customers columns"
+        );
         let names: Vec<&str> = rows.iter().map(|r| r[0].as_str()).collect();
-        assert!(names.contains(&"CustomerID"), "describe should include CustomerID: {:?}", names);
+        assert!(
+            names.contains(&"CustomerID"),
+            "describe should include CustomerID: {:?}",
+            names
+        );
         assert!(names.contains(&"CompanyName"));
         assert!(names.contains(&"Region"));
 
@@ -522,9 +599,15 @@ fn test_list_tables() {
         let (cols, rows) = run_query(sql, "list tables");
         assert_eq!(cols, vec!["Tables".to_string()]);
         let names: Vec<&str> = rows.iter().map(|r| r[0].as_str()).collect();
-        for expected in
-            ["Customers", "Orders", "Products", "Employees", "Categories", "Suppliers", "Shippers"]
-        {
+        for expected in [
+            "Customers",
+            "Orders",
+            "Products",
+            "Employees",
+            "Categories",
+            "Suppliers",
+            "Shippers",
+        ] {
             assert!(
                 names.contains(&expected),
                 "list tables missing `{expected}`: {:?}",
@@ -564,7 +647,11 @@ fn test_bracketed_identifier() {
         let sql = open();
         // lexer.l: `\[[^\]]+\]` -> NAME, so [Customers] is a valid table name.
         let (_c, rows) = run_query(sql, "select [CustomerID] from [Customers]");
-        assert_eq!(rows.len(), 91, "bracketed identifiers should resolve normally");
+        assert_eq!(
+            rows.len(),
+            91,
+            "bracketed identifiers should resolve normally"
+        );
 
         mdb_sql_exit(sql);
     }

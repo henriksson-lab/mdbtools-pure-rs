@@ -119,17 +119,25 @@ pub unsafe fn rust_realloc(p: *mut u8, n: usize) -> *mut u8 {
  * previously called `libc::malloc`/`libc::free` should call these instead so
  * every allocation goes through the same allocator. */
 #[inline]
-pub unsafe fn g_malloc(len: usize) -> *mut c_void { rust_alloc(len) as *mut c_void }
+pub unsafe fn g_malloc(len: usize) -> *mut c_void {
+    rust_alloc(len) as *mut c_void
+}
 #[inline]
-pub unsafe fn g_malloc0(len: usize) -> *mut c_void { rust_alloc_zeroed(len) as *mut c_void }
+pub unsafe fn g_malloc0(len: usize) -> *mut c_void {
+    rust_alloc_zeroed(len) as *mut c_void
+}
 #[inline]
-pub unsafe fn g_free(mem: *mut c_void) { rust_free(mem as *mut u8) }
+pub unsafe fn g_free(mem: *mut c_void) {
+    rust_free(mem as *mut u8)
+}
 #[inline]
 pub unsafe fn g_realloc(mem: *mut c_void, len: usize) -> *mut c_void {
     rust_realloc(mem as *mut u8, len) as *mut c_void
 }
 #[inline]
-pub unsafe fn g_memdup2(src: *const c_void, len: usize) -> *mut c_void { g_memdup(src, len) }
+pub unsafe fn g_memdup2(src: *const c_void, len: usize) -> *mut c_void {
+    g_memdup(src, len)
+}
 #[inline]
 pub unsafe fn g_ascii_strcasecmp(a: *const c_char, b: *const c_char) -> c_int {
     // ASCII-only case-insensitive compare. Treats every byte until either
@@ -279,7 +287,11 @@ pub unsafe fn g_str_equal(str1: *const c_void, str2: *const c_void) -> c_int {
     (a == b) as c_int
 }
 // max_tokens not yet implemented
-pub unsafe fn g_strsplit(haystack: *const c_char, needle: *const c_char, _max_tokens: c_int) -> *mut *mut c_char {
+pub unsafe fn g_strsplit(
+    haystack: *const c_char,
+    needle: *const c_char,
+    _max_tokens: c_int,
+) -> *mut *mut c_char {
     let haystack_bytes = CStr::from_ptr(haystack).to_bytes();
     let needle_bytes = CStr::from_ptr(needle).to_bytes();
     let needle_len = needle_bytes.len();
@@ -365,14 +377,21 @@ pub unsafe fn g_strndup(src: *const c_char, len: usize) -> *mut c_char {
     *result.add(i) = 0;
     result
 }
-pub unsafe fn g_strdelimit(string: *mut gchar, delimiters: *const gchar, new_delimiter: gchar) -> *mut gchar {
+pub unsafe fn g_strdelimit(
+    string: *mut gchar,
+    delimiters: *const gchar,
+    new_delimiter: gchar,
+) -> *mut gchar {
     let orig = string;
     // G_STR_DELIMITERS as the default set, matching GLib's behaviour when
     // `delimiters` is NULL.
     const DEFAULT_DELIMS: &[u8] = b"_-|> <.";
     let delims: &[gchar] = if delimiters.is_null() {
         // Reinterpret the static ASCII byte slice as a `[gchar]`.
-        std::slice::from_raw_parts(DEFAULT_DELIMS.as_ptr() as *const gchar, DEFAULT_DELIMS.len())
+        std::slice::from_raw_parts(
+            DEFAULT_DELIMS.as_ptr() as *const gchar,
+            DEFAULT_DELIMS.len(),
+        )
     } else {
         let n = CStr::from_ptr(delimiters).to_bytes().len();
         std::slice::from_raw_parts(delimiters, n)
@@ -462,7 +481,11 @@ pub unsafe fn g_utf8_strdown(str_: *const gchar, mut len: gssize) -> *mut gchar 
         }
         // ASCII-range fold: `A`..=`Z` -> `a`..=`z`. Non-ASCII codepoints
         // are passed through unchanged.
-        let folded: u32 = if (0x41..=0x5A).contains(&u) { u + 0x20 } else { u };
+        let folded: u32 = if (0x41..=0x5A).contains(&u) {
+            u + 0x20
+        } else {
+            u
+        };
         i += g_unichar_to_utf8(folded as gunichar, lower.offset(i)) as gssize;
     }
     *lower.offset(len) = 0;
@@ -593,7 +616,11 @@ pub unsafe fn g_hash_table_foreach(table: *mut GHashTable, function: GHFunc, dat
 /// Not present in the original fakeglib.c; provided for callers expecting the
 /// standard GLib API. Iterates and removes nodes for which `function` returns
 /// TRUE, mirroring the in-place compaction used by `g_hash_table_remove`.
-pub unsafe fn g_hash_table_foreach_remove(table: *mut GHashTable, function: GHRFunc, data: *mut c_void) {
+pub unsafe fn g_hash_table_foreach_remove(
+    table: *mut GHashTable,
+    function: GHRFunc,
+    data: *mut c_void,
+) {
     let array = (*table).array;
     let mut out: guint = 0;
     for i in 0..(*array).len {

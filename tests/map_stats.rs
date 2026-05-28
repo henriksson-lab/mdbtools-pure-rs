@@ -8,14 +8,14 @@
 use std::ffi::CString;
 use std::os::raw::{c_char, c_int, c_uint, c_void};
 
+use mdbtools::libmdb::catalog::*;
+use mdbtools::libmdb::fakeglib::*;
+use mdbtools::libmdb::file::*;
 use mdbtools::libmdb::map::*;
 use mdbtools::libmdb::stats::*;
-use mdbtools::libmdb::file::*;
 use mdbtools::libmdb::table::*;
-use mdbtools::libmdb::catalog::*;
 use mdbtools::libmdb::write::*;
 use mdbtools::mdbtools::*;
-use mdbtools::libmdb::fakeglib::*;
 
 use mdbtools::libmdb::data::{mdb_bind_column, mdb_fetch_row, mdb_rewind_table};
 
@@ -57,7 +57,11 @@ fn strip_harness(s: &str) -> String {
 }
 
 fn db_path() -> CString {
-    CString::new(format!("{}/tests/data/nwind.mdb", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    CString::new(format!(
+        "{}/tests/data/nwind.mdb",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
 }
 
 /// Open nwind, read the named table (after populating the catalog) and its columns.
@@ -67,7 +71,10 @@ unsafe fn open_table(name: &str) -> (*mut MdbHandle, *mut MdbTableDef) {
     let _ = mdb_read_catalog(mdb, MDB_TABLE);
     let tname = CString::new(name).unwrap();
     let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE);
-    assert!(!table.is_null(), "mdb_read_table_by_name({name}) returned NULL");
+    assert!(
+        !table.is_null(),
+        "mdb_read_table_by_name({name}) returned NULL"
+    );
     let cols = mdb_read_columns(table);
     assert!(!cols.is_null(), "mdb_read_columns({name}) returned NULL");
     (mdb, table)
@@ -115,8 +122,15 @@ fn test_stats_counts_page_reads() {
         let (mdb, table) = open_table("Orders");
 
         mdb_stats_on(mdb);
-        assert!(!(*mdb).stats.is_null(), "stats struct not allocated by mdb_stats_on");
-        assert_eq!((*(*mdb).stats).collect, TRUE, "collect flag not set after mdb_stats_on");
+        assert!(
+            !(*mdb).stats.is_null(),
+            "stats struct not allocated by mdb_stats_on"
+        );
+        assert_eq!(
+            (*(*mdb).stats).collect,
+            TRUE,
+            "collect flag not set after mdb_stats_on"
+        );
 
         let rows = scan_all_rows(table, 1000);
         eprintln!("Orders: fetched {rows} rows");
@@ -144,7 +158,11 @@ fn test_stats_counts_page_reads() {
 
         // Turn stats off: further page reads must NOT be counted.
         mdb_stats_off(mdb);
-        assert_eq!((*(*mdb).stats).collect, FALSE, "collect flag not cleared by mdb_stats_off");
+        assert_eq!(
+            (*(*mdb).stats).collect,
+            FALSE,
+            "collect flag not cleared by mdb_stats_off"
+        );
         let reads_at_off = (*(*mdb).stats).pg_reads;
 
         // Re-scan: this forces fresh page reads, but counting is disabled.
@@ -168,7 +186,10 @@ fn test_dump_stats_without_collection_is_noop() {
     unsafe {
         let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
         assert!(!mdb.is_null());
-        assert!((*mdb).stats.is_null(), "stats should be NULL on a fresh handle");
+        assert!(
+            (*mdb).stats.is_null(),
+            "stats should be NULL on a fresh handle"
+        );
         // Must not crash / dereference NULL.
         let mut sink: Vec<u8> = Vec::new();
         mdb_dump_stats(mdb, &mut sink);
@@ -194,7 +215,10 @@ fn test_free_map_walk() {
         let map_type = *map.add(0);
         eprintln!("Customers free map: type={map_type}, sz={map_sz}");
         // mdb_map_find_next only understands map types 0 and 1.
-        assert!(map_type == 0 || map_type == 1, "unexpected free-map type {map_type}");
+        assert!(
+            map_type == 0 || map_type == 1,
+            "unexpected free-map type {map_type}"
+        );
 
         // Walk like prfreemap: start at page 0, feed each result back as start_pg.
         let mut pgnum: gint32 = 0;

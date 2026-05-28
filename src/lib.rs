@@ -24,17 +24,17 @@
 #![allow(unused_imports)]
 #![allow(clippy::all)]
 
-pub mod mdbtools;
-pub mod mdbprivate;
-pub mod libmdb;
-pub mod sql;
-pub mod odbc;
 pub mod extras;
 pub mod fuzz;
-pub mod tools; // clap-based CLI subcommand implementations (one module per tool)
-pub mod safe;  // lifetime-checked safe Rust wrapper API
+pub mod libmdb;
+pub mod mdbprivate;
+pub mod mdbtools;
+pub mod odbc;
+pub mod safe;
+pub mod sql;
+pub mod tools; // clap-based CLI subcommand implementations (one module per tool) // lifetime-checked safe Rust wrapper API
 
 // Re-export the core types and the glib shim at the crate root so that both the
 // library modules and the standalone tool binaries can `use mdbtools::*`.
-pub use crate::mdbtools::*;
 pub use crate::libmdb::fakeglib;
+pub use crate::mdbtools::*;

@@ -10,8 +10,8 @@ use std::os::raw::{c_char, c_int, c_void};
 use mdbtools::libmdb::fakeglib::*;
 use mdbtools::mdbtools::*;
 
-use mdbtools::libmdb::catalog::{mdb_read_catalog, mdb_get_objtype_string};
-use mdbtools::libmdb::data::{mdb_bind_column, mdb_fetch_row, mdb_rewind_table, mdb_col_to_string};
+use mdbtools::libmdb::catalog::{mdb_get_objtype_string, mdb_read_catalog};
+use mdbtools::libmdb::data::{mdb_bind_column, mdb_col_to_string, mdb_fetch_row, mdb_rewind_table};
 use mdbtools::libmdb::file::{mdb_close, mdb_open};
 use mdbtools::libmdb::table::{mdb_read_columns, mdb_read_table_by_name};
 

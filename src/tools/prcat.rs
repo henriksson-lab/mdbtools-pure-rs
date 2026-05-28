@@ -16,9 +16,9 @@
 use std::ffi::CString;
 use std::os::raw::c_char;
 
-use crate::mdbtools::*;
-use crate::libmdb::file::*;
 use crate::libmdb::catalog::*;
+use crate::libmdb::file::*;
+use crate::mdbtools::*;
 
 /// Lenient C-style atoi: skip leading whitespace, accept optional sign, then
 /// read decimal digits until non-digit. Garbage / missing args yield 0, matching
@@ -38,7 +38,11 @@ fn c_atoi(bytes: &[u8]) -> i32 {
         n = n.wrapping_mul(10).wrapping_add((bytes[i] - b'0') as i32);
         i += 1;
     }
-    if neg { n.wrapping_neg() } else { n }
+    if neg {
+        n.wrapping_neg()
+    } else {
+        n
+    }
 }
 
 #[derive(clap::Args, Debug)]

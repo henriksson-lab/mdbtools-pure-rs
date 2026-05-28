@@ -1,7 +1,7 @@
 //! Translation of `src/libmdb/options.c`
 
-use std::os::raw::{c_int, c_ulong};
 use crate::mdbtools::*;
+use std::os::raw::{c_int, c_ulong};
 
 /// static TLS unsigned long opts;
 static mut opts: c_ulong = 0; // TLS in C

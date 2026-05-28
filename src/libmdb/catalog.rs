@@ -1,16 +1,16 @@
 //! Translation of `src/libmdb/catalog.c`
 
+use crate::libmdb::data::{
+    mdb_bind_column_by_name, mdb_fetch_row, mdb_ole_read_full, mdb_rewind_table,
+};
+use crate::libmdb::fakeglib::*;
+use crate::libmdb::props::{mdb_free_props, mdb_kkd_to_props};
+use crate::libmdb::table::{mdb_free_tabledef, mdb_read_columns, mdb_read_table};
+use crate::mdbtools::*;
 use std::ffi::CStr;
 use std::io::Write;
 use std::os::raw::{c_char, c_int, c_void};
 use std::ptr;
-use crate::mdbtools::*;
-use crate::libmdb::fakeglib::*;
-use crate::libmdb::table::{mdb_read_table, mdb_read_columns, mdb_free_tabledef};
-use crate::libmdb::data::{
-    mdb_bind_column_by_name, mdb_rewind_table, mdb_fetch_row, mdb_ole_read_full,
-};
-use crate::libmdb::props::{mdb_kkd_to_props, mdb_free_props};
 
 /* ------------------------------------------------------------------ */
 /* local glib-ish helpers (now built on top of fakeglib / std)         */
@@ -45,7 +45,11 @@ fn c_atol(s: &CStr) -> i64 {
         acc = acc.wrapping_mul(10).wrapping_add((d - b'0') as i64);
         i += 1;
     }
-    if neg { -acc } else { acc }
+    if neg {
+        -acc
+    } else {
+        acc
+    }
 }
 
 #[inline]
@@ -108,9 +112,7 @@ pub unsafe fn mdb_free_catalog(mdb: *mut MdbHandle) {
             let entry = &mut *entry;
             if !entry.props.is_null() {
                 for j in 0..(*entry.props).len {
-                    mdb_free_props(
-                        g_ptr_array_index(entry.props, j as usize) as *mut MdbProperties,
-                    );
+                    mdb_free_props(g_ptr_array_index(entry.props, j as usize) as *mut MdbProperties);
                 }
                 g_ptr_array_free(entry.props, TRUE);
             }
@@ -164,7 +166,10 @@ pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: c_int) -> *mut GPtr
         m.mdb = mdb;
         m.object_type = MDB_TABLE;
         m.table_pg = 2;
-        let dst = std::slice::from_raw_parts_mut(m.object_name.as_mut_ptr() as *mut u8, m.object_name.len());
+        let dst = std::slice::from_raw_parts_mut(
+            m.object_name.as_mut_ptr() as *mut u8,
+            m.object_name.len(),
+        );
         copy_cstr_into(dst, Some(c"MSysObjects"));
     }
 
@@ -186,13 +191,37 @@ pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: c_int) -> *mut GPtr
             break 'cleanup;
         }
 
-        if mdb_bind_column_by_name(table, c"Id".as_ptr() as *mut gchar, obj_id as *mut c_void, ptr::null_mut()) == -1
-            || mdb_bind_column_by_name(table, c"Name".as_ptr() as *mut gchar, obj_name as *mut c_void, ptr::null_mut()) == -1
-            || mdb_bind_column_by_name(table, c"Type".as_ptr() as *mut gchar, obj_type as *mut c_void, ptr::null_mut()) == -1
-            || mdb_bind_column_by_name(table, c"Flags".as_ptr() as *mut gchar, obj_flags as *mut c_void, ptr::null_mut()) == -1
+        if mdb_bind_column_by_name(
+            table,
+            c"Id".as_ptr() as *mut gchar,
+            obj_id as *mut c_void,
+            ptr::null_mut(),
+        ) == -1
+            || mdb_bind_column_by_name(
+                table,
+                c"Name".as_ptr() as *mut gchar,
+                obj_name as *mut c_void,
+                ptr::null_mut(),
+            ) == -1
+            || mdb_bind_column_by_name(
+                table,
+                c"Type".as_ptr() as *mut gchar,
+                obj_type as *mut c_void,
+                ptr::null_mut(),
+            ) == -1
+            || mdb_bind_column_by_name(
+                table,
+                c"Flags".as_ptr() as *mut gchar,
+                obj_flags as *mut c_void,
+                ptr::null_mut(),
+            ) == -1
         {
             let n = msysobj.name_str();
-            eprintln!("Unable to bind columns from table {} ({} columns found)", n, (*table).num_cols);
+            eprintln!(
+                "Unable to bind columns from table {} ({} columns found)",
+                n,
+                (*table).num_cols
+            );
             mdb_free_catalog(mdb);
             break 'cleanup;
         }
@@ -217,14 +246,19 @@ pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: c_int) -> *mut GPtr
             if objtype == MDB_ANY || type_ == objtype {
                 //fprintf(stderr, "obj_id: %10ld objtype: %-3d (0x%04x) obj_name: %s\n",
                 //	(atol(obj_id) & 0x00FFFFFF), type, type, obj_name);
-                let entry = g_malloc0(std::mem::size_of::<MdbCatalogEntry>()) as *mut MdbCatalogEntry;
+                let entry =
+                    g_malloc0(std::mem::size_of::<MdbCatalogEntry>()) as *mut MdbCatalogEntry;
                 {
                     let e = &mut *entry;
                     e.mdb = mdb;
-                    let dst = std::slice::from_raw_parts_mut(e.object_name.as_mut_ptr() as *mut u8, e.object_name.len());
+                    let dst = std::slice::from_raw_parts_mut(
+                        e.object_name.as_mut_ptr() as *mut u8,
+                        e.object_name.len(),
+                    );
                     copy_cstr_into(dst, Some(CStr::from_ptr(obj_name)));
                     e.object_type = type_ & 0x7F;
-                    e.table_pg = (c_atol(CStr::from_ptr(obj_id)) & 0x00FFFFFF) as std::os::raw::c_ulong;
+                    e.table_pg =
+                        (c_atol(CStr::from_ptr(obj_id)) & 0x00FFFFFF) as std::os::raw::c_ulong;
                     e.flags = c_atol(CStr::from_ptr(obj_flags)) as c_int;
                 }
                 {
@@ -263,7 +297,10 @@ pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: c_int) -> *mut GPtr
 }
 
 /// MdbCatalogEntry *mdb_get_catalogentry_by_name(MdbHandle *mdb, const gchar* name)
-pub unsafe fn mdb_get_catalogentry_by_name(mdb: *mut MdbHandle, name: *const gchar) -> *mut MdbCatalogEntry {
+pub unsafe fn mdb_get_catalogentry_by_name(
+    mdb: *mut MdbHandle,
+    name: *const gchar,
+) -> *mut MdbCatalogEntry {
     let mdb_ref = &*mdb;
     for i in 0..mdb_ref.num_catalog {
         let entry = g_ptr_array_index(mdb_ref.catalog, i as usize) as *mut MdbCatalogEntry;
@@ -295,9 +332,7 @@ pub unsafe fn mdb_dump_catalog(mdb: *mut MdbHandle, outfile: &mut dyn Write, obj
             let _ = writeln!(
                 outfile,
                 "Type: {:<12} Name: {:<48} Page: {:06x}",
-                type_s,
-                name_s,
-                entry.table_pg,
+                type_s, name_s, entry.table_pg,
             );
         }
     }

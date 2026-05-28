@@ -7,12 +7,12 @@ use std::ffi::{CStr, CString};
 use std::io::Write;
 use std::os::raw::{c_char, c_int, c_void};
 
-use crate::mdbtools::*;
-use crate::libmdb::file::*;
-use crate::libmdb::table::*;
 use crate::libmdb::data::*;
-use crate::libmdb::sargs::*;
 use crate::libmdb::dump::*;
+use crate::libmdb::file::*;
+use crate::libmdb::sargs::*;
+use crate::libmdb::table::*;
+use crate::mdbtools::*;
 
 /// strcpy(dst, src): copy src bytes plus NUL terminator into dst.
 fn cstr_cpy(dst: &mut [c_char], src: &[u8]) {
@@ -88,7 +88,10 @@ pub fn run(args: Args) -> i32 {
             v
         });
 
-        let mdb = mdb_open(c_database.as_ptr() as *mut c_char, MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(
+            c_database.as_ptr() as *mut c_char,
+            MdbFileFlags::MDB_NOFLAGS,
+        );
         let dot_off = c_tabcol.iter().position(|&b| b == b'.');
         let sargname: *mut c_char = match c_sargs_owned.as_mut() {
             Some(v) => v.as_mut_ptr() as *mut c_char,
@@ -126,7 +129,12 @@ unsafe fn dump_ole(table: *mut MdbTableDef, colname: *mut c_char, sargname: *mut
     let mut len: c_int = 0;
     let mut sarg: MdbSarg = std::mem::zeroed();
 
-    mdb_bind_column_by_name(table, colname, ole_data.as_mut_ptr() as *mut c_void, &mut len);
+    mdb_bind_column_by_name(
+        table,
+        colname,
+        ole_data.as_mut_ptr() as *mut c_void,
+        &mut len,
+    );
 
     if !sargname.is_null() {
         let mut state: *mut c_char = sargname;
@@ -156,7 +164,12 @@ unsafe fn dump_ole(table: *mut MdbTableDef, colname: *mut c_char, sargname: *mut
     mdb_rewind_table(table);
     let mut out = std::io::stdout().lock();
     while mdb_fetch_row(table) != 0 {
-        mdb_buffer_dump(&mut out, ole_data.as_ptr() as *const c_void, 0, len as usize);
+        mdb_buffer_dump(
+            &mut out,
+            ole_data.as_ptr() as *const c_void,
+            0,
+            len as usize,
+        );
         let _ = out.write_all(b"---\n");
     }
 }

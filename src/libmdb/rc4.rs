@@ -1,7 +1,7 @@
 //! Translation of `src/libmdb/rc4.c`
 
-use std::os::raw::{c_int, c_uchar};
 use crate::libmdb::fakeglib::*;
+use std::os::raw::{c_int, c_uchar};
 
 /// typedef struct { unsigned char state[256]; unsigned char x; unsigned char y; } RC4_KEY;
 #[repr(C)]
@@ -24,9 +24,7 @@ unsafe fn RC4_set_key(key: &mut RC4_KEY, key_data_len: c_int, key_data_ptr: *mut
     key.x = 0;
     key.y = 0;
     for counter in 0..256usize {
-        index2 = ((key_data[index1 as usize] as c_int
-            + state[counter] as c_int
-            + index2 as c_int)
+        index2 = ((key_data[index1 as usize] as c_int + state[counter] as c_int + index2 as c_int)
             % 256) as c_uchar;
         // swap_byte(&state[counter], &state[index2])
         state.swap(counter, index2 as usize);
@@ -50,7 +48,8 @@ unsafe fn RC4(key: &mut RC4_KEY, buffer_len: c_int, buff: *mut c_uchar) {
         y = ((state[x as usize] as c_int + y as c_int) % 256) as c_uchar;
         // swap_byte(&state[x], &state[y])
         state.swap(x as usize, y as usize);
-        let xor_index = ((state[x as usize] as c_int + state[y as usize] as c_int) % 256) as c_uchar;
+        let xor_index =
+            ((state[x as usize] as c_int + state[y as usize] as c_int) % 256) as c_uchar;
         buf[counter as usize] ^= state[xor_index as usize];
         counter += 1;
     }

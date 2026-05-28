@@ -129,7 +129,10 @@ fn test_accdb_all_user_tables() {
             );
             user_tables += 1;
         }
-        assert!(user_tables >= 1, "expected at least one user table in .accdb");
+        assert!(
+            user_tables >= 1,
+            "expected at least one user table in .accdb"
+        );
         // Known: this fixture has the user table `Asset Items`.
         assert!(
             any_nonempty_value,

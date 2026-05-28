@@ -53,9 +53,7 @@ fn catalog_find_by_name() {
     let cat = db
         .read_catalog(mdbtools::mdbtools::MDB_TABLE)
         .expect("catalog");
-    let cust = cat
-        .find_by_name("Customers")
-        .expect("Customers in catalog");
+    let cust = cat.find_by_name("Customers").expect("Customers in catalog");
     assert!(cust.is_user_table());
     assert!(!cust.is_system());
 }
@@ -118,14 +116,7 @@ fn columns_have_types_and_sizes() {
     let t = db.read_table("Customers").expect("Customers");
     let cols: Vec<_> = t
         .columns()
-        .map(|c| {
-            (
-                c.name().to_string(),
-                c.col_type(),
-                c.size(),
-                c.is_fixed(),
-            )
-        })
+        .map(|c| (c.name().to_string(), c.col_type(), c.size(), c.is_fixed()))
         .collect();
     // CustomerID is the primary key — TEXT(5) in nwind.
     let (_, cust_type, cust_size, _) = cols

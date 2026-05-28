@@ -2,22 +2,11 @@
 //!
 //! Prints the number of records in a table.
 
-use std::ffi::CStr;
-use std::os::raw::{c_char, c_void};
-
-use crate::libmdb::catalog::*;
-use crate::libmdb::fakeglib::*;
-use crate::libmdb::file::*;
-use crate::libmdb::table::*;
-use crate::mdbtools::*;
+use crate::mdbtools::MDB_TABLE;
+use crate::safe::Db;
 
 /// `#define MDB_FULL_VERSION "@PACKAGE@ v@VERSION@"` -> "mdbtools v1.0.1"
 const MDB_FULL_VERSION: &str = "mdbtools v1.0.1";
-
-/// Pure-Rust replacement for `libc::strcasecmp(a, b) == 0`.
-fn cstr_eq_ignore_ascii_case(a: &CStr, b: &CStr) -> bool {
-    a.to_bytes().eq_ignore_ascii_case(b.to_bytes())
-}
 
 // `mdb-count` has a long-only `--version` flag (no short). clap reserves
 // `-V`/`--version`, so disable clap's built-in version flag and define the
@@ -39,84 +28,33 @@ pub struct Args {
 }
 
 pub fn run(args: Args) -> i32 {
-    unsafe {
-        // C `print_mdbver`: argc > 1 means any positional was given.
-        if args.version {
-            println!("{}", MDB_FULL_VERSION);
-            let extra = args.file.is_some() || args.table.is_some();
-            std::process::exit(extra as i32);
-        }
-
-        // C requires argc == 3 (program + file + table).
-        let (Some(file), Some(table_arg)) = (args.file, args.table) else {
-            eprint!("Wrong number of arguments.\n\n");
-            return 1;
-        };
-
-        let file_c = std::ffi::CString::new(file).unwrap();
-
-        // g_locale_to_utf8 of the table argument. We standardize on UTF-8
-        // (no setlocale calls needed).
-        let table_c = std::ffi::CString::new(table_arg).unwrap();
-        let mut error: *mut GError = std::ptr::null_mut();
-        let table_name = g_locale_to_utf8(
-            table_c.as_ptr() as *mut c_char,
-            usize::MAX,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            &mut error,
-        );
-        if table_name.is_null() {
-            let msg = CStr::from_ptr((*error).message).to_string_lossy().into_owned();
-            eprintln!("Error converting table argument: {}", msg);
-            return 1;
-        }
-
-        // open db and try to read table:
-        let mdb = mdb_open(file_c.as_ptr() as *mut c_char, MdbFileFlags::MDB_NOFLAGS);
-        if mdb.is_null() {
-            return 1;
-        }
-        if mdb_read_catalog(mdb, MDB_TABLE).is_null() {
-            return 1;
-        }
-
-        let mut found = 0;
-        let num_catalog = (*mdb).num_catalog;
-        let catalog = (*mdb).catalog;
-        for i in 0..num_catalog {
-            let entry =
-                g_ptr_array_index(catalog, i as usize) as *mut MdbCatalogEntry;
-            let entry_ref: &MdbCatalogEntry = &*entry;
-            if entry_ref.object_type == MDB_TABLE
-                && cstr_eq_ignore_ascii_case(
-                    entry_ref.name(),
-                    CStr::from_ptr(table_name),
-                )
-            {
-                let table = mdb_read_table(entry);
-                let table_ref: &MdbTableDef = &*table;
-                println!("{}", table_ref.num_rows);
-                found = 1;
-                break;
-            }
-        }
-
-        // check was found:
-        if found == 0 {
-            let name = CStr::from_ptr(table_name).to_string_lossy().into_owned();
-            eprintln!(
-                "No table named {} found (among {} tables in file).",
-                name,
-                num_catalog
-            );
-            // Free allocated table_name before returning.
-            g_free(table_name as *mut c_void);
-            return 1;
-        }
-
-        g_free(table_name as *mut c_void);
-        mdb_close(mdb);
-        0
+    // C `print_mdbver`: argc > 1 means any positional was given.
+    if args.version {
+        println!("{}", MDB_FULL_VERSION);
+        let extra = args.file.is_some() || args.table.is_some();
+        std::process::exit(extra as i32);
     }
+
+    // C requires argc == 3 (program + file + table).
+    let (Some(file), Some(table_arg)) = (args.file, args.table) else {
+        eprint!("Wrong number of arguments.\n\n");
+        return 1;
+    };
+
+    let mut db = match Db::open(&file) {
+        Ok(db) => db,
+        Err(_) => return 1,
+    };
+
+    let num_catalog = db.read_catalog(MDB_TABLE).map(|c| c.len()).unwrap_or(0);
+    let Some(table) = db.read_table(&table_arg) else {
+        eprintln!(
+            "No table named {} found (among {} tables in file).",
+            table_arg, num_catalog
+        );
+        return 1;
+    };
+
+    println!("{}", table.num_rows());
+    0
 }

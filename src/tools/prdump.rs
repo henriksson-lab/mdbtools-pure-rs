@@ -24,9 +24,9 @@ use std::ffi::CString;
 use std::io::Write;
 use std::os::raw::{c_char, c_int};
 
-use crate::mdbtools::*;
-use crate::libmdb::file::*;
 use crate::libmdb::catalog::*;
+use crate::libmdb::file::*;
+use crate::mdbtools::*;
 
 /// `sscanf(s, "%d", &out)` semantics: skip leading whitespace, accept optional
 /// `+`/`-`, then read decimal digits. Returns the parsed value (0 if no digits
@@ -48,7 +48,11 @@ fn c_sscanf_int(bytes: &[u8]) -> c_int {
         n = n.wrapping_mul(10).wrapping_add((bytes[i] - b'0') as c_int);
         i += 1;
     }
-    if neg { n.wrapping_neg() } else { n }
+    if neg {
+        n.wrapping_neg()
+    } else {
+        n
+    }
 }
 
 #[derive(clap::Args, Debug)]

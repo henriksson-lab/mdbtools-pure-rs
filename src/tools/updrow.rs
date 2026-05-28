@@ -7,13 +7,13 @@ use std::ffi::{CStr, CString};
 use std::io::Write;
 use std::os::raw::{c_char, c_int, c_void};
 
-use crate::mdbtools::*;
+use crate::libmdb::data::*;
 use crate::libmdb::fakeglib::*;
 use crate::libmdb::file::*;
-use crate::libmdb::table::*;
-use crate::libmdb::data::*;
 use crate::libmdb::index::*;
+use crate::libmdb::table::*;
 use crate::libmdb::write::*;
+use crate::mdbtools::*;
 
 /// `static MdbSargNode sarg;` inside read_to_row() in the C source.
 /// Promoted to a module-level mutable static to match the "static" lifetime
@@ -58,7 +58,11 @@ fn cstr_atoi(s: &[u8]) -> c_int {
         n = n.wrapping_mul(10).wrapping_add((s[i] - b'0') as c_int);
         i += 1;
     }
-    if neg { n.wrapping_neg() } else { n }
+    if neg {
+        n.wrapping_neg()
+    } else {
+        n
+    }
 }
 
 /// Hand-rolled destructive strtok: see `tools/prole.rs` for the contract.
@@ -121,7 +125,10 @@ pub fn run(args: Args) -> i32 {
         let mut data: [c_char; 255] = [0; 255];
         let mut len: c_int = 0;
 
-        let mdb = mdb_open(c_database.as_ptr() as *mut c_char, MdbFileFlags::MDB_WRITABLE);
+        let mdb = mdb_open(
+            c_database.as_ptr() as *mut c_char,
+            MdbFileFlags::MDB_WRITABLE,
+        );
         let tabname = c_table.as_ptr() as *mut c_char;
         let sargname = c_sargs.as_mut_ptr() as *mut c_char;
         let updstr = g_strdup(c_updstr_src.as_ptr());
@@ -143,7 +150,8 @@ pub fn run(args: Args) -> i32 {
             let mut state: *mut c_char = updstr;
             let colname = strtok_byte(&mut state, b'=');
             let colval = strtok_byte(&mut state, b'=');
-            let colnum = mdb_bind_column_by_name(table, colname, data.as_mut_ptr() as *mut c_void, &mut len);
+            let colnum =
+                mdb_bind_column_by_name(table, colname, data.as_mut_ptr() as *mut c_void, &mut len);
             // C: printf("column %d\n", colnum);
             println!("column {}", colnum);
             read_to_row(table, sargname);
@@ -229,6 +237,9 @@ unsafe fn read_to_row(table: *mut MdbTableDef, sargname: *mut c_char) {
     if mdb_fetch_row(table) != 0 {
         // C: printf("row found at page %d row %d\n", cur_phys_pg, cur_row);
         let table_ref: &MdbTableDef = &*table;
-        println!("row found at page {} row {}", table_ref.cur_phys_pg, table_ref.cur_row);
+        println!(
+            "row found at page {} row {}",
+            table_ref.cur_phys_pg, table_ref.cur_row
+        );
     }
 }

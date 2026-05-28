@@ -1,16 +1,16 @@
 //! Translation of `src/libmdb/props.c`
 
+use crate::libmdb::data::mdb_col_to_string;
+use crate::libmdb::dump::mdb_buffer_dump;
+use crate::libmdb::fakeglib::*;
+use crate::libmdb::file::{mdb_get_int16, mdb_get_int32};
+use crate::libmdb::iconv::mdb_unicode2ascii;
+use crate::libmdb::options::mdb_get_option;
+use crate::mdb_debug;
+use crate::mdbtools::*;
 use std::ffi::CStr;
 use std::io::Write;
 use std::os::raw::{c_char, c_int, c_void};
-use crate::mdbtools::*;
-use crate::libmdb::fakeglib::*;
-use crate::libmdb::dump::mdb_buffer_dump;
-use crate::libmdb::file::{mdb_get_int16, mdb_get_int32};
-use crate::libmdb::iconv::mdb_unicode2ascii;
-use crate::libmdb::data::mdb_col_to_string;
-use crate::libmdb::options::mdb_get_option;
-use crate::mdb_debug;
 
 /// `strcmp(a, b)` — byte-wise NUL-terminated C string compare.
 fn cstr_eq(a: &CStr, b: &CStr) -> bool {
@@ -49,7 +49,12 @@ unsafe fn mdb_read_props_list(mdb: *mut MdbHandle, kkd: *mut gchar, len: c_int) 
             i += 1;
             let stdout = std::io::stdout();
             let mut lock = stdout.lock();
-            mdb_buffer_dump(&mut lock, kkd as *const c_void, (pos - 2) as std::os::raw::c_long, (record_len + 2) as usize);
+            mdb_buffer_dump(
+                &mut lock,
+                kkd as *const c_void,
+                (pos - 2) as std::os::raw::c_long,
+                (record_len + 2) as usize,
+            );
         }
         /* worst case scenario is 3 bytes out per byte in */
         let name = g_malloc((3 * record_len + 1) as usize) as *mut gchar;
@@ -109,7 +114,12 @@ pub unsafe fn mdb_alloc_props() -> *mut MdbProperties {
 }
 
 /// static MdbProperties *mdb_read_props(MdbHandle *mdb, GPtrArray *names, gchar *kkd, int len)
-unsafe fn mdb_read_props(mdb: *mut MdbHandle, names: *mut GPtrArray, kkd: *mut gchar, len: c_int) -> *mut MdbProperties {
+unsafe fn mdb_read_props(
+    mdb: *mut MdbHandle,
+    names: *mut GPtrArray,
+    kkd: *mut gchar,
+    len: c_int,
+) -> *mut MdbProperties {
     let mut i: c_int = 0;
 
     // #if MDB_DEBUG: mdb_buffer_dump(kkd, 0, len);
@@ -180,7 +190,10 @@ unsafe fn mdb_read_props(mdb: *mut MdbHandle, names: *mut GPtrArray, kkd: *mut g
             dtype = MDB_TEXT;
         } else if dtype == MDB_BINARY
             && dsize == 16
-            && cstr_eq(CStr::from_ptr(name), CStr::from_bytes_with_nul_unchecked(b"GUID\0"))
+            && cstr_eq(
+                CStr::from_ptr(name),
+                CStr::from_bytes_with_nul_unchecked(b"GUID\0"),
+            )
         {
             dtype = MDB_REPID;
         }
@@ -222,12 +235,16 @@ unsafe extern "C" fn print_keyvalue(key: gpointer, value: gpointer, outfile: gpo
     let k = if key.is_null() {
         String::new()
     } else {
-        CStr::from_ptr(key as *const c_char).to_string_lossy().into_owned()
+        CStr::from_ptr(key as *const c_char)
+            .to_string_lossy()
+            .into_owned()
     };
     let v = if value.is_null() {
         String::new()
     } else {
-        CStr::from_ptr(value as *const c_char).to_string_lossy().into_owned()
+        CStr::from_ptr(value as *const c_char)
+            .to_string_lossy()
+            .into_owned()
     };
     let _ = writeln!(outfile, "\t{}: {}", k, v);
 }
@@ -237,7 +254,9 @@ pub unsafe fn mdb_dump_props(props: *mut MdbProperties, outfile: &mut dyn Write,
     let p: &MdbProperties = &*props;
     if show_name != 0 {
         let name_s = if !p.name.is_null() {
-            CStr::from_ptr(p.name as *const c_char).to_string_lossy().into_owned()
+            CStr::from_ptr(p.name as *const c_char)
+                .to_string_lossy()
+                .into_owned()
         } else {
             "(none)".to_string()
         };
@@ -260,7 +279,11 @@ pub unsafe fn mdb_dump_props(props: *mut MdbProperties, outfile: &mut dyn Write,
 ///
 /// That function takes a raw KKD/MR2 binary buffer, typically read from LvProp
 /// in table MSysObjects and returns a GPtrArray of MdbProps*
-pub unsafe fn mdb_kkd_to_props(mdb: *mut MdbHandle, buffer: *mut c_void, len: usize) -> *mut GPtrArray {
+pub unsafe fn mdb_kkd_to_props(
+    mdb: *mut MdbHandle,
+    buffer: *mut c_void,
+    len: usize,
+) -> *mut GPtrArray {
     let mut names: *mut GPtrArray = std::ptr::null_mut();
 
     // #if MDB_DEBUG: mdb_buffer_dump(buffer, 0, len);
@@ -270,9 +293,13 @@ pub unsafe fn mdb_kkd_to_props(mdb: *mut MdbHandle, buffer: *mut c_void, len: us
         CStr::from_ptr(buffer as *const c_char).to_string_lossy()
     );
 
-    if !cstr_eq(CStr::from_bytes_with_nul_unchecked(b"KKD\0"), CStr::from_ptr(buffer as *const c_char))
-        && !cstr_eq(CStr::from_bytes_with_nul_unchecked(b"MR2\0"), CStr::from_ptr(buffer as *const c_char))
-    {
+    if !cstr_eq(
+        CStr::from_bytes_with_nul_unchecked(b"KKD\0"),
+        CStr::from_ptr(buffer as *const c_char),
+    ) && !cstr_eq(
+        CStr::from_bytes_with_nul_unchecked(b"MR2\0"),
+        CStr::from_ptr(buffer as *const c_char),
+    ) {
         eprintln!("Unrecognized format.");
         let stdout = std::io::stdout();
         let mut lock = stdout.lock();

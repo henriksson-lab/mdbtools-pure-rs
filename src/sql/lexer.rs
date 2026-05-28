@@ -107,12 +107,7 @@ fn is_name_start(b: u8) -> bool {
 #[inline]
 fn is_name_char(b: u8) -> bool {
     let c = to_lower(b);
-    c.is_ascii_lowercase()
-        || b.is_ascii_digit()
-        || b == b'_'
-        || b == b'#'
-        || b == b'@'
-        || b >= 0xa0
+    c.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'#' || b == b'@' || b >= 0xa0
 }
 
 /// flex PATH char class: `[a-z0-9\.\-\_\!\~\'\(\)\%\xa0-\xff]`

@@ -4,9 +4,7 @@
 
 use std::os::raw::{c_char, c_int, c_void};
 
-use crate::libmdb::fakeglib::{
-    gboolean, gchar, guint16, guint32, guint8, GHashTable, GPtrArray,
-};
+use crate::libmdb::fakeglib::{gboolean, gchar, guint16, guint32, guint8, GHashTable, GPtrArray};
 
 /* ------------------------------------------------------------------ */
 /* simple constants                                                    */
@@ -164,8 +162,7 @@ pub type MdbSargNode = mdbsargtree;
 pub type S_MdbTableDef = MdbTableDef;
 
 /// `typedef int (*MdbSargTreeFunc)(MdbSargNode *, gpointer data);`
-pub type MdbSargTreeFunc =
-    Option<unsafe extern "C" fn(*mut MdbSargNode, *mut c_void) -> c_int>;
+pub type MdbSargTreeFunc = Option<unsafe extern "C" fn(*mut MdbSargNode, *mut c_void) -> c_int>;
 
 /// `gchar* (*)(const gchar*, const gchar*)` — backend name-quoting callback.
 pub type QuoteSchemaNameFunc =
@@ -535,62 +532,98 @@ fn cbuf_to_cstr<const N: usize>(buf: &[c_char; N]) -> &std::ffi::CStr {
 impl MdbCatalogEntry {
     /// Object name as a borrowed `&CStr`.
     #[inline]
-    pub fn name(&self) -> &std::ffi::CStr { cbuf_to_cstr(&self.object_name) }
+    pub fn name(&self) -> &std::ffi::CStr {
+        cbuf_to_cstr(&self.object_name)
+    }
     /// Object name as raw bytes (no trailing NUL).
     #[inline]
-    pub fn name_bytes(&self) -> &[u8] { self.name().to_bytes() }
+    pub fn name_bytes(&self) -> &[u8] {
+        self.name().to_bytes()
+    }
     /// Object name as a UTF-8 string (lossy on invalid bytes).
     #[inline]
-    pub fn name_str(&self) -> std::borrow::Cow<'_, str> { self.name().to_string_lossy() }
+    pub fn name_str(&self) -> std::borrow::Cow<'_, str> {
+        self.name().to_string_lossy()
+    }
 }
 
 impl MdbColumn {
     #[inline]
-    pub fn name(&self) -> &std::ffi::CStr { cbuf_to_cstr(&self.name) }
+    pub fn name(&self) -> &std::ffi::CStr {
+        cbuf_to_cstr(&self.name)
+    }
     #[inline]
-    pub fn name_bytes(&self) -> &[u8] { self.name().to_bytes() }
+    pub fn name_bytes(&self) -> &[u8] {
+        self.name().to_bytes()
+    }
     #[inline]
-    pub fn name_str(&self) -> std::borrow::Cow<'_, str> { self.name().to_string_lossy() }
+    pub fn name_str(&self) -> std::borrow::Cow<'_, str> {
+        self.name().to_string_lossy()
+    }
 }
 
 impl MdbTableDef {
     #[inline]
-    pub fn name(&self) -> &std::ffi::CStr { cbuf_to_cstr(&self.name) }
+    pub fn name(&self) -> &std::ffi::CStr {
+        cbuf_to_cstr(&self.name)
+    }
     #[inline]
-    pub fn name_bytes(&self) -> &[u8] { self.name().to_bytes() }
+    pub fn name_bytes(&self) -> &[u8] {
+        self.name().to_bytes()
+    }
     #[inline]
-    pub fn name_str(&self) -> std::borrow::Cow<'_, str> { self.name().to_string_lossy() }
+    pub fn name_str(&self) -> std::borrow::Cow<'_, str> {
+        self.name().to_string_lossy()
+    }
 }
 
 impl mdbindex {
     #[inline]
-    pub fn name(&self) -> &std::ffi::CStr { cbuf_to_cstr(&self.name) }
+    pub fn name(&self) -> &std::ffi::CStr {
+        cbuf_to_cstr(&self.name)
+    }
     #[inline]
-    pub fn name_bytes(&self) -> &[u8] { self.name().to_bytes() }
+    pub fn name_bytes(&self) -> &[u8] {
+        self.name().to_bytes()
+    }
     #[inline]
-    pub fn name_str(&self) -> std::borrow::Cow<'_, str> { self.name().to_string_lossy() }
+    pub fn name_str(&self) -> std::borrow::Cow<'_, str> {
+        self.name().to_string_lossy()
+    }
 }
 
 impl MdbColumnProp {
     #[inline]
-    pub fn name(&self) -> &std::ffi::CStr { cbuf_to_cstr(&self.name) }
+    pub fn name(&self) -> &std::ffi::CStr {
+        cbuf_to_cstr(&self.name)
+    }
     #[inline]
-    pub fn name_bytes(&self) -> &[u8] { self.name().to_bytes() }
+    pub fn name_bytes(&self) -> &[u8] {
+        self.name().to_bytes()
+    }
     #[inline]
-    pub fn name_str(&self) -> std::borrow::Cow<'_, str> { self.name().to_string_lossy() }
+    pub fn name_str(&self) -> std::borrow::Cow<'_, str> {
+        self.name().to_string_lossy()
+    }
 }
 
 impl MdbHandle {
     /// The current date format (set by `mdb_set_date_fmt`).
     #[inline]
-    pub fn date_fmt(&self) -> &std::ffi::CStr { cbuf_to_cstr(&self.date_fmt) }
+    pub fn date_fmt(&self) -> &std::ffi::CStr {
+        cbuf_to_cstr(&self.date_fmt)
+    }
     /// The current short-date format (set by `mdb_set_shortdate_fmt`).
     #[inline]
-    pub fn shortdate_fmt(&self) -> &std::ffi::CStr { cbuf_to_cstr(&self.shortdate_fmt) }
+    pub fn shortdate_fmt(&self) -> &std::ffi::CStr {
+        cbuf_to_cstr(&self.shortdate_fmt)
+    }
 }
 
 impl MdbFile {
     /// Database password (empty if none).
     #[inline]
-    pub fn db_passwd(&self) -> &std::ffi::CStr { cbuf_to_cstr(&self.db_passwd) }
+    pub fn db_passwd(&self) -> &std::ffi::CStr {
+        cbuf_to_cstr(&self.db_passwd)
+    }
 }

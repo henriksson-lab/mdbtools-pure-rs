@@ -3,14 +3,13 @@
 //! This is the standalone ODBC test program. The original `main` is translated
 //! as `unittest_main` because `main` is not permitted in a library module.
 
-use std::ffi::CStr;
-use std::os::raw::{c_char, c_int, c_long};
 use crate::odbc::mdbodbc::*;
 use crate::odbc::odbc::{
     SQLAllocConnect, SQLAllocEnv, SQLAllocStmt, SQLBindCol, SQLColAttributes, SQLDriverConnect,
-    SQLError, SQLExecute, SQLFetch, SQLFreeStmt, SQLNumResultCols, SQLPrepare,
-    SQLSetConnectOption,
+    SQLError, SQLExecute, SQLFetch, SQLFreeStmt, SQLNumResultCols, SQLPrepare, SQLSetConnectOption,
 };
+use std::ffi::CStr;
+use std::os::raw::{c_char, c_int, c_long};
 
 pub const SALES_PERSON_LEN: usize = 2;
 pub const STATUS_LEN: usize = 6;
@@ -20,7 +19,11 @@ pub static mut sOrderID: SQLSMALLINT = 0;
 /// SQLSMALLINT sCustID;
 pub static mut sCustID: SQLSMALLINT = 0;
 /// DATE_STRUCT dsOpenDate;
-pub static mut dsOpenDate: DATE_STRUCT = DATE_STRUCT { year: 0, month: 0, day: 0 };
+pub static mut dsOpenDate: DATE_STRUCT = DATE_STRUCT {
+    year: 0,
+    month: 0,
+    day: 0,
+};
 /// SQLCHAR szSalesPerson[SALES_PERSON_LEN] = "D";
 pub static mut szSalesPerson: [SQLCHAR; SALES_PERSON_LEN] = *b"D\0";
 /// SQLCHAR szStatus[STATUS_LEN];
@@ -51,7 +54,8 @@ unsafe fn cstr_to_str<'a>(p: *const SQLCHAR) -> std::borrow::Cow<'a, str> {
 }
 
 /// static void printStatementError(HSTMT hstmt, char *msg);
-unsafe fn printStatementError(hstmt_: HSTMT, msg: *mut c_char) { // param renamed (shadows static `hstmt`)
+unsafe fn printStatementError(hstmt_: HSTMT, msg: *mut c_char) {
+    // param renamed (shadows static `hstmt`)
     let mut szSqlState: [UCHAR; 6] = [0; 6];
     let mut szErrorMsg: [UCHAR; SQL_MAX_MESSAGE_LENGTH] = [0; SQL_MAX_MESSAGE_LENGTH];
     let mut dwNativeError: SQLINTEGER = 0;
@@ -113,19 +117,34 @@ pub unsafe fn unittest_main(_argc: c_int, _argv: *mut *mut c_char) -> c_int {
     }
 
     if SQLAllocConnect(henv, &mut hdbc) != SQL_SUCCESS {
-        print_diag("problem with SQLAllocConnect", henv, SQL_NULL_HDBC, SQL_NULL_HSTMT);
+        print_diag(
+            "problem with SQLAllocConnect",
+            henv,
+            SQL_NULL_HDBC,
+            SQL_NULL_HSTMT,
+        );
         return 1;
     }
 
     retcode = SQLSetConnectOption(hdbc, SQL_ACCESS_MODE, SQL_MODE_READ_ONLY as SQLULEN);
     if retcode != SQL_SUCCESS && retcode != SQL_SUCCESS_WITH_INFO {
-        print_diag("problem with SQLSetConnectOption", SQL_NULL_HENV, hdbc, SQL_NULL_HSTMT);
+        print_diag(
+            "problem with SQLSetConnectOption",
+            SQL_NULL_HENV,
+            hdbc,
+            SQL_NULL_HSTMT,
+        );
         return 1;
     }
 
     retcode = SQLSetConnectOption(hdbc, SQL_AUTOCOMMIT, SQL_AUTOCOMMIT_ON as SQLULEN);
     if retcode != SQL_SUCCESS && retcode != SQL_SUCCESS_WITH_INFO {
-        print_diag("problem with SQLSetConnectOption", SQL_NULL_HENV, hdbc, SQL_NULL_HSTMT);
+        print_diag(
+            "problem with SQLSetConnectOption",
+            SQL_NULL_HENV,
+            hdbc,
+            SQL_NULL_HSTMT,
+        );
         return 1;
     }
 
@@ -140,12 +159,22 @@ pub unsafe fn unittest_main(_argc: c_int, _argv: *mut *mut c_char) -> c_int {
         SQL_DRIVER_NOPROMPT,
     );
     if retcode != SQL_SUCCESS && retcode != SQL_SUCCESS_WITH_INFO {
-        print_diag("problem with SQLConnect", SQL_NULL_HENV, hdbc, SQL_NULL_HSTMT);
+        print_diag(
+            "problem with SQLConnect",
+            SQL_NULL_HENV,
+            hdbc,
+            SQL_NULL_HSTMT,
+        );
         return 1;
     }
 
     if SQLAllocStmt(hdbc, &mut hstmt) != SQL_SUCCESS {
-        print_diag("problem with SQLAllocStmt", SQL_NULL_HENV, hdbc, SQL_NULL_HSTMT);
+        print_diag(
+            "problem with SQLAllocStmt",
+            SQL_NULL_HENV,
+            hdbc,
+            SQL_NULL_HSTMT,
+        );
         return 1;
     }
 
@@ -165,7 +194,12 @@ pub unsafe fn unittest_main(_argc: c_int, _argv: *mut *mut c_char) -> c_int {
         println!("excecuting first statement");
         retcode = SQLExecute(hstmt);
         if retcode != SQL_SUCCESS {
-            print_diag("problem with SQLExecute", SQL_NULL_HENV, SQL_NULL_HDBC, hstmt);
+            print_diag(
+                "problem with SQLExecute",
+                SQL_NULL_HENV,
+                SQL_NULL_HDBC,
+                hstmt,
+            );
             return 1;
         }
         SQLBindCol(
@@ -233,7 +267,10 @@ pub unsafe fn unittest_main(_argc: c_int, _argv: *mut *mut c_char) -> c_int {
             let mut numCols: SQLSMALLINT = 0;
             SQLNumResultCols(hstmt, &mut numCols);
 
-            println!("Checking column types for Order Details ({} columns):", numCols as c_int);
+            println!(
+                "Checking column types for Order Details ({} columns):",
+                numCols as c_int
+            );
 
             for i in 1..=numCols as c_int {
                 let mut colType: SQLLEN = 0;

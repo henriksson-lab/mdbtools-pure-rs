@@ -11,18 +11,18 @@
 // mdb-* user tools
 pub mod array; // mdb-array
 pub mod count; // mdb-count
+pub mod dump;
 pub mod export; // mdb-export
 pub mod header; // mdb-header
 pub mod import; // mdb-import
 pub mod json; // mdb-json
+pub mod parsecsv; // mdb-parsecsv
 pub mod prop; // mdb-prop
 pub mod queries; // mdb-queries
 pub mod schema; // mdb-schema
 pub mod sql; // mdb-sql
 pub mod tables; // mdb-tables
-pub mod ver; // mdb-ver
-pub mod parsecsv; // mdb-parsecsv
-pub mod dump; // extras/mdb-dump
+pub mod ver; // mdb-ver // extras/mdb-dump
 
 // low-level debug tools
 pub mod prcat;

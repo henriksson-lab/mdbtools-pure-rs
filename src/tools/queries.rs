@@ -119,7 +119,10 @@ pub fn run(args: Args) -> i32 {
         let bind_size: usize = QUERY_BIND_SIZE;
 
         // -d delimiter (keep a CString alive for the raw pointer)
-        let delimiter_cs = args.delimiter.as_ref().map(|d| CString::new(d.as_str()).unwrap());
+        let delimiter_cs = args
+            .delimiter
+            .as_ref()
+            .map(|d| CString::new(d.as_str()).unwrap());
         let delimiter: *mut c_char = match &delimiter_cs {
             Some(cs) => cs.as_ptr() as *mut c_char,
             None => std::ptr::null_mut(),
@@ -152,8 +155,14 @@ pub fn run(args: Args) -> i32 {
 
         // The original counts argc (program name + positionals). With clap the
         // program name is dropped, so argc == 1 + number of positionals present.
-        let file_cs = args.file.as_ref().map(|f| CString::new(f.as_str()).unwrap());
-        let query_cs = args.query_name.as_ref().map(|q| CString::new(q.as_str()).unwrap());
+        let file_cs = args
+            .file
+            .as_ref()
+            .map(|f| CString::new(f.as_str()).unwrap());
+        let query_cs = args
+            .query_name
+            .as_ref()
+            .map(|q| CString::new(q.as_str()).unwrap());
         let argc: c_int = 1 + file_cs.is_some() as c_int + query_cs.is_some() as c_int;
 
         let mut error: *mut GError = std::ptr::null_mut();
@@ -171,7 +180,13 @@ pub fn run(args: Args) -> i32 {
         if argc == 2 {
             list_only = 1;
         } else if argc == 3 {
-            query_name = g_locale_to_utf8(query_cs.as_ref().unwrap().as_ptr() as *mut c_char, usize::MAX, std::ptr::null_mut(), std::ptr::null_mut(), &mut error);
+            query_name = g_locale_to_utf8(
+                query_cs.as_ref().unwrap().as_ptr() as *mut c_char,
+                usize::MAX,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut error,
+            );
             if query_name.is_null() {
                 let msg = CStr::from_ptr((*error).message).to_string_lossy();
                 eprintln!("argument parsing failed: {}", msg);
@@ -184,7 +199,10 @@ pub fn run(args: Args) -> i32 {
         }
 
         /* open the database */
-        mdb = mdb_open(file_cs.as_ref().unwrap().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        mdb = mdb_open(
+            file_cs.as_ref().unwrap().as_ptr(),
+            MdbFileFlags::MDB_NOFLAGS,
+        );
         if mdb.is_null() {
             eprintln!("Couldn't open database.");
             return 1;
@@ -202,8 +220,8 @@ pub fn run(args: Args) -> i32 {
             mdb_list_queries(mdb, line_break, delimiter);
         } else {
             /* let's get the entry for the user specified query
-               we also want to get the catalog for the MSysQueries table
-               while we are here */
+            we also want to get the catalog for the MSysQueries table
+            while we are here */
             let num_catalog = (*mdb).num_catalog;
             let catalog = (*mdb).catalog;
             for i in 0..num_catalog {
@@ -228,13 +246,48 @@ pub fn run(args: Args) -> i32 {
                 if !table.is_null() {
                     mdb_read_columns(table);
 
-                    mdb_bind_column_by_name(table, c"Attribute".as_ptr() as *mut gchar, attribute as *mut c_void, std::ptr::null_mut());
-                    mdb_bind_column_by_name(table, c"Expression".as_ptr() as *mut gchar, expression as *mut c_void, std::ptr::null_mut());
-                    mdb_bind_column_by_name(table, c"Flag".as_ptr() as *mut gchar, flag as *mut c_void, std::ptr::null_mut());
-                    mdb_bind_column_by_name(table, c"Name1".as_ptr() as *mut gchar, name1 as *mut c_void, std::ptr::null_mut());
-                    mdb_bind_column_by_name(table, c"Name2".as_ptr() as *mut gchar, name2 as *mut c_void, std::ptr::null_mut());
-                    mdb_bind_column_by_name(table, c"ObjectId".as_ptr() as *mut gchar, objectid as *mut c_void, std::ptr::null_mut());
-                    mdb_bind_column_by_name(table, c"Order".as_ptr() as *mut gchar, order as *mut c_void, std::ptr::null_mut());
+                    mdb_bind_column_by_name(
+                        table,
+                        c"Attribute".as_ptr() as *mut gchar,
+                        attribute as *mut c_void,
+                        std::ptr::null_mut(),
+                    );
+                    mdb_bind_column_by_name(
+                        table,
+                        c"Expression".as_ptr() as *mut gchar,
+                        expression as *mut c_void,
+                        std::ptr::null_mut(),
+                    );
+                    mdb_bind_column_by_name(
+                        table,
+                        c"Flag".as_ptr() as *mut gchar,
+                        flag as *mut c_void,
+                        std::ptr::null_mut(),
+                    );
+                    mdb_bind_column_by_name(
+                        table,
+                        c"Name1".as_ptr() as *mut gchar,
+                        name1 as *mut c_void,
+                        std::ptr::null_mut(),
+                    );
+                    mdb_bind_column_by_name(
+                        table,
+                        c"Name2".as_ptr() as *mut gchar,
+                        name2 as *mut c_void,
+                        std::ptr::null_mut(),
+                    );
+                    mdb_bind_column_by_name(
+                        table,
+                        c"ObjectId".as_ptr() as *mut gchar,
+                        objectid as *mut c_void,
+                        std::ptr::null_mut(),
+                    );
+                    mdb_bind_column_by_name(
+                        table,
+                        c"Order".as_ptr() as *mut gchar,
+                        order as *mut c_void,
+                        std::ptr::null_mut(),
+                    );
 
                     mdb_rewind_table(table);
 
@@ -247,7 +300,10 @@ pub fn run(args: Args) -> i32 {
                                     // predicate
                                     if flagint & 0x30 != 0 {
                                         cstrcpy(buf_mut(sql_predicate), b" TOP ");
-                                        cstrcat(buf_mut(sql_predicate), CStr::from_ptr(name1).to_bytes());
+                                        cstrcat(
+                                            buf_mut(sql_predicate),
+                                            CStr::from_ptr(name1).to_bytes(),
+                                        );
                                         if flagint & 0x20 != 0 {
                                             cstrcat(buf_mut(sql_predicate), b" PERCENT");
                                         }
@@ -291,13 +347,19 @@ pub fn run(args: Args) -> i32 {
                                 }
                                 8 => {
                                     // where clause
-                                    cstrcpy(buf_mut(sql_where), CStr::from_ptr(expression).to_bytes());
+                                    cstrcpy(
+                                        buf_mut(sql_where),
+                                        CStr::from_ptr(expression).to_bytes(),
+                                    );
                                 }
                                 11 => {
                                     // sorting
                                     if *sql_sorting == 0 {
                                         cstrcpy(buf_mut(sql_sorting), b"ORDER BY ");
-                                        cstrcat(buf_mut(sql_sorting), CStr::from_ptr(expression).to_bytes());
+                                        cstrcat(
+                                            buf_mut(sql_sorting),
+                                            CStr::from_ptr(expression).to_bytes(),
+                                        );
                                         if CStr::from_ptr(name1) == c"D" {
                                             cstrcat(buf_mut(sql_sorting), b" DESCENDING");
                                         }
@@ -318,7 +380,10 @@ pub fn run(args: Args) -> i32 {
                         println!("SELECT{} {} FROM {} {}", pred, cols, tabs, sortv);
                     } else {
                         let wh = CStr::from_ptr(sql_where).to_string_lossy();
-                        println!("SELECT{} {} FROM {} WHERE {} {}", pred, cols, tabs, wh, sortv);
+                        println!(
+                            "SELECT{} {} FROM {} WHERE {} {}",
+                            pred, cols, tabs, wh, sortv
+                        );
                     }
 
                     mdb_free_tabledef(table);
@@ -388,8 +453,18 @@ unsafe fn mdb_get_query_id(mdb: *mut MdbHandle, query: *mut c_char) -> *mut c_ch
     if !table.is_null() {
         mdb_read_columns(table);
 
-        mdb_bind_column_by_name(table, c"Id".as_ptr() as *mut gchar, id as *mut c_void, std::ptr::null_mut());
-        mdb_bind_column_by_name(table, c"Name".as_ptr() as *mut gchar, name as *mut c_void, std::ptr::null_mut());
+        mdb_bind_column_by_name(
+            table,
+            c"Id".as_ptr() as *mut gchar,
+            id as *mut c_void,
+            std::ptr::null_mut(),
+        );
+        mdb_bind_column_by_name(
+            table,
+            c"Name".as_ptr() as *mut gchar,
+            name as *mut c_void,
+            std::ptr::null_mut(),
+        );
 
         mdb_rewind_table(table);
 

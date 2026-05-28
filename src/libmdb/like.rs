@@ -1,11 +1,11 @@
 //! Translation of `src/libmdb/like.c`
 
-use std::ffi::CStr;
-use std::os::raw::{c_char, c_int, c_void};
-use crate::libmdb::options::*;
 use crate::libmdb::fakeglib::*;
+use crate::libmdb::options::*;
 use crate::mdb_debug;
 use crate::mdbtools::MDB_DEBUG_LIKE;
+use std::ffi::CStr;
+use std::os::raw::{c_char, c_int, c_void};
 
 /// strncmp-like compare over byte slices: stops at first NUL or after `n`
 /// bytes, returning a C-`strncmp`-shaped int (`0` on equal-prefix).

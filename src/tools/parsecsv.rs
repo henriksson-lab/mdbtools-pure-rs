@@ -71,7 +71,11 @@ pub fn run(args: Args) -> i32 {
     let _ = cfile.write_all(b"#include \"mdbsupport.h\"\n");
     let _ = cfile.write_all(b"\n");
 
-    let _ = write!(cfile, "const {} {}_array [] = {{\n", argv1_typename, argv1_typename);
+    let _ = write!(
+        cfile,
+        "const {} {}_array [] = {{\n",
+        argv1_typename, argv1_typename
+    );
 
     // Read entire txt file into a byte buffer to make fgetc trivial.
     let mut all = Vec::new();
@@ -161,7 +165,11 @@ pub fn run(args: Args) -> i32 {
     }
 
     let _ = cfile.write_all(b"\n};\n");
-    let _ = write!(cfile, "\nconst int {}_array_length = {};\n", argv1_typename, count);
+    let _ = write!(
+        cfile,
+        "\nconst int {}_array_length = {};\n",
+        argv1_typename, count
+    );
 
     drop(cfile);
 

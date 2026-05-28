@@ -30,7 +30,11 @@ use mdbtools::libmdb::sargs::{
 use mdbtools::libmdb::table::{mdb_read_columns, mdb_read_table_by_name};
 
 fn db_path() -> CString {
-    CString::new(format!("{}/tests/data/nwind.mdb", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    CString::new(format!(
+        "{}/tests/data/nwind.mdb",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
 }
 
 unsafe fn cstr(p: *const c_char) -> String {
@@ -166,7 +170,11 @@ fn test_int_leaf_all_ops() {
         nd.op = MDB_EQUAL;
         nd.val_type = MDB_DOUBLE as u8;
         nd.value.d = 42.0;
-        assert_eq!(mdb_test_int(&mut nd, 42), 1, "double-typed 42.0 equals int 42");
+        assert_eq!(
+            mdb_test_int(&mut nd, 42),
+            1,
+            "double-typed 42.0 equals int 42"
+        );
         assert_eq!(mdb_test_int(&mut nd, 43), 0);
     }
 }
@@ -282,9 +290,21 @@ fn test_sargs_and_or_not_trees() {
         and_node.left = &mut leaf_country;
         and_node.right = &mut leaf_city;
 
-        assert_eq!(eval(&mut and_node, "Germany", "Berlin"), 1, "AND: both match");
-        assert_eq!(eval(&mut and_node, "Germany", "Munich"), 0, "AND: only left");
-        assert_eq!(eval(&mut and_node, "France", "Berlin"), 0, "AND: only right");
+        assert_eq!(
+            eval(&mut and_node, "Germany", "Berlin"),
+            1,
+            "AND: both match"
+        );
+        assert_eq!(
+            eval(&mut and_node, "Germany", "Munich"),
+            0,
+            "AND: only left"
+        );
+        assert_eq!(
+            eval(&mut and_node, "France", "Berlin"),
+            0,
+            "AND: only right"
+        );
         assert_eq!(eval(&mut and_node, "France", "Paris"), 0, "AND: neither");
 
         // --- OR tree: Country='Germany' OR City='Berlin' ---
@@ -303,8 +323,16 @@ fn test_sargs_and_or_not_trees() {
         not_node.op = MDB_NOT;
         not_node.left = &mut leaf_country;
 
-        assert_eq!(eval(&mut not_node, "Germany", "x"), 0, "NOT inverts a match");
-        assert_eq!(eval(&mut not_node, "France", "x"), 1, "NOT inverts a non-match");
+        assert_eq!(
+            eval(&mut not_node, "Germany", "x"),
+            0,
+            "NOT inverts a match"
+        );
+        assert_eq!(
+            eval(&mut not_node, "France", "x"),
+            1,
+            "NOT inverts a non-match"
+        );
 
         // --- null sarg_tree => always pass ---
         (*table).sarg_tree = std::ptr::null_mut();
@@ -555,7 +583,11 @@ fn test_walk_tree_visits_all_nodes() {
         and_node.right = &mut or_node;
 
         let mut count: c_int = 0;
-        mdb_sql_walk_tree(&mut and_node, Some(count_cb), &mut count as *mut c_int as *mut c_void);
+        mdb_sql_walk_tree(
+            &mut and_node,
+            Some(count_cb),
+            &mut count as *mut c_int as *mut c_void,
+        );
         assert_eq!(count, 5, "walk should visit all 5 nodes");
 
         // With a pruning callback that stops at OR: visits AND, leaf1, OR (then
@@ -591,8 +623,16 @@ fn test_find_indexable_sargs_adds_to_indexed_column() {
         leaf.col = pk;
 
         // Walk the (single-node) tree with mdb_find_indexable_sargs as the visitor.
-        mdb_sql_walk_tree(&mut leaf, Some(mdb_find_indexable_sargs_cb()), std::ptr::null_mut());
-        assert_eq!((*pk).num_sargs, 1, "indexable relational sarg should be added");
+        mdb_sql_walk_tree(
+            &mut leaf,
+            Some(mdb_find_indexable_sargs_cb()),
+            std::ptr::null_mut(),
+        );
+        assert_eq!(
+            (*pk).num_sargs,
+            1,
+            "indexable relational sarg should be added"
+        );
         assert!(!(*pk).sargs.is_null());
         assert_eq!((*(*pk).sargs).len, 1);
         let added = g_ptr_array_index((*pk).sargs, 0) as *mut MdbSarg;
@@ -612,7 +652,8 @@ fn test_find_indexable_sargs_adds_to_indexed_column() {
         let rc = mdb_find_indexable_sargs(&mut or_node, std::ptr::null_mut());
         assert_eq!(rc, 1, "OR node is not indexable (returns 1 to prune)");
         assert_eq!(
-            (*other).num_sargs, 0,
+            (*other).num_sargs,
+            0,
             "OR node alone must not register a sarg"
         );
 

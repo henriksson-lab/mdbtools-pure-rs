@@ -46,7 +46,12 @@ pub struct Args {
 /// #define is_quote_type(x) (x==MDB_TEXT || x==MDB_OLE || x==MDB_MEMO || x==MDB_DATETIME || x==MDB_BINARY || x==MDB_REPID)
 #[inline]
 fn is_quote_type(x: c_int) -> bool {
-    x == MDB_TEXT || x == MDB_OLE || x == MDB_MEMO || x == MDB_DATETIME || x == MDB_BINARY || x == MDB_REPID
+    x == MDB_TEXT
+        || x == MDB_OLE
+        || x == MDB_MEMO
+        || x == MDB_DATETIME
+        || x == MDB_BINARY
+        || x == MDB_REPID
 }
 /// #define is_binary_type(x) (x==MDB_OLE || x==MDB_BINARY || x==MDB_REPID)
 #[inline]
@@ -256,11 +261,9 @@ pub fn run(args: Args) -> i32 {
         let num_cols = (*table).num_cols;
         let columns = (*table).columns;
 
-        bound_values = g_malloc(
-            num_cols as usize * std::mem::size_of::<*mut c_char>(),
-        ) as *mut *mut c_char;
-        bound_lens = g_malloc(num_cols as usize * std::mem::size_of::<c_int>())
-            as *mut c_int;
+        bound_values =
+            g_malloc(num_cols as usize * std::mem::size_of::<*mut c_char>()) as *mut *mut c_char;
+        bound_lens = g_malloc(num_cols as usize * std::mem::size_of::<c_int>()) as *mut c_int;
         for i in 0..num_cols {
             *bound_values.add(i as usize) = g_malloc0(EXPORT_BIND_SIZE) as *mut c_char;
             let ret = mdb_bind_column(

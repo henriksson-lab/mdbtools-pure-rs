@@ -1,14 +1,14 @@
 //! Translation of `src/odbc/odbcw.c` - the Unicode (W) ODBC entry points.
 
-use std::os::raw::{c_char, c_int, c_void};
-use crate::mdbtools::*;
 use crate::libmdb::fakeglib::*;
-use crate::sql::mdbsql::*;
+use crate::mdbtools::*;
 use crate::odbc::mdbodbc::*;
 use crate::odbc::odbc::{
     SQLColAttributes, SQLColumns, SQLConnect, SQLDescribeCol, SQLDriverConnect, SQLError,
     SQLExecDirect, SQLGetInfo, _mdb_odbc_ascii2unicode,
 };
+use crate::sql::mdbsql::*;
+use std::os::raw::{c_char, c_int, c_void};
 
 // TRACE(x) is a no-op macro in the original C.
 macro_rules! TRACE {
@@ -132,7 +132,13 @@ pub unsafe fn SQLDriverConnectW(
         let mut l: usize = (cbConnStrIn as usize) * 4;
         let tmp = g_malloc(l + 1) as *mut SQLCHAR;
         let ret: SQLRETURN;
-        l = unicode2ascii(hdbc as *mut _hdbc, szConnStrIn, cbConnStrIn as usize, tmp, l);
+        l = unicode2ascii(
+            hdbc as *mut _hdbc,
+            szConnStrIn,
+            cbConnStrIn as usize,
+            tmp,
+            l,
+        );
         let _ = l;
         ret = SQLDriverConnect(
             hdbc,

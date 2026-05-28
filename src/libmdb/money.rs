@@ -1,9 +1,9 @@
 //! Translation of `src/libmdb/money.c`
 
-use std::os::raw::{c_char, c_int, c_uchar, c_uint};
-use crate::mdbtools::*;
-use crate::libmdb::fakeglib::g_malloc;
 use crate::libmdb::data::take_cstr_to_string;
+use crate::libmdb::fakeglib::g_malloc;
+use crate::mdbtools::*;
+use std::os::raw::{c_char, c_int, c_uchar, c_uint};
 
 pub const MAX_MONEY_PRECISION: usize = 20;
 pub const MAX_NUMERIC_PRECISION: usize = 40;
@@ -57,7 +57,12 @@ pub unsafe fn mdb_money_to_string(mdb: *mut MdbHandle, start: c_int) -> *mut c_c
 }
 
 /// char *mdb_numeric_to_string(MdbHandle *mdb, int start, int scale, int prec)
-pub unsafe fn mdb_numeric_to_string(mdb: *mut MdbHandle, start: c_int, _scale: c_int, prec: c_int) -> *mut c_char {
+pub unsafe fn mdb_numeric_to_string(
+    mdb: *mut MdbHandle,
+    start: c_int,
+    _scale: c_int,
+    prec: c_int,
+) -> *mut c_char {
     let mdb = &*mdb;
     let num_bytes: usize = 16;
     let mut neg: c_int = 0;
@@ -175,6 +180,11 @@ pub unsafe fn mdb_money_string(mdb: *mut MdbHandle, start: c_int) -> String {
 
 /// Like `mdb_numeric_to_string`, but returns the formatted text as an owned
 /// Rust `String`. No `g_free` needed.
-pub unsafe fn mdb_numeric_string(mdb: *mut MdbHandle, start: c_int, scale: c_int, prec: c_int) -> String {
+pub unsafe fn mdb_numeric_string(
+    mdb: *mut MdbHandle,
+    start: c_int,
+    scale: c_int,
+    prec: c_int,
+) -> String {
     take_cstr_to_string(mdb_numeric_to_string(mdb, start, scale, prec))
 }

@@ -136,12 +136,8 @@ fn test_ghashtable() {
         // lookup_extended returns orig key + value
         let mut orig_key: *mut c_void = std::ptr::null_mut();
         let mut value: *mut c_void = std::ptr::null_mut();
-        let ok = g_hash_table_lookup_extended(
-            table,
-            probe as *const c_void,
-            &mut orig_key,
-            &mut value,
-        );
+        let ok =
+            g_hash_table_lookup_extended(table, probe as *const c_void, &mut orig_key, &mut value);
         assert_eq!(ok, TRUE);
         assert_eq!(orig_key, k1 as *mut c_void, "orig stored key returned");
         assert_eq!(rstr(value as *const c_char), "first");

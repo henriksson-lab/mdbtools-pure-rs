@@ -90,7 +90,10 @@ fn default_schema_has_tables_and_columns() {
     assert!(out.contains("\"customerid\""), "missing customerid column");
     assert!(out.contains("\"orderid\""), "missing orderid column");
     assert!(out.contains("\"productid\""), "missing productid column");
-    assert!(out.contains("\"companyname\""), "missing companyname column");
+    assert!(
+        out.contains("\"companyname\""),
+        "missing companyname column"
+    );
 
     // Sanity: at least the 8 main user tables (there may be more, e.g. Umsätze).
     assert!(
@@ -159,7 +162,11 @@ fn index_flag() {
     // --no-indexes removes them all.
     let (noidx, _, code) = run(&["--no-indexes", MDB, "postgres"]);
     assert_eq!(code, 0);
-    assert_eq!(count(&noidx, "CREATE INDEX"), 0, "--no-indexes left indexes");
+    assert_eq!(
+        count(&noidx, "CREATE INDEX"),
+        0,
+        "--no-indexes left indexes"
+    );
     assert_eq!(
         count(&noidx, "PRIMARY KEY"),
         0,
@@ -275,7 +282,10 @@ fn not_empty_constraint_flag() {
     let (ne, _, code) = run(&["--not-empty", MDB, "postgres"]);
     assert_eq!(code, 0);
     let checks = count(&ne, "<>''");
-    assert!(checks > 0, "--not-empty should emit CHECK (... <>'') constraints");
+    assert!(
+        checks > 0,
+        "--not-empty should emit CHECK (... <>'') constraints"
+    );
     assert!(
         ne.contains("ADD CHECK (") && ne.contains("<>'')"),
         "missing ADD CHECK (... <>'') syntax"
@@ -292,12 +302,12 @@ fn comments_flag_postgres() {
     let (def, _, code) = run(&[MDB, "postgres"]);
     assert_eq!(code, 0);
     let def_comments = count(&def, "COMMENT ON");
-    assert!(def_comments > 0, "expected COMMENT ON by default for postgres");
-    // Northwind tables/columns carry descriptions.
     assert!(
-        def.contains("COMMENT ON TABLE"),
-        "missing COMMENT ON TABLE"
+        def_comments > 0,
+        "expected COMMENT ON by default for postgres"
     );
+    // Northwind tables/columns carry descriptions.
+    assert!(def.contains("COMMENT ON TABLE"), "missing COMMENT ON TABLE");
     assert!(
         def.contains("COMMENT ON COLUMN"),
         "missing COMMENT ON COLUMN"
@@ -322,7 +332,10 @@ fn postgres_dialect() {
     let (out, _, code) = run(&[MDB, "postgres"]);
     assert_eq!(code, 0);
     // Double-quoted identifiers.
-    assert!(out.contains("\"orders\""), "postgres should use \"quoted\" idents");
+    assert!(
+        out.contains("\"orders\""),
+        "postgres should use \"quoted\" idents"
+    );
     // VARCHAR type and IF NOT EXISTS table template.
     assert!(out.contains("VARCHAR"), "postgres should use VARCHAR");
     assert!(
@@ -344,9 +357,15 @@ fn mysql_dialect() {
     assert_eq!(code, 0);
     // Backtick identifiers, original case preserved.
     assert!(out.contains("`Orders`"), "mysql should use backtick idents");
-    assert!(out.contains("`Order Details`"), "mysql should preserve case");
+    assert!(
+        out.contains("`Order Details`"),
+        "mysql should preserve case"
+    );
     // Plain CREATE TABLE (no IF NOT EXISTS for the table template).
-    assert!(out.contains("CREATE TABLE `"), "mysql should use plain CREATE TABLE");
+    assert!(
+        out.contains("CREATE TABLE `"),
+        "mysql should use plain CREATE TABLE"
+    );
     assert!(
         !out.contains("CREATE TABLE IF NOT EXISTS"),
         "mysql does NOT use CREATE TABLE IF NOT EXISTS"
@@ -357,7 +376,10 @@ fn mysql_dialect() {
         "mysql should use auto_increment for serial column"
     );
     // mysql supports relations.
-    assert!(out.contains("FOREIGN KEY"), "mysql should emit FK relations");
+    assert!(
+        out.contains("FOREIGN KEY"),
+        "mysql should emit FK relations"
+    );
     // No double-quoted identifiers / postgres encoding line.
     assert!(
         !out.contains("SET client_encoding"),
@@ -370,7 +392,10 @@ fn sqlite_dialect() {
     let (out, _, code) = run(&[MDB, "sqlite"]);
     assert_eq!(code, 0);
     // Backtick identifiers.
-    assert!(out.contains("`Orders`"), "sqlite should use backtick idents");
+    assert!(
+        out.contains("`Orders`"),
+        "sqlite should use backtick idents"
+    );
     // Plain CREATE TABLE; PRIMARY KEY placed inline in the table body
     // (sqlite cannot ALTER TABLE ADD PRIMARY KEY).
     // NOTE: sqlite uses the plain "CREATE TABLE %s" template per backend.c,
@@ -449,7 +474,10 @@ fn access_backend_default() {
     // Default backend (no positional backend arg) is "access": [bracket] idents.
     let (out, _, code) = run(&[MDB]);
     assert_eq!(code, 0);
-    assert!(out.contains("CREATE TABLE [Orders]"), "access uses [bracket] idents");
+    assert!(
+        out.contains("CREATE TABLE [Orders]"),
+        "access uses [bracket] idents"
+    );
     assert!(out.contains("[OrderID]"), "access bracket column idents");
     // access supports NOT NULL but not INDEXES/RELATIONS/COMMENTS.
     assert!(out.contains("NOT NULL"), "access supports NOT NULL");

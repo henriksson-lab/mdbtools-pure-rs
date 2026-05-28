@@ -9,11 +9,11 @@
 use std::ffi::CString;
 use std::os::raw::c_void;
 
+use mdbtools::libmdb::catalog::*;
+use mdbtools::libmdb::fakeglib::*;
 use mdbtools::libmdb::file::*;
 use mdbtools::libmdb::write::*;
-use mdbtools::libmdb::catalog::*;
 use mdbtools::mdbtools::*;
-use mdbtools::libmdb::fakeglib::*;
 
 fn db_path() -> CString {
     let p = format!("{}/tests/data/nwind.mdb", env!("CARGO_MANIFEST_DIR"));
@@ -220,12 +220,15 @@ fn test_put_get_at_offset() {
 fn test_open_buffer_reads_catalog() {
     unsafe {
         let path = db_path();
-        let data = std::fs::read(path.to_str().unwrap())
-            .expect("read nwind.mdb");
+        let data = std::fs::read(path.to_str().unwrap()).expect("read nwind.mdb");
         // fmemopen keeps the pointer; keep `data` alive for the handle's lifetime.
         let mut data = data;
         let len = data.len();
-        let mdb = mdb_open_buffer(data.as_mut_ptr() as *mut c_void, len, MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open_buffer(
+            data.as_mut_ptr() as *mut c_void,
+            len,
+            MdbFileFlags::MDB_NOFLAGS,
+        );
         assert!(!mdb.is_null(), "mdb_open_buffer returned NULL");
         assert!(!(*mdb).f.is_null());
         assert_eq!((*(*mdb).f).jet_version, MDB_VER_JET3 as guint32);
@@ -265,13 +268,24 @@ fn test_clone_handle_independent_and_shared_state() {
         // Cloneable state copied: same jet_version, same fmt pointer (shared
         // static), same file pointer (shared fd), bumped refcount.
         assert_eq!((*(*clone).f).jet_version, (*(*mdb).f).jet_version);
-        assert!(std::ptr::eq((*clone).fmt, (*mdb).fmt), "fmt should be the shared static");
+        assert!(
+            std::ptr::eq((*clone).fmt, (*mdb).fmt),
+            "fmt should be the shared static"
+        );
         assert_eq!((*clone).f, (*mdb).f, "clone shares the MdbFile");
-        assert_eq!((*(*mdb).f).refs, refs_before + 1, "refcount bumped on clone");
+        assert_eq!(
+            (*(*mdb).f).refs,
+            refs_before + 1,
+            "refcount bumped on clone"
+        );
 
         // The clone got its own freshly-built catalog (distinct GPtrArray) with
         // the same entry names, and each entry now points back at the clone.
-        assert_ne!((*clone).catalog, (*mdb).catalog, "clone has its own catalog array");
+        assert_ne!(
+            (*clone).catalog,
+            (*mdb).catalog,
+            "clone has its own catalog array"
+        );
         assert_eq!((*clone).num_catalog, (*mdb).num_catalog);
         let clone_cat = (*clone).catalog;
         let mut clone_names = Vec::new();
@@ -290,11 +304,19 @@ fn test_clone_handle_independent_and_shared_state() {
         assert_eq!((*clone).pg_buf[0], 0x00);
         // Scribble on the clone's buffer; original must be unaffected.
         (*clone).pg_buf[0] = 0xAB;
-        assert_eq!((*mdb).pg_buf[0], 0x00, "clone and original share no page buffer");
+        assert_eq!(
+            (*mdb).pg_buf[0],
+            0x00,
+            "clone and original share no page buffer"
+        );
 
         // Closing the clone must drop the shared refcount back, not free the fd.
         mdb_close(clone);
-        assert_eq!((*(*mdb).f).refs, refs_before, "refcount restored after closing clone");
+        assert_eq!(
+            (*(*mdb).f).refs,
+            refs_before,
+            "refcount restored after closing clone"
+        );
 
         // Original still usable after the clone is closed.
         let names_after = catalog_table_names(mdb);
@@ -322,15 +344,24 @@ fn test_swap_pgbuf_exchanges_buffers() {
         // Snapshot both buffers.
         let pg_before: Vec<u8> = (*mdb).pg_buf.to_vec();
         let alt_before: Vec<u8> = (*mdb).alt_pg_buf.to_vec();
-        assert_ne!(pg_before, alt_before, "pages 0 and 1 must differ for a meaningful swap");
+        assert_ne!(
+            pg_before, alt_before,
+            "pages 0 and 1 must differ for a meaningful swap"
+        );
 
         mdb_swap_pgbuf(mdb);
 
         let pg_after: Vec<u8> = (*mdb).pg_buf.to_vec();
         let alt_after: Vec<u8> = (*mdb).alt_pg_buf.to_vec();
 
-        assert_eq!(pg_after, alt_before, "pg_buf must now hold the old alt_pg_buf");
-        assert_eq!(alt_after, pg_before, "alt_pg_buf must now hold the old pg_buf");
+        assert_eq!(
+            pg_after, alt_before,
+            "pg_buf must now hold the old alt_pg_buf"
+        );
+        assert_eq!(
+            alt_after, pg_before,
+            "alt_pg_buf must now hold the old pg_buf"
+        );
 
         mdb_close(mdb);
     }

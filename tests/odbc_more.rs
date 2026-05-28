@@ -213,7 +213,10 @@ fn test_sqldescribecol() {
         assert_eq!(col_name, "CustomerID", "column 1 name");
         assert_eq!(name_len, "CustomerID".len() as SQLSMALLINT, "name length");
         // CustomerID is a TEXT column -> SQL_VARCHAR per _odbc_get_client_type.
-        assert_eq!(sql_type, SQL_VARCHAR, "CustomerID SQL type should be VARCHAR");
+        assert_eq!(
+            sql_type, SQL_VARCHAR,
+            "CustomerID SQL type should be VARCHAR"
+        );
         // Northwind CustomerID is CHAR(5); col_size should be a small positive #.
         assert!(col_size > 0, "col_size should be positive, got {col_size}");
         assert!(col_size < 1024, "col_size should be sane, got {col_size}");
@@ -265,7 +268,10 @@ fn test_sqlcolattributes() {
             std::ptr::null_mut(),
             &mut count,
         );
-        assert_eq!(rc, SQL_SUCCESS, "SQLColAttributes(COLUMN_COUNT) failed: {rc}");
+        assert_eq!(
+            rc, SQL_SUCCESS,
+            "SQLColAttributes(COLUMN_COUNT) failed: {rc}"
+        );
         assert_eq!(count, 2, "column count should be 2");
 
         // SQL_COLUMN_NAME for column 1 -> "CustomerID".
@@ -280,7 +286,10 @@ fn test_sqlcolattributes() {
             &mut name_len,
             std::ptr::null_mut(),
         );
-        assert_eq!(rc, SQL_SUCCESS, "SQLColAttributes(COLUMN_NAME) failed: {rc}");
+        assert_eq!(
+            rc, SQL_SUCCESS,
+            "SQLColAttributes(COLUMN_NAME) failed: {rc}"
+        );
         let col_name = cstr_to_string(name.as_ptr() as *const c_char);
         eprintln!("SQLColAttributes col1 name={col_name:?}");
         assert_eq!(col_name, "CustomerID");
@@ -391,7 +400,10 @@ fn test_sqlgetinfo() {
             std::mem::size_of::<SQLUINTEGER>() as SQLSMALLINT,
             &mut len2,
         );
-        assert_eq!(rc, SQL_SUCCESS, "SQLGetInfo(MAX_STATEMENT_LEN) failed: {rc}");
+        assert_eq!(
+            rc, SQL_SUCCESS,
+            "SQLGetInfo(MAX_STATEMENT_LEN) failed: {rc}"
+        );
         eprintln!("SQLGetInfo MAX_STATEMENT_LEN={maxlen} len={len2}");
         assert_eq!(maxlen, 65000);
         assert_eq!(len2, std::mem::size_of::<SQLUINTEGER>() as SQLSMALLINT);
@@ -407,7 +419,10 @@ fn test_sqlgetinfo() {
             &mut qlen,
         );
         assert_eq!(rc, SQL_SUCCESS, "SQLGetInfo(QUOTE_CHAR) failed: {rc}");
-        assert_eq!(qbuf[0], b'"', "identifier quote char should be a double-quote");
+        assert_eq!(
+            qbuf[0], b'"',
+            "identifier quote char should be a double-quote"
+        );
         assert_eq!(qlen, 1);
 
         // An unsupported info type -> SQL_ERROR (HYC00, driver not capable).
@@ -565,13 +580,7 @@ fn test_extended_fetch() {
 
         // An unsupported fetch type must be rejected with SQL_ERROR.
         // (Only SQL_FETCH_NEXT (1) is supported; 2 == SQL_FETCH_PRIOR in ODBC.)
-        let rc = SQLExtendedFetch(
-            hstmt,
-            2,
-            1,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        );
+        let rc = SQLExtendedFetch(hstmt, 2, 1, std::ptr::null_mut(), std::ptr::null_mut());
         assert_eq!(
             rc, SQL_ERROR,
             "non-NEXT fetch type should be rejected by SQLExtendedFetch"
@@ -602,10 +611,16 @@ fn test_odbcinst_getproperties() {
         assert_eq!(rc, 1, "ODBCINSTGetProperties should return 1");
 
         let prop = head.pNext;
-        assert!(!prop.is_null(), "pNext should point at the new property node");
+        assert!(
+            !prop.is_null(),
+            "pNext should point at the new property node"
+        );
 
         let name = cstr_to_string((*prop).szName.as_ptr());
-        eprintln!("ODBCINSTGetProperties: szName={name:?} nPromptType={}", (*prop).nPromptType);
+        eprintln!(
+            "ODBCINSTGetProperties: szName={name:?} nPromptType={}",
+            (*prop).nPromptType
+        );
         assert_eq!(name, "Database", "property name should be Database");
 
         // Value is initialized empty.
@@ -614,7 +629,8 @@ fn test_odbcinst_getproperties() {
 
         // Prompt type is FILENAME.
         assert_eq!(
-            (*prop).nPromptType, ODBCINST_PROMPTTYPE_FILENAME,
+            (*prop).nPromptType,
+            ODBCINST_PROMPTTYPE_FILENAME,
             "prompt type should be FILENAME"
         );
 

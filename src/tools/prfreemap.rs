@@ -23,13 +23,13 @@
 //! Positional: `<database>` only (the original C `main` takes just `<file>`).
 
 use std::ffi::CString;
-use std::os::raw::{c_char, c_int, c_uchar, c_long, c_uint};
+use std::os::raw::{c_char, c_int, c_long, c_uchar, c_uint};
 
-use crate::mdbtools::*;
+use crate::libmdb::data::*;
 use crate::libmdb::fakeglib::*;
 use crate::libmdb::file::*;
-use crate::libmdb::data::*;
 use crate::libmdb::map::*;
+use crate::mdbtools::*;
 
 #[derive(clap::Args, Debug)]
 pub struct Args {

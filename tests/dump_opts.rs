@@ -19,10 +19,10 @@
 //! `--test-threads=1`.
 
 use mdbtools::libmdb::dump::*;
-use mdbtools::libmdb::version::*;
-use mdbtools::libmdb::options::*;
-use mdbtools::mdbtools::*;
 use mdbtools::libmdb::fakeglib::*;
+use mdbtools::libmdb::options::*;
+use mdbtools::libmdb::version::*;
+use mdbtools::mdbtools::*;
 
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_void};
@@ -128,8 +128,14 @@ fn test_mdb_buffer_dump_format() {
 
     // Spot checks independent of exact spacing reconstruction.
     assert!(out.contains("0000x  "), "missing offset 0 column");
-    assert!(out.contains("0016x  "), "missing offset 16 column (decimal)");
-    assert!(out.contains("ABCDEFGH01234567"), "missing printable ascii gutter");
+    assert!(
+        out.contains("0016x  "),
+        "missing offset 16 column (decimal)"
+    );
+    assert!(
+        out.contains("ABCDEFGH01234567"),
+        "missing printable ascii gutter"
+    );
     assert!(out.contains("...A"), "missing short-row ascii gutter");
     assert!(out.contains("41 42 43"), "missing hex bytes");
     assert!(out.contains("ff "), "missing 0xff hex byte");
@@ -149,16 +155,48 @@ fn test_options_mdbopts() {
 
     unsafe {
         // debug_all sets LIKE|WRITE|USAGE|OLE|ROW|PROPS.
-        assert_eq!(mdb_get_option(MDB_DEBUG_LIKE as std::os::raw::c_ulong), 1, "debug_all -> LIKE");
-        assert_eq!(mdb_get_option(MDB_DEBUG_WRITE as std::os::raw::c_ulong), 1, "debug_all -> WRITE");
-        assert_eq!(mdb_get_option(MDB_DEBUG_USAGE as std::os::raw::c_ulong), 1, "debug_all -> USAGE");
-        assert_eq!(mdb_get_option(MDB_DEBUG_OLE as std::os::raw::c_ulong), 1, "debug_all -> OLE");
-        assert_eq!(mdb_get_option(MDB_DEBUG_ROW as std::os::raw::c_ulong), 1, "debug_all -> ROW");
-        assert_eq!(mdb_get_option(MDB_DEBUG_PROPS as std::os::raw::c_ulong), 1, "debug_all -> PROPS");
+        assert_eq!(
+            mdb_get_option(MDB_DEBUG_LIKE as std::os::raw::c_ulong),
+            1,
+            "debug_all -> LIKE"
+        );
+        assert_eq!(
+            mdb_get_option(MDB_DEBUG_WRITE as std::os::raw::c_ulong),
+            1,
+            "debug_all -> WRITE"
+        );
+        assert_eq!(
+            mdb_get_option(MDB_DEBUG_USAGE as std::os::raw::c_ulong),
+            1,
+            "debug_all -> USAGE"
+        );
+        assert_eq!(
+            mdb_get_option(MDB_DEBUG_OLE as std::os::raw::c_ulong),
+            1,
+            "debug_all -> OLE"
+        );
+        assert_eq!(
+            mdb_get_option(MDB_DEBUG_ROW as std::os::raw::c_ulong),
+            1,
+            "debug_all -> ROW"
+        );
+        assert_eq!(
+            mdb_get_option(MDB_DEBUG_PROPS as std::os::raw::c_ulong),
+            1,
+            "debug_all -> PROPS"
+        );
 
         // debug_all does NOT set MDB_USE_INDEX / MDB_NO_MEMO.
-        assert_eq!(mdb_get_option(MDB_USE_INDEX as std::os::raw::c_ulong), 0, "debug_all should not set USE_INDEX");
-        assert_eq!(mdb_get_option(MDB_NO_MEMO as std::os::raw::c_ulong), 0, "debug_all should not set NO_MEMO");
+        assert_eq!(
+            mdb_get_option(MDB_USE_INDEX as std::os::raw::c_ulong),
+            0,
+            "debug_all should not set USE_INDEX"
+        );
+        assert_eq!(
+            mdb_get_option(MDB_NO_MEMO as std::os::raw::c_ulong),
+            0,
+            "debug_all should not set NO_MEMO"
+        );
 
         // mdb_debug! with a bit that IS set -> should run the eprintln! path, no crash.
         mdbtools::mdb_debug!(MDB_DEBUG_ROW, "dbg {}", 0);

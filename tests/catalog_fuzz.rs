@@ -13,7 +13,11 @@ use mdbtools::libmdb::file::*;
 use mdbtools::mdbtools::*;
 
 fn db_path() -> CString {
-    CString::new(format!("{}/tests/data/nwind.mdb", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    CString::new(format!(
+        "{}/tests/data/nwind.mdb",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
 }
 
 unsafe fn cstr(p: *const c_char) -> String {
@@ -42,19 +46,39 @@ fn test_objtype_strings() {
         assert_eq!(objtype_str(MDB_FORM).as_deref(), Some("Form"));
         assert_eq!(objtype_str(MDB_TABLE).as_deref(), Some("Table"));
         assert_eq!(objtype_str(MDB_MACRO).as_deref(), Some("Macro"));
-        assert_eq!(objtype_str(MDB_SYSTEM_TABLE).as_deref(), Some("System Table"));
+        assert_eq!(
+            objtype_str(MDB_SYSTEM_TABLE).as_deref(),
+            Some("System Table")
+        );
         assert_eq!(objtype_str(MDB_REPORT).as_deref(), Some("Report"));
         assert_eq!(objtype_str(MDB_QUERY).as_deref(), Some("Query"));
-        assert_eq!(objtype_str(MDB_LINKED_TABLE).as_deref(), Some("Linked Table"));
+        assert_eq!(
+            objtype_str(MDB_LINKED_TABLE).as_deref(),
+            Some("Linked Table")
+        );
         assert_eq!(objtype_str(MDB_MODULE).as_deref(), Some("Module"));
-        assert_eq!(objtype_str(MDB_RELATIONSHIP).as_deref(), Some("Relationship"));
+        assert_eq!(
+            objtype_str(MDB_RELATIONSHIP).as_deref(),
+            Some("Relationship")
+        );
         assert_eq!(objtype_str(MDB_UNKNOWN_09).as_deref(), Some("Unknown 0x09"));
         assert_eq!(objtype_str(MDB_UNKNOWN_0A).as_deref(), Some("User Info"));
-        assert_eq!(objtype_str(MDB_DATABASE_PROPERTY).as_deref(), Some("Database"));
+        assert_eq!(
+            objtype_str(MDB_DATABASE_PROPERTY).as_deref(),
+            Some("Database")
+        );
 
         // Out-of-range (>= 12) yields the documented NULL fallback.
-        assert_eq!(objtype_str(12), None, "type 12 should be NULL (out of range)");
-        assert_eq!(objtype_str(100), None, "type 100 should be NULL (out of range)");
+        assert_eq!(
+            objtype_str(12),
+            None,
+            "type 12 should be NULL (out of range)"
+        );
+        assert_eq!(
+            objtype_str(100),
+            None,
+            "type 100 should be NULL (out of range)"
+        );
     }
 }
 
@@ -68,7 +92,10 @@ fn test_read_catalog_any_vs_tables() {
 
         // --- MDB_ANY: all objects ---
         let catalog = mdb_read_catalog(mdb, MDB_ANY);
-        assert!(!catalog.is_null(), "mdb_read_catalog(MDB_ANY) returned NULL");
+        assert!(
+            !catalog.is_null(),
+            "mdb_read_catalog(MDB_ANY) returned NULL"
+        );
         let any_len = (*catalog).len;
         assert!(any_len > 0, "MDB_ANY catalog is empty");
         assert_eq!(
@@ -125,13 +152,17 @@ fn test_read_catalog_any_vs_tables() {
             .unwrap_or_default();
 
         let tcatalog = mdb_read_catalog(mdb, MDB_TABLE);
-        assert!(!tcatalog.is_null(), "mdb_read_catalog(MDB_TABLE) returned NULL");
+        assert!(
+            !tcatalog.is_null(),
+            "mdb_read_catalog(MDB_TABLE) returned NULL"
+        );
         let tlen = (*tcatalog).len;
         let mut table_names = Vec::new();
         for i in 0..tlen {
             let entry = g_ptr_array_index(tcatalog, i as usize) as *mut MdbCatalogEntry;
             assert_eq!(
-                (*entry).object_type, MDB_TABLE,
+                (*entry).object_type,
+                MDB_TABLE,
                 "MDB_TABLE catalog contained a non-table object_type"
             );
             table_names.push((*entry).name_str().into_owned());
@@ -153,7 +184,10 @@ fn test_read_catalog_any_vs_tables() {
         let mut b = table_names_from_any.clone();
         a.sort();
         b.sort();
-        assert_eq!(a, b, "tables-only names differ from table names within MDB_ANY");
+        assert_eq!(
+            a, b,
+            "tables-only names differ from table names within MDB_ANY"
+        );
 
         // Well-known Northwind tables must be present.
         for expected in ["Customers", "Orders", "Products", "Employees"] {
@@ -191,7 +225,8 @@ fn test_get_catalogentry_by_name() {
             "returned entry has wrong name"
         );
         assert_eq!(
-            (*entry).object_type, MDB_TABLE,
+            (*entry).object_type,
+            MDB_TABLE,
             "Customers should be an MDB_TABLE object"
         );
 
@@ -199,7 +234,10 @@ fn test_get_catalogentry_by_name() {
         let lower = CString::new("customers").unwrap();
         let entry_lc = mdb_get_catalogentry_by_name(mdb, lower.as_ptr() as *const gchar);
         assert!(!entry_lc.is_null(), "case-insensitive lookup failed");
-        assert_eq!(entry_lc, entry, "case-insensitive lookup returned a different entry");
+        assert_eq!(
+            entry_lc, entry,
+            "case-insensitive lookup returned a different entry"
+        );
 
         // bogus name -> NULL.
         let bogus = CString::new("ThisTableDoesNotExist_xyzzy").unwrap();
@@ -230,8 +268,7 @@ unsafe fn run_fuzz(label: &str, data: &[u8]) -> c_int {
 fn test_fuzz_no_crash() {
     unsafe {
         let valid = std::fs::read(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/data/nwind.mdb"),
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/nwind.mdb"),
         )
         .expect("read nwind.mdb");
         assert!(!valid.is_empty(), "nwind.mdb was empty");
@@ -243,7 +280,10 @@ fn test_fuzz_no_crash() {
         let trunc_len = valid.len().min(4096);
         assert_eq!(run_fuzz("truncated-4096", &valid[..trunc_len]), 0);
         // a smaller truncation that still has a recognizable header
-        assert_eq!(run_fuzz("truncated-2048", &valid[..valid.len().min(2048)]), 0);
+        assert_eq!(
+            run_fuzz("truncated-2048", &valid[..valid.len().min(2048)]),
+            0
+        );
 
         // (c) all-zero buffers of various sizes
         assert_eq!(run_fuzz("zeros-4096", &vec![0u8; 4096]), 0);

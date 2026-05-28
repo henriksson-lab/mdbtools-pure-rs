@@ -4,13 +4,17 @@
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_void};
 
+use mdbtools::libmdb::data::mdb_fetch_row;
 use mdbtools::libmdb::fakeglib::*;
 use mdbtools::mdbtools::*;
-use mdbtools::libmdb::data::mdb_fetch_row;
 use mdbtools::sql::mdbsql::*;
 
 fn db_path_c() -> CString {
-    CString::new(format!("{}/tests/data/nwind.mdb", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    CString::new(format!(
+        "{}/tests/data/nwind.mdb",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
 }
 
 unsafe fn cstr(p: *const c_char) -> String {
@@ -63,7 +67,11 @@ fn test_sql_select_star() {
         assert!(!h.is_null(), "mdb_sql_open failed");
 
         let (cols, rows) = run_query(sql, "select * from Customers");
-        eprintln!("select * from Customers -> {} cols, {} rows", cols.len(), rows.len());
+        eprintln!(
+            "select * from Customers -> {} cols, {} rows",
+            cols.len(),
+            rows.len()
+        );
         assert_eq!(cols.len(), 11, "expected 11 columns");
         assert_eq!(rows.len(), 91, "expected 91 rows");
         assert_eq!(rows[0][0], "ALFKI");
@@ -95,8 +103,10 @@ fn test_sql_where_clause() {
         let sql = mdb_sql_init();
         let _ = mdb_sql_open(sql, db_path_c().as_ptr() as *mut c_char);
 
-        let (_cols, rows) =
-            run_query(sql, "select CustomerID, Country from Customers where Country = 'Germany'");
+        let (_cols, rows) = run_query(
+            sql,
+            "select CustomerID, Country from Customers where Country = 'Germany'",
+        );
         eprintln!("Germany customers: {}", rows.len());
         assert!(rows.len() > 0, "expected some German customers");
         assert!(rows.len() < 91, "WHERE did not filter anything");

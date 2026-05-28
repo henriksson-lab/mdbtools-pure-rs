@@ -49,7 +49,8 @@ pub struct Args {
     rest: Vec<String>,
 }
 
-const USAGE_LINE: &str = "Usage:\n  mdbtools import [OPTION...] <mdbfile> <table> <csvfile> - import data into MDB file";
+const USAGE_LINE: &str =
+    "Usage:\n  mdbtools import [OPTION...] <mdbfile> <table> <csvfile> - import data into MDB file";
 
 pub fn run(args: Args) -> i32 {
     unsafe {
@@ -116,24 +117,34 @@ pub fn run(args: Args) -> i32 {
         let mut in_reader = BufReader::new(in_file);
         for i in 0..header_rows {
             if read_fgets_line(&mut in_reader, MAX_ROW_SIZE).is_none() {
-                eprintln!("Error while reading header column #{}. Check -H parameter.", i);
+                eprintln!(
+                    "Error while reading header column #{}. Check -H parameter.",
+                    i
+                );
                 return 1;
             }
         }
 
         row = 1;
         let _ = row; // mirror C: declared but only incremented in the original (also constant in original; see line below).
-        // C: fields = (MdbField *) g_malloc0(sizeof(MdbField) * table->num_cols);
-        // (Original used calloc.) Use g_malloc0 for zero-init.
+                     // C: fields = (MdbField *) g_malloc0(sizeof(MdbField) * table->num_cols);
+                     // (Original used calloc.) Use g_malloc0 for zero-init.
         let table_num_cols = (*table).num_cols;
         let fields_bytes = std::mem::size_of::<MdbField>() * table_num_cols as usize;
         fields = g_malloc0(fields_bytes) as *mut MdbField;
 
         loop {
-            let Some(mut line_bytes) = read_fgets_line(&mut in_reader, MAX_ROW_SIZE) else { break };
+            let Some(mut line_bytes) = read_fgets_line(&mut in_reader, MAX_ROW_SIZE) else {
+                break;
+            };
             // Ensure NUL-terminated (the C code passes a C string into prep_row).
             line_bytes.push(0);
-            num_fields = prep_row(table, line_bytes.as_mut_ptr() as *mut c_char, fields, delimiter);
+            num_fields = prep_row(
+                table,
+                line_bytes.as_mut_ptr() as *mut c_char,
+                fields,
+                delimiter,
+            );
             if num_fields == 0 {
                 eprintln!("Aborting import at row {}", row);
                 return 1;
@@ -291,7 +302,10 @@ unsafe fn convert_field(col: *mut MdbColumn, s: *mut c_char, field: *mut MdbFiel
             }
         }
         _ => {
-            eprintln!("Conversion of type {:02x} not supported yet.", col_ref.col_type);
+            eprintln!(
+                "Conversion of type {:02x} not supported yet.",
+                col_ref.col_type
+            );
             return 1;
         }
     }

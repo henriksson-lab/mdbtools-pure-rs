@@ -26,7 +26,12 @@ fn unique_temp(suffix: &str) -> PathBuf {
         .unwrap()
         .as_nanos();
     let mut p = std::env::temp_dir();
-    p.push(format!("mdb_import_tool_{}_{}_{}", std::process::id(), nanos, suffix));
+    p.push(format!(
+        "mdb_import_tool_{}_{}_{}",
+        std::process::id(),
+        nanos,
+        suffix
+    ));
     p
 }
 
@@ -136,10 +141,7 @@ fn sql_count_customers() {
     let (stdout, stderr, ok) = run_sql(FIXTURE, "select count(*) from Customers\ngo\n");
     assert!(ok, "mdb-sql exited non-zero. stderr:\n{stderr}");
     // The Customers table has 91 rows.
-    assert!(
-        stdout.contains("91"),
-        "expected count of 91 in:\n{stdout}"
-    );
+    assert!(stdout.contains("91"), "expected count of 91 in:\n{stdout}");
     assert!(
         stdout.contains("1 Row retrieved"),
         "expected single aggregate row footer in:\n{stdout}"
@@ -149,8 +151,7 @@ fn sql_count_customers() {
 #[test]
 fn sql_query_terminated_by_semicolon() {
     // mdb-sql.c also supports `;` as a query terminator (find_sql_terminator).
-    let (stdout, stderr, ok) =
-        run_sql(FIXTURE, "select count(*) from Shippers;\n");
+    let (stdout, stderr, ok) = run_sql(FIXTURE, "select count(*) from Shippers;\n");
     assert!(ok, "mdb-sql exited non-zero. stderr:\n{stderr}");
     // The Shippers table has 3 rows in the pristine fixture.
     assert!(
@@ -167,7 +168,10 @@ fn sql_query_terminated_by_semicolon() {
 fn export_row_count(db: &str, table: &str) -> usize {
     let body = run_export(db, table);
     // First line is the CSV header.
-    body.lines().skip(1).filter(|l| !l.trim().is_empty()).count()
+    body.lines()
+        .skip(1)
+        .filter(|l| !l.trim().is_empty())
+        .count()
 }
 
 #[test]

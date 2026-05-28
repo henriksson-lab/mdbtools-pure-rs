@@ -18,7 +18,11 @@ use mdbtools::libmdb::data::mdb_fetch_row;
 use mdbtools::sql::mdbsql::*;
 
 fn db_path_c() -> CString {
-    CString::new(format!("{}/tests/data/nwind.mdb", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    CString::new(format!(
+        "{}/tests/data/nwind.mdb",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
 }
 
 unsafe fn cstr(p: *const c_char) -> String {
@@ -51,9 +55,16 @@ fn test_create_temp_table_and_columns() {
         // is_temp_table flag set, columns array allocated, no cols yet.
         assert_eq!((*table).is_temp_table, 1, "is_temp_table not set");
         assert!(!(*table).columns.is_null(), "columns array not allocated");
-        assert!(!(*table).temp_table_pages.is_null(), "temp_table_pages not allocated");
+        assert!(
+            !(*table).temp_table_pages.is_null(),
+            "temp_table_pages not allocated"
+        );
         assert_eq!((*table).num_cols, 0, "fresh temp table should have 0 cols");
-        assert_eq!((*table).num_var_cols, 0, "fresh temp table should have 0 var cols");
+        assert_eq!(
+            (*table).num_var_cols,
+            0,
+            "fresh temp table should have 0 var cols"
+        );
 
         // The catalog entry name is copied into the table def's name.
         assert_eq!((*table).name_str(), "mytemp", "table name mismatch");
@@ -66,14 +77,21 @@ fn test_create_temp_table_and_columns() {
         assert_eq!(tcol0.name_str(), "name");
         assert_eq!(tcol0.col_type, MDB_TEXT);
         // TEXT keeps the requested col_size verbatim.
-        assert_eq!(tcol0.col_size, 30, "TEXT col_size should be the requested size");
+        assert_eq!(
+            tcol0.col_size, 30,
+            "TEXT col_size should be the requested size"
+        );
         assert_eq!(tcol0.is_fixed, 0);
         mdb_temp_table_add_col(table, &mut tcol0);
 
         // After adding one col: num_cols==1, num_var_cols==1 (col is variable),
         // and the stack col got col_num/var_col_num assigned.
         assert_eq!((*table).num_cols, 1, "num_cols after first add");
-        assert_eq!((*table).num_var_cols, 1, "num_var_cols after a variable col");
+        assert_eq!(
+            (*table).num_var_cols,
+            1,
+            "num_var_cols after a variable col"
+        );
         assert_eq!(tcol0.col_num, 0, "first col_num should be 0");
         assert_eq!(tcol0.var_col_num, 0, "first var_col_num should be 0");
         assert_eq!(tcol0.table, table, "col.table backref");
@@ -91,7 +109,11 @@ fn test_create_temp_table_and_columns() {
 
         // Fixed col does NOT bump num_var_cols.
         assert_eq!((*table).num_cols, 2, "num_cols after second add");
-        assert_eq!((*table).num_var_cols, 1, "num_var_cols unchanged by fixed col");
+        assert_eq!(
+            (*table).num_var_cols,
+            1,
+            "num_var_cols unchanged by fixed col"
+        );
         assert_eq!(tcol1.col_num, 1, "second col_num should be 1");
 
         // Finalize: compute fixed_offset for the fixed columns.
@@ -120,7 +142,8 @@ fn test_create_temp_table_and_columns() {
         // to fixed cols, accumulating col_size. Here only col 1 (id) is fixed,
         // it is the first fixed col seen, so its fixed_offset must be 0.
         assert_eq!(
-            (*stored1).fixed_offset, 0,
+            (*stored1).fixed_offset,
+            0,
             "first fixed col fixed_offset should be 0 (start began at 0)"
         );
 
@@ -159,7 +182,11 @@ fn test_temp_columns_end_fixed_offsets() {
         assert_eq!((*s1).col_size, 4);
         // start=0 for first fixed col, then start += 2 -> second offset == 2.
         assert_eq!((*s0).fixed_offset, 0, "first fixed offset");
-        assert_eq!((*s1).fixed_offset, 2, "second fixed offset == prior col_size");
+        assert_eq!(
+            (*s1).fixed_offset,
+            2,
+            "second fixed offset == prior col_size"
+        );
 
         mdb_close(mdb);
     }
@@ -208,12 +235,20 @@ fn test_sql_list_tables() {
 
         let q = CString::new("list tables").unwrap();
         let res = mdb_sql_run_query(sql, q.as_ptr());
-        assert!(!res.is_null(), "list tables failed: {}", cstr(mdb_sql_last_error(sql)));
+        assert!(
+            !res.is_null(),
+            "list tables failed: {}",
+            cstr(mdb_sql_last_error(sql))
+        );
 
         // Single synthetic column named "Tables".
         assert_eq!((*sql).num_columns, 1, "LIST TABLES should yield one column");
         let col0 = g_ptr_array_index((*sql).columns, 0) as *mut MdbSQLColumn;
-        assert_eq!(cstr((*col0).name), "Tables", "column should be named Tables");
+        assert_eq!(
+            cstr((*col0).name),
+            "Tables",
+            "column should be named Tables"
+        );
 
         let mut names = Vec::new();
         while mdb_fetch_row((*sql).cur_table) != 0 {

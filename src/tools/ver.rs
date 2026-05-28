@@ -2,10 +2,8 @@
 //!
 //! Prints the Jet/Access version of an MDB file.
 
-use std::os::raw::{c_char, c_int};
-
-use crate::libmdb::file::*;
 use crate::mdbtools::*;
+use crate::safe::Db;
 
 /// `#define MDB_FULL_VERSION "@PACKAGE@ v@VERSION@"` -> "mdbtools v1.0.1"
 const MDB_FULL_VERSION: &str = "mdbtools v1.0.1";
@@ -26,39 +24,37 @@ pub struct Args {
 }
 
 pub fn run(args: Args) -> i32 {
-    unsafe {
-        // The C `print_mdbver` block checks `argc > 1` (i.e. a positional arg
-        // present alongside `--version`). With clap that maps to whether a
-        // `file` positional was supplied.
-        if args.version {
-            println!("{}", MDB_FULL_VERSION);
-            std::process::exit(args.file.is_some() as i32);
-        }
+    // The C `print_mdbver` block checks `argc > 1` (i.e. a positional arg
+    // present alongside `--version`). With clap that maps to whether a
+    // `file` positional was supplied.
+    if args.version {
+        println!("{}", MDB_FULL_VERSION);
+        std::process::exit(args.file.is_some() as i32);
+    }
 
-        let Some(file) = args.file else {
-            eprint!("Wrong number of arguments.\n\n");
-            std::process::exit(1);
-        };
-        let file_c = std::ffi::CString::new(file.clone()).unwrap();
+    let Some(file) = args.file else {
+        eprint!("Wrong number of arguments.\n\n");
+        std::process::exit(1);
+    };
 
-        let mdb = mdb_open(file_c.as_ptr() as *mut c_char, MdbFileFlags::MDB_NOFLAGS);
-        if mdb.is_null() {
+    let db = match Db::open(&file) {
+        Ok(db) => db,
+        Err(_) => {
             eprintln!("Error: unable to open file {}", file);
             std::process::exit(1);
         }
-        let f_ref = &*(*mdb).f;
-        match f_ref.jet_version as c_int {
-            MDB_VER_JET3 => println!("JET3"),
-            MDB_VER_JET4 => println!("JET4"),
-            MDB_VER_ACCDB_2007 => println!("ACE12"),
-            MDB_VER_ACCDB_2010 => println!("ACE14"),
-            MDB_VER_ACCDB_2013 => println!("ACE15"),
-            MDB_VER_ACCDB_2016 => println!("ACE16"),
-            MDB_VER_ACCDB_2019 => println!("ACE17"),
-            _ => println!("unknown database version"),
-        }
+    };
 
-        mdb_close(mdb);
-        0
+    match db.jet_version() as i32 {
+        MDB_VER_JET3 => println!("JET3"),
+        MDB_VER_JET4 => println!("JET4"),
+        MDB_VER_ACCDB_2007 => println!("ACE12"),
+        MDB_VER_ACCDB_2010 => println!("ACE14"),
+        MDB_VER_ACCDB_2013 => println!("ACE15"),
+        MDB_VER_ACCDB_2016 => println!("ACE16"),
+        MDB_VER_ACCDB_2019 => println!("ACE17"),
+        _ => println!("unknown database version"),
     }
+
+    0
 }

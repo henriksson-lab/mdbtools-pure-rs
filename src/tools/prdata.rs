@@ -18,10 +18,10 @@
 use std::ffi::CString;
 use std::os::raw::c_char;
 
-use crate::mdbtools::*;
+use crate::libmdb::data::*;
 use crate::libmdb::file::*;
 use crate::libmdb::table::*;
-use crate::libmdb::data::*;
+use crate::mdbtools::*;
 
 #[derive(clap::Args, Debug)]
 pub struct Args {

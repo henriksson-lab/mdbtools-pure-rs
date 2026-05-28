@@ -9,12 +9,12 @@ use std::ffi::CStr;
 use std::io::Write;
 use std::os::raw::{c_char, c_int, c_void};
 
-use crate::mdbtools::*;
+use crate::libmdb::data::*;
 use crate::libmdb::fakeglib::*;
 use crate::libmdb::file::*;
-use crate::libmdb::table::*;
-use crate::libmdb::data::*;
 use crate::libmdb::sargs::*;
+use crate::libmdb::table::*;
+use crate::mdbtools::*;
 
 const TABLE_NAME: &std::ffi::CStr = c"Orders";
 const MDB_FILE: &std::ffi::CStr = c"Northwind.mdb";

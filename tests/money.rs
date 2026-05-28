@@ -26,7 +26,11 @@ use mdbtools::libmdb::table::*;
 use mdbtools::mdbtools::*;
 
 fn db_path() -> CString {
-    CString::new(format!("{}/tests/data/nwind.mdb", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    CString::new(format!(
+        "{}/tests/data/nwind.mdb",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
 }
 
 unsafe fn cstr(p: *const c_char) -> String {
@@ -67,12 +71,12 @@ fn test_money_known_values() {
         // 4 digits and is always zero-padded to 4 fraction digits.
         let cases: &[(i64, &str)] = &[
             (0, "0.0000"),
-            (123_450_000, "12345.0000"),    // 12345.0000
-            (12_750, "1.2750"),             // 1.2750
-            (-12_345, "-1.2345"),           // -1.2345 (two's complement on disk)
-            (1, "0.0001"),                  // smallest positive unit
+            (123_450_000, "12345.0000"), // 12345.0000
+            (12_750, "1.2750"),          // 1.2750
+            (-12_345, "-1.2345"),        // -1.2345 (two's complement on disk)
+            (1, "0.0001"),               // smallest positive unit
             (-1, "-0.0001"),
-            (10_000, "1.0000"),             // exactly 1
+            (10_000, "1.0000"), // exactly 1
             // Near i64 range: i64::MAX = 9223372036854775807 -> 922337203685477.5807
             (i64::MAX, "922337203685477.5807"),
             // Near i64 min (use MIN+1 so two's complement stays in 8 bytes cleanly).
@@ -206,7 +210,12 @@ unsafe fn free_bufs(bufs: &[*mut c_char]) {
 ///  - it round-trips: parsing the string back to a scaled-by-10000 integer and
 ///    re-rendering via mdb_money_to_string (writing those bytes to pg_buf)
 ///    reproduces the SAME string exactly.
-unsafe fn check_money_column(mdb: *mut MdbHandle, table_name: &str, col_name: &str, expect_first: Option<&str>) {
+unsafe fn check_money_column(
+    mdb: *mut MdbHandle,
+    table_name: &str,
+    col_name: &str,
+    expect_first: Option<&str>,
+) {
     let table = open_table(mdb, table_name);
     let ci = col_index(table, col_name).unwrap_or_else(|| panic!("{col_name} column"));
     assert_eq!(
@@ -234,9 +243,15 @@ unsafe fn check_money_column(mdb: *mut MdbHandle, table_name: &str, col_name: &s
     }
     free_bufs(&bufs);
 
-    assert!(!values.is_empty(), "no non-empty {table_name}.{col_name} values found");
+    assert!(
+        !values.is_empty(),
+        "no non-empty {table_name}.{col_name} values found"
+    );
     let first = values[0].clone();
-    eprintln!("{table_name}.{col_name} first value = {first:?} ({} rows)", values.len());
+    eprintln!(
+        "{table_name}.{col_name} first value = {first:?} ({} rows)",
+        values.len()
+    );
     if let Some(exp) = expect_first {
         assert_eq!(first, exp, "first {table_name}.{col_name} value");
     }
@@ -247,11 +262,19 @@ unsafe fn check_money_column(mdb: *mut MdbHandle, table_name: &str, col_name: &s
     for s in &values {
         // Must be exactly N.NNNN with optional leading '-'.
         let body = s.strip_prefix('-').unwrap_or(s);
-        let dot = body.find('.').unwrap_or_else(|| panic!("no decimal point in {s:?}"));
+        let dot = body
+            .find('.')
+            .unwrap_or_else(|| panic!("no decimal point in {s:?}"));
         let frac = &body[dot + 1..];
-        assert_eq!(frac.len(), 4, "currency {s:?} must have exactly 4 fraction digits");
+        assert_eq!(
+            frac.len(),
+            4,
+            "currency {s:?} must have exactly 4 fraction digits"
+        );
         assert!(
-            body.bytes().enumerate().all(|(i, c)| i == dot || c.is_ascii_digit()),
+            body.bytes()
+                .enumerate()
+                .all(|(i, c)| i == dot || c.is_ascii_digit()),
             "currency {s:?} has unexpected characters"
         );
 

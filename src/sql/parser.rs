@@ -32,10 +32,10 @@
 //! column:      identifier
 //! ```
 
+use crate::libmdb::fakeglib::g_free;
+use crate::mdbtools::*;
 use crate::sql::lexer::*;
 use crate::sql::mdbsql::*;
-use crate::mdbtools::*;
-use crate::libmdb::fakeglib::g_free;
 use std::os::raw::{c_char, c_int, c_void};
 
 /// Operator-precedence sentinels matching bison `%left`/`%right`.

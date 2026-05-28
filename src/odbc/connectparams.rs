@@ -1,9 +1,9 @@
 //! Translation of `src/odbc/connectparams.h` + `connectparams.c`.
 
+use crate::libmdb::fakeglib::*;
+use crate::mdbtools::*;
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_void};
-use crate::mdbtools::*;
-use crate::libmdb::fakeglib::*;
 
 // ------------------------------------------------------------------
 // Local helpers: small byte-loops standing in for the libc string functions
@@ -162,8 +162,18 @@ unsafe extern "C" fn visit(key: gpointer, value: gpointer, _user_data: gpointer)
     // stdout or stderr from DumpParams below). Mirror the diagnostic to
     // stderr, matching how the C version was used.
     use std::ffi::CStr;
-    let k = if key.is_null() { "" } else { CStr::from_ptr(key as *const c_char).to_str().unwrap_or("") };
-    let v = if value.is_null() { "" } else { CStr::from_ptr(value as *const c_char).to_str().unwrap_or("") };
+    let k = if key.is_null() {
+        ""
+    } else {
+        CStr::from_ptr(key as *const c_char).to_str().unwrap_or("")
+    };
+    let v = if value.is_null() {
+        ""
+    } else {
+        CStr::from_ptr(value as *const c_char)
+            .to_str()
+            .unwrap_or("")
+    };
     eprintln!("Parameter: {}, Value: {}", k, v);
 }
 

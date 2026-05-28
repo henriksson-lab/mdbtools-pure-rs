@@ -35,7 +35,11 @@ fn atoi_lenient(bytes: &[u8]) -> i64 {
         v = v * 10 + (bytes[i] - b'0') as i64;
         i += 1;
     }
-    if neg { -v } else { v }
+    if neg {
+        -v
+    } else {
+        v
+    }
 }
 
 pub fn run(args: Args) -> i32 {

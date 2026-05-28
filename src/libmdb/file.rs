@@ -1,19 +1,19 @@
 //! Translation of `src/libmdb/file.c`
 
+use crate::libmdb::backend::{mdb_remove_backends, mdb_set_default_backend};
+use crate::libmdb::catalog::mdb_free_catalog;
+use crate::libmdb::data::{
+    mdb_set_bind_size, mdb_set_boolean_fmt_numbers, mdb_set_date_fmt, mdb_set_repid_fmt,
+    mdb_set_shortdate_fmt,
+};
+use crate::libmdb::fakeglib::*;
+use crate::libmdb::iconv::{mdb_iconv_close, mdb_iconv_init};
+use crate::libmdb::rc4::mdbi_rc4;
+use crate::mdbtools::*;
 use std::ffi::CStr;
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::raw::{c_char, c_int, c_void, c_ulong};
+use std::os::raw::{c_char, c_int, c_ulong, c_void};
 use std::ptr;
-use crate::mdbtools::*;
-use crate::libmdb::fakeglib::*;
-use crate::libmdb::backend::{mdb_set_default_backend, mdb_remove_backends};
-use crate::libmdb::data::{
-    mdb_set_date_fmt, mdb_set_shortdate_fmt, mdb_set_bind_size,
-    mdb_set_boolean_fmt_numbers, mdb_set_repid_fmt,
-};
-use crate::libmdb::iconv::{mdb_iconv_init, mdb_iconv_close};
-use crate::libmdb::rc4::mdbi_rc4;
-use crate::libmdb::catalog::mdb_free_catalog;
 
 /* ------------------------------------------------------------------ */
 /* local glib-ish helpers not present in fakeglib                      */
@@ -202,7 +202,11 @@ unsafe fn mdb_handle_from_stream(stream: *mut MdbStream, flags: MdbFileFlags) ->
         tmp_key.as_mut_ptr(),
         tmp_key.len() as guint32,
         (*mdb).pg_buf.as_mut_ptr().add(0x18),
-        if (*(*mdb).f).jet_version == MDB_VER_JET3 as guint32 { 126 } else { 128 },
+        if (*(*mdb).f).jet_version == MDB_VER_JET3 as guint32 {
+            126
+        } else {
+            128
+        },
     );
 
     if (*(*mdb).f).jet_version == MDB_VER_JET3 as guint32 {
@@ -214,8 +218,7 @@ unsafe fn mdb_handle_from_stream(stream: *mut MdbStream, flags: MdbFileFlags) ->
     }
     (*(*mdb).f).code_page =
         mdb_get_int16((*mdb).pg_buf.as_mut_ptr() as *mut c_void, 0x3c) as guint16;
-    (*(*mdb).f).db_key =
-        mdb_get_int32((*mdb).pg_buf.as_mut_ptr() as *mut c_void, 0x3e) as guint32;
+    (*(*mdb).f).db_key = mdb_get_int32((*mdb).pg_buf.as_mut_ptr() as *mut c_void, 0x3e) as guint32;
     if (*(*mdb).f).jet_version == MDB_VER_JET3 as guint32 {
         /* JET4 needs additional masking with the DB creation date, currently unsupported */
         /* Bug - JET3 supports 20 byte passwords, this is currently just 14 bytes */
@@ -237,7 +240,11 @@ unsafe fn mdb_handle_from_stream(stream: *mut MdbStream, flags: MdbFileFlags) ->
 /// we copy `len` bytes from `buffer` into a `Box<[u8]>` and wrap it in a
 /// `Cursor`. Callers are expected to treat the buffer as read-only after this
 /// call (matches the existing `mdb_open_buffer` test usage).
-pub unsafe fn mdb_open_buffer(buffer: *mut c_void, len: usize, flags: MdbFileFlags) -> *mut MdbHandle {
+pub unsafe fn mdb_open_buffer(
+    buffer: *mut c_void,
+    len: usize,
+    flags: MdbFileFlags,
+) -> *mut MdbHandle {
     if buffer.is_null() {
         eprintln!("Couldn't open memory buffer");
         return ptr::null_mut();
@@ -272,7 +279,10 @@ pub unsafe fn mdb_open(filename: *const c_char, flags: MdbFileFlags) -> *mut Mdb
 
     let writable = (flags as c_int) & (MdbFileFlags::MDB_WRITABLE as c_int) != 0;
     let open_res = if writable {
-        std::fs::OpenOptions::new().read(true).write(true).open(&path_str)
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path_str)
     } else {
         std::fs::File::open(&path_str)
     };
@@ -324,7 +334,8 @@ pub unsafe fn mdb_close(mdb: *mut MdbHandle) {
 
 /// MdbHandle *mdb_clone_handle(MdbHandle *mdb)
 pub unsafe fn mdb_clone_handle(mdb: *mut MdbHandle) -> *mut MdbHandle {
-    let newmdb = g_memdup2(mdb as *const c_void, std::mem::size_of::<MdbHandle>()) as *mut MdbHandle;
+    let newmdb =
+        g_memdup2(mdb as *const c_void, std::mem::size_of::<MdbHandle>()) as *mut MdbHandle;
 
     /* zero out everything from `catalog` onward (non-cloneable fields) */
     let catalog_off = std::mem::offset_of!(MdbHandle, catalog);
@@ -337,8 +348,10 @@ pub unsafe fn mdb_clone_handle(mdb: *mut MdbHandle) -> *mut MdbHandle {
     (*newmdb).catalog = g_ptr_array_new();
     for i in 0..(*mdb).num_catalog {
         let entry = g_ptr_array_index((*mdb).catalog, i as usize) as *mut MdbCatalogEntry;
-        let data = g_memdup2(entry as *const c_void, std::mem::size_of::<MdbCatalogEntry>())
-            as *mut MdbCatalogEntry;
+        let data = g_memdup2(
+            entry as *const c_void,
+            std::mem::size_of::<MdbCatalogEntry>(),
+        ) as *mut MdbCatalogEntry;
         (*data).mdb = newmdb;
         (*data).props = ptr::null_mut();
         g_ptr_array_add((*newmdb).catalog, data as *mut c_void);
@@ -586,4 +599,3 @@ pub unsafe fn mdb_set_pos(mdb: *mut MdbHandle, pos: c_int) -> c_int {
 pub unsafe fn mdb_get_pos(mdb: *mut MdbHandle) -> c_int {
     (&*mdb).cur_pos as c_int
 }
-

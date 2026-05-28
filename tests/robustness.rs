@@ -22,7 +22,11 @@ use mdbtools::libmdb::table::*;
 use mdbtools::mdbtools::*;
 
 fn db_path() -> CString {
-    CString::new(format!("{}/tests/data/nwind.mdb", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    CString::new(format!(
+        "{}/tests/data/nwind.mdb",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
 }
 
 unsafe fn cstr(p: *const c_char) -> String {
@@ -50,11 +54,7 @@ unsafe fn open_customers() -> (*mut MdbHandle, *mut MdbTableDef) {
 /// Write `bytes` to a uniquely-named temp file and return its path (CString).
 fn write_temp(name: &str, bytes: &[u8]) -> CString {
     let mut p = std::env::temp_dir();
-    p.push(format!(
-        "mdbtools_robust_{}_{}",
-        std::process::id(),
-        name
-    ));
+    p.push(format!("mdbtools_robust_{}_{}", std::process::id(), name));
     std::fs::write(&p, bytes).expect("write temp file");
     CString::new(p.to_str().unwrap()).unwrap()
 }
@@ -384,7 +384,11 @@ fn test_rewind_idempotent() {
 
         // Rewind and re-fetch: must reproduce the same first row.
         mdb_rewind_table(table);
-        assert_ne!(mdb_fetch_row(table), 0, "expected first row again after rewind");
+        assert_ne!(
+            mdb_fetch_row(table),
+            0,
+            "expected first row again after rewind"
+        );
         let second_pass: Vec<String> = bufs.iter().map(|&b| cstr(b)).collect();
 
         eprintln!("rewind first row pass1={first_pass:?}");

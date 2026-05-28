@@ -407,7 +407,10 @@ fn test_metadata_columns() {
         eprintln!("SQLColumns(Customers) fetched {rows} rows, first COLUMN_NAME={first:?}");
         // Customers has 11 columns, the first being CustomerID.
         assert_eq!(rows, 11, "expected 11 columns for Customers");
-        assert_eq!(first, "CustomerID", "first COLUMN_NAME should be CustomerID");
+        assert_eq!(
+            first, "CustomerID",
+            "first COLUMN_NAME should be CustomerID"
+        );
 
         SQLFreeStmt(hstmt, SQL_CLOSE);
         SQLDisconnect(hdbc);

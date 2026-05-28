@@ -1,11 +1,11 @@
 //! Translation of `src/libmdb/worktable.c`
 
+use crate::libmdb::data::mdb_col_fixed_size;
+use crate::libmdb::fakeglib::*;
+use crate::libmdb::table::mdb_alloc_tabledef;
+use crate::mdbtools::*;
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_uint, c_void};
-use crate::mdbtools::*;
-use crate::libmdb::fakeglib::*;
-use crate::libmdb::data::mdb_col_fixed_size;
-use crate::libmdb::table::mdb_alloc_tabledef;
 
 /*
  * Temp table routines.  These are currently used to generate mock results for
@@ -28,7 +28,13 @@ fn copy_cstr_bounded(dst: &mut [c_char], src: &[u8]) {
 }
 
 /// void mdb_fill_temp_col(MdbColumn *tcol, char *col_name, int col_size, int col_type, int is_fixed)
-pub unsafe fn mdb_fill_temp_col(tcol: *mut MdbColumn, col_name: *mut c_char, col_size: c_int, col_type: c_int, is_fixed: c_int) {
+pub unsafe fn mdb_fill_temp_col(
+    tcol: *mut MdbColumn,
+    col_name: *mut c_char,
+    col_size: c_int,
+    col_type: c_int,
+    is_fixed: c_int,
+) {
     std::ptr::write_bytes(tcol as *mut u8, 0, std::mem::size_of::<MdbColumn>());
     let tcol_ref = &mut *tcol;
     let src_bytes = CStr::from_ptr(col_name).to_bytes();
@@ -43,7 +49,15 @@ pub unsafe fn mdb_fill_temp_col(tcol: *mut MdbColumn, col_name: *mut c_char, col
 }
 
 /// void mdb_fill_temp_field(MdbField *field, void *value, int siz, int is_fixed, int is_null, int start, int colnum)
-pub unsafe fn mdb_fill_temp_field(field: *mut MdbField, value: *mut c_void, siz: c_int, is_fixed: c_int, is_null: c_int, start: c_int, colnum: c_int) {
+pub unsafe fn mdb_fill_temp_field(
+    field: *mut MdbField,
+    value: *mut c_void,
+    siz: c_int,
+    is_fixed: c_int,
+    is_null: c_int,
+    start: c_int,
+    colnum: c_int,
+) {
     let field = &mut *field;
     field.value = value;
     field.siz = siz;

@@ -25,10 +25,10 @@
 //! mirrors what `mdb_open` writes before `mdb_iconv_init` runs and what the C
 //! code checked for in `mdb_iconv_close`.
 
+use crate::libmdb::fakeglib::*;
+use crate::mdbtools::*;
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_void};
-use crate::mdbtools::*;
-use crate::libmdb::fakeglib::*;
 
 /// `IS_JET3(mdb)` macro: `mdb->f->jet_version == MDB_VER_JET3`.
 #[inline]
@@ -235,7 +235,12 @@ fn decode_utf8(bytes: &[u8]) -> (u32, usize) {
 /// If an odd trailing byte is encountered we stop (matching the
 /// "invalid number of UCS-2 bytes" guard in the C source). Lone surrogates
 /// emit a `?` for parity with iconv's "//IGNORE"-less default.
-unsafe fn ucs2le_to_utf8(mut in_ptr: *const u8, mut len_in: usize, dest: *mut u8, dlen: usize) -> usize {
+unsafe fn ucs2le_to_utf8(
+    mut in_ptr: *const u8,
+    mut len_in: usize,
+    dest: *mut u8,
+    dlen: usize,
+) -> usize {
     if dlen == 0 {
         return 0;
     }
@@ -285,7 +290,13 @@ unsafe fn ucs2le_to_utf8(mut in_ptr: *const u8, mut len_in: usize, dest: *mut u8
 }
 
 /// Decode a single-byte stream (CP1252 or bytewise) into UTF-8 in `dest`.
-unsafe fn sbcs_to_utf8(in_ptr: *const u8, len_in: usize, dest: *mut u8, dlen: usize, enc: Encoding) -> usize {
+unsafe fn sbcs_to_utf8(
+    in_ptr: *const u8,
+    len_in: usize,
+    dest: *mut u8,
+    dlen: usize,
+    enc: Encoding,
+) -> usize {
     if dlen == 0 {
         return 0;
     }
@@ -318,7 +329,12 @@ unsafe fn sbcs_to_utf8(in_ptr: *const u8, len_in: usize, dest: *mut u8, dlen: us
 }
 
 /// static size_t decompress_unicode(const char *src, size_t slen, char *dst, size_t dlen)
-unsafe fn decompress_unicode(mut src: *const c_char, mut slen: usize, dst: *mut c_char, dlen: usize) -> usize {
+unsafe fn decompress_unicode(
+    mut src: *const c_char,
+    mut slen: usize,
+    dst: *mut c_char,
+    dlen: usize,
+) -> usize {
     let mut compress: c_int = 1;
     let mut tlen: usize = 0;
     while slen > 0 && tlen < dlen {
@@ -350,7 +366,13 @@ unsafe fn decompress_unicode(mut src: *const c_char, mut slen: usize, dst: *mut 
 }
 
 /// On-disk -> UTF-8 conversion (replaces the iconv-driven helper).
-unsafe fn decompressed_to_utf8(mdb: *mut MdbHandle, in_ptr: *const c_char, len_in: usize, dest: *mut c_char, dlen: usize) -> usize {
+unsafe fn decompressed_to_utf8(
+    mdb: *mut MdbHandle,
+    in_ptr: *const c_char,
+    len_in: usize,
+    dest: *mut c_char,
+    dlen: usize,
+) -> usize {
     if dlen == 0 {
         return 0;
     }
@@ -364,9 +386,13 @@ unsafe fn decompressed_to_utf8(mdb: *mut MdbHandle, in_ptr: *const c_char, len_i
     debug_assert!(desc.dir_decode);
     match desc.encoding {
         Encoding::Ucs2Le => ucs2le_to_utf8(in_ptr as *const u8, len_in, dest as *mut u8, dlen),
-        Encoding::Cp1252 | Encoding::Bytewise => {
-            sbcs_to_utf8(in_ptr as *const u8, len_in, dest as *mut u8, dlen, desc.encoding)
-        }
+        Encoding::Cp1252 | Encoding::Bytewise => sbcs_to_utf8(
+            in_ptr as *const u8,
+            len_in,
+            dest as *mut u8,
+            dlen,
+            desc.encoding,
+        ),
     }
 }
 
@@ -376,7 +402,13 @@ unsafe fn decompressed_to_utf8(mdb: *mut MdbHandle, in_ptr: *const c_char, len_i
 /// 'dest' will receive a converted, null-terminated string.
 /// dlen is the available size of the destination buffer.
 /// Returns the length of the converted string, not including the terminator.
-pub unsafe fn mdb_unicode2ascii(mdb: *mut MdbHandle, src: *const c_char, slen: usize, dest: *mut c_char, dlen: usize) -> c_int {
+pub unsafe fn mdb_unicode2ascii(
+    mdb: *mut MdbHandle,
+    src: *const c_char,
+    slen: usize,
+    dest: *mut c_char,
+    dlen: usize,
+) -> c_int {
     if src.is_null() || dest.is_null() || dlen == 0 {
         return 0;
     }
@@ -393,7 +425,12 @@ pub unsafe fn mdb_unicode2ascii(mdb: *mut MdbHandle, src: *const c_char, slen: u
         && ((*src.add(1) as i32 & 0xff) == 0xfe)
     {
         decompressed.resize(slen * 2, 0);
-        len_in = decompress_unicode(src.add(2), slen - 2, decompressed.as_mut_ptr() as *mut c_char, slen * 2);
+        len_in = decompress_unicode(
+            src.add(2),
+            slen - 2,
+            decompressed.as_mut_ptr() as *mut c_char,
+            slen * 2,
+        );
         in_ptr = decompressed.as_ptr() as *const c_char;
     } else {
         len_in = slen;
@@ -406,7 +443,12 @@ pub unsafe fn mdb_unicode2ascii(mdb: *mut MdbHandle, src: *const c_char, slen: u
 /// UTF-8 -> UCS-2LE encoding. Returns the number of bytes written to `dest`
 /// (does not NUL-terminate; the caller-side compression step writes the
 /// result back over `dest` later).
-unsafe fn utf8_to_ucs2le(mut in_ptr: *const u8, mut len_in: usize, dest: *mut u8, dlen: usize) -> usize {
+unsafe fn utf8_to_ucs2le(
+    mut in_ptr: *const u8,
+    mut len_in: usize,
+    dest: *mut u8,
+    dlen: usize,
+) -> usize {
     let mut out = 0usize;
     while len_in > 0 && out + 2 <= dlen {
         let slice = std::slice::from_raw_parts(in_ptr, len_in);
@@ -439,7 +481,13 @@ unsafe fn utf8_to_ucs2le(mut in_ptr: *const u8, mut len_in: usize, dest: *mut u8
 }
 
 /// UTF-8 -> single-byte (CP1252 / bytewise) encoding.
-unsafe fn utf8_to_sbcs(mut in_ptr: *const u8, mut len_in: usize, dest: *mut u8, dlen: usize, enc: Encoding) -> usize {
+unsafe fn utf8_to_sbcs(
+    mut in_ptr: *const u8,
+    mut len_in: usize,
+    dest: *mut u8,
+    dlen: usize,
+    enc: Encoding,
+) -> usize {
     let mut out = 0usize;
     while len_in > 0 && out < dlen {
         let slice = std::slice::from_raw_parts(in_ptr, len_in);
@@ -467,7 +515,13 @@ unsafe fn utf8_to_sbcs(mut in_ptr: *const u8, mut len_in: usize, dest: *mut u8, 
 ///
 /// This function is used in writing text data to an MDB table.
 /// If slen is 0, strlen will be used to calculate src's length.
-pub unsafe fn mdb_ascii2unicode(mdb: *mut MdbHandle, src: *const c_char, slen: usize, dest: *mut c_char, mut dlen: usize) -> c_int {
+pub unsafe fn mdb_ascii2unicode(
+    mdb: *mut MdbHandle,
+    src: *const c_char,
+    slen: usize,
+    dest: *mut c_char,
+    mut dlen: usize,
+) -> c_int {
     if src.is_null() || dest.is_null() || dlen == 0 {
         return 0;
     }
@@ -488,9 +542,13 @@ pub unsafe fn mdb_ascii2unicode(mdb: *mut MdbHandle, src: *const c_char, slen: u
 
     let written = match desc.encoding {
         Encoding::Ucs2Le => utf8_to_ucs2le(src as *const u8, len_in, dest as *mut u8, dlen),
-        Encoding::Cp1252 | Encoding::Bytewise => {
-            utf8_to_sbcs(src as *const u8, len_in, dest as *mut u8, dlen, desc.encoding)
-        }
+        Encoding::Cp1252 | Encoding::Bytewise => utf8_to_sbcs(
+            src as *const u8,
+            len_in,
+            dest as *mut u8,
+            dlen,
+            desc.encoding,
+        ),
     };
     dlen = written;
 
@@ -572,10 +630,11 @@ fn encoding_for_code_page(code_page: c_int) -> Encoding {
         // Codepages we recognize by number but for which we have no full table
         // here: silently fall back to a 1:1 byte mapping. The Jet3 fixture
         // (nwind.mdb) uses 1252, so this branch is dead in the test suite.
-        437 | 850 | 852 | 855 | 860 | 861 | 862 | 863 | 864 | 865 | 866 | 869 | 874
-        | 1250 | 1251 | 1253 | 1254 | 1255 | 1256 | 1257 | 1258
-        | 28591 | 28592 | 28593 | 28594 | 28595 | 28596 | 28597 | 28598 | 28599
-        | 28503 | 28505 | 20866 | 21866 | 65001 => Encoding::Bytewise,
+        437 | 850 | 852 | 855 | 860 | 861 | 862 | 863 | 864 | 865 | 866 | 869 | 874 | 1250
+        | 1251 | 1253 | 1254 | 1255 | 1256 | 1257 | 1258 | 28591 | 28592 | 28593 | 28594
+        | 28595 | 28596 | 28597 | 28598 | 28599 | 28503 | 28505 | 20866 | 21866 | 65001 => {
+            Encoding::Bytewise
+        }
         _ => Encoding::Cp1252,
     }
 }
@@ -599,8 +658,14 @@ pub unsafe fn mdb_iconv_init(mdb: *mut MdbHandle) {
         }
     };
 
-    let inbox = Box::new(IconvDesc { dir_decode: true, encoding });
-    let outbox = Box::new(IconvDesc { dir_decode: false, encoding });
+    let inbox = Box::new(IconvDesc {
+        dir_decode: true,
+        encoding,
+    });
+    let outbox = Box::new(IconvDesc {
+        dir_decode: false,
+        encoding,
+    });
     mdb_ref.iconv_in = Box::into_raw(inbox) as *mut c_void;
     mdb_ref.iconv_out = Box::into_raw(outbox) as *mut c_void;
 }

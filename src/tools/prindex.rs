@@ -24,13 +24,13 @@
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int, c_uint};
 
-use crate::mdbtools::*;
+use crate::libmdb::data::*;
 use crate::libmdb::fakeglib::*;
 use crate::libmdb::file::*;
-use crate::libmdb::table::*;
-use crate::libmdb::data::*;
 use crate::libmdb::index::*;
+use crate::libmdb::table::*;
 use crate::libmdb::write::*;
+use crate::mdbtools::*;
 
 // `extern char idx_to_text[];` in the C source references the table defined in
 // the library's index module. Unused by the body but kept for fidelity.
@@ -134,8 +134,7 @@ pub unsafe fn check_row(mdb: *mut MdbHandle, idx: *mut MdbIndex, pg: guint32, ro
         if col_ref.col_type == MDB_TEXT {
             mdb_index_hash_text(mdb, buf.as_mut_ptr(), key.as_mut_ptr());
         }
-        let elem = (0..num_fields)
-            .find(|&j| fields[j as usize].colnum + 1 == key_col as c_int);
+        let elem = (0..num_fields).find(|&j| fields[j as usize].colnum + 1 == key_col as c_int);
         let elem = match elem {
             Some(j) => j as usize,
             None => {
@@ -211,7 +210,10 @@ pub unsafe fn walk_index(mdb: *mut MdbHandle, idx: *mut MdbIndex) {
     //printf("page type %02x %s\n", mdbidx->pg_buf[0], page_name(mdbidx->pg_buf[0]));
     while mdb_index_find_next(mdbidx, idx, &mut chain, &mut pg, &mut row) != 0 {
         // C: printf("row = %d pg = %lu\n", row, (unsigned long)pg);
-        println!("row = {} pg = {}", row as c_int, pg as std::os::raw::c_ulong);
+        println!(
+            "row = {} pg = {}",
+            row as c_int, pg as std::os::raw::c_ulong
+        );
         check_row(mdb, idx, pg, row as c_int);
     }
     mdb_close(mdbidx);

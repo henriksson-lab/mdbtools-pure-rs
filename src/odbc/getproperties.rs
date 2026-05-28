@@ -1,8 +1,8 @@
 //! Translation of `src/odbc/getproperties.c`.
 
-use std::os::raw::c_int;
 use crate::libmdb::fakeglib::*;
 use crate::odbc::mdbodbc::*;
+use std::os::raw::c_int;
 
 /// int ODBCINSTGetProperties(HODBCINSTPROPERTY hLastProperty);
 pub unsafe fn ODBCINSTGetProperties(mut hLastProperty: HODBCINSTPROPERTY) -> c_int {
@@ -11,13 +11,25 @@ pub unsafe fn ODBCINSTGetProperties(mut hLastProperty: HODBCINSTPROPERTY) -> c_i
     hLastProperty = (*hLastProperty).pNext;
     // g_malloc0 already zeroes the allocation; mirror the original memset(0)
     // for clarity.
-    std::ptr::write_bytes(hLastProperty as *mut u8, 0, std::mem::size_of::<ODBCINSTPROPERTY>());
+    std::ptr::write_bytes(
+        hLastProperty as *mut u8,
+        0,
+        std::mem::size_of::<ODBCINSTPROPERTY>(),
+    );
     (*hLastProperty).nPromptType = ODBCINST_PROMPTTYPE_FILENAME;
 
     // strncpy(szName, "Database", INI_MAX_PROPERTY_NAME);
-    copy_truncated((*hLastProperty).szName.as_mut_ptr(), b"Database", INI_MAX_PROPERTY_NAME);
+    copy_truncated(
+        (*hLastProperty).szName.as_mut_ptr(),
+        b"Database",
+        INI_MAX_PROPERTY_NAME,
+    );
     // strncpy(szValue, "", INI_MAX_PROPERTY_VALUE);
-    copy_truncated((*hLastProperty).szValue.as_mut_ptr(), b"", INI_MAX_PROPERTY_VALUE);
+    copy_truncated(
+        (*hLastProperty).szValue.as_mut_ptr(),
+        b"",
+        INI_MAX_PROPERTY_VALUE,
+    );
 
     // strdup(...) — duplicate into a g_malloc'd buffer (matches the libc
     // strdup contract used here; the original called libc::strdup which the

@@ -78,7 +78,10 @@ fn default_csv_header_and_record_count() {
     );
     // First data record is ALFKI, with text fields double-quoted by default.
     let first = s.lines().nth(1).expect("expected first data row");
-    assert!(first.starts_with("\"ALFKI\","), "first row not ALFKI: {first:?}");
+    assert!(
+        first.starts_with("\"ALFKI\","),
+        "first row not ALFKI: {first:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -94,7 +97,10 @@ fn custom_field_delimiter() {
         "header should use the '|' delimiter"
     );
     // Default comma must no longer separate the header columns.
-    assert!(!header.contains(','), "header still contains commas: {header:?}");
+    assert!(
+        !header.contains(','),
+        "header still contains commas: {header:?}"
+    );
     // Long form behaves identically.
     let s2 = stdout_ok(&export(&["--delimiter", "|", "Customers"]));
     assert_eq!(s2.lines().next().unwrap(), header);
@@ -180,7 +186,10 @@ fn no_quote_flag() {
         "ALFKI,Alfreds Futterkiste,Maria Anders,Sales Representative,Obere Str. 57,Berlin,,12209,Germany,030-0074321,030-0076545",
         "with -Q text fields must be unquoted"
     );
-    assert!(!first.contains('"'), "no quotes expected with -Q: {first:?}");
+    assert!(
+        !first.contains('"'),
+        "no quotes expected with -Q: {first:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -195,15 +204,29 @@ fn insert_postgres() {
         s.contains("INSERT INTO \"customers\" ("),
         "expected postgres INSERT with quoted lowercased table name"
     );
-    assert!(s.contains(") VALUES "), "expected VALUES clause: {:?}", &s[..s.len().min(200)]);
+    assert!(
+        s.contains(") VALUES "),
+        "expected VALUES clause: {:?}",
+        &s[..s.len().min(200)]
+    );
     // postgres quotes string literals with single quotes.
-    assert!(s.contains("'ALFKI'"), "expected single-quoted literal 'ALFKI'");
+    assert!(
+        s.contains("'ALFKI'"),
+        "expected single-quoted literal 'ALFKI'"
+    );
     // NULLs are emitted as the bare keyword, never quoted.
     assert!(s.contains(",NULL,"), "expected bare NULL for null Region");
     // No CSV header is emitted in insert mode.
-    assert!(!s.contains("CustomerID,CompanyName"), "no CSV header in insert mode");
+    assert!(
+        !s.contains("CustomerID,CompanyName"),
+        "no CSV header in insert mode"
+    );
     // Bulk insert: exactly one INSERT statement (91 rows < batch size 1000).
-    assert_eq!(s.matches("INSERT INTO").count(), 1, "expected a single bulk INSERT");
+    assert_eq!(
+        s.matches("INSERT INTO").count(),
+        1,
+        "expected a single bulk INSERT"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -218,8 +241,15 @@ fn insert_mysql() {
         "expected mysql INSERT with backtick-quoted identifiers"
     );
     assert!(s.contains(") VALUES "), "expected VALUES clause");
-    assert!(s.contains("\"ALFKI\""), "mysql should double-quote string literals");
-    assert_eq!(s.matches("INSERT INTO").count(), 1, "expected a single bulk INSERT");
+    assert!(
+        s.contains("\"ALFKI\""),
+        "mysql should double-quote string literals"
+    );
+    assert_eq!(
+        s.matches("INSERT INTO").count(),
+        1,
+        "expected a single bulk INSERT"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -235,7 +265,11 @@ fn insert_batch_size_one() {
         "batch-size 1 should yield one INSERT per row"
     );
     // Each statement is closed with ');'.
-    assert_eq!(s.matches(");").count(), 91, "each batched statement ends with ');'");
+    assert_eq!(
+        s.matches(");").count(),
+        91,
+        "each batched statement ends with ');'"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -284,7 +318,8 @@ fn bin_mode_hex() {
         &hex[..hex.len().min(40)]
     );
     assert!(
-        hex.chars().any(|c| c.is_ascii_uppercase() && c.is_ascii_hexdigit()),
+        hex.chars()
+            .any(|c| c.is_ascii_uppercase() && c.is_ascii_hexdigit()),
         "expected uppercase hex digits"
     );
 }
@@ -350,7 +385,13 @@ fn datetime_format_override() {
 fn date_format_flag_accepted() {
     // -D combined with -T: -T governs these datetime columns. Confirm the
     // combination is accepted and -T still drives the output.
-    let s = stdout_ok(&export(&["-D", "%Y-%m-%d", "-T", "%d.%m.%Y %H:%M", "Orders"]));
+    let s = stdout_ok(&export(&[
+        "-D",
+        "%Y-%m-%d",
+        "-T",
+        "%d.%m.%Y %H:%M",
+        "Orders",
+    ]));
     let first = s.lines().nth(1).expect("expected first Orders row");
     assert!(
         first.contains("\"16.11.1994 00:00\""),

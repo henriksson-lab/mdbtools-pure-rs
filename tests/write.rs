@@ -26,7 +26,10 @@ use mdbtools::libmdb::write::{
 };
 
 fn src_db() -> PathBuf {
-    PathBuf::from(format!("{}/tests/data/nwind.mdb", env!("CARGO_MANIFEST_DIR")))
+    PathBuf::from(format!(
+        "{}/tests/data/nwind.mdb",
+        env!("CARGO_MANIFEST_DIR")
+    ))
 }
 
 /// Copy nwind.mdb to a unique temp path and return it. Caller is responsible
@@ -133,9 +136,12 @@ fn test_crack_row_roundtrip_real_rows() {
             // CustomerID is a 5-char text key, never null in Northwind.
             let cid = &fields[custid_idx];
             assert_eq!(cid.is_null, 0, "CustomerID unexpectedly null");
-            assert!(cid.siz > 0 && cid.siz <= 10, "CustomerID siz odd: {}", cid.siz);
-            let raw =
-                std::slice::from_raw_parts(cid.value as *const u8, cid.siz as usize);
+            assert!(
+                cid.siz > 0 && cid.siz <= 10,
+                "CustomerID siz odd: {}",
+                cid.siz
+            );
+            let raw = std::slice::from_raw_parts(cid.value as *const u8, cid.siz as usize);
             // text is plain ASCII in Jet3
             assert!(
                 raw.iter().all(|b| b.is_ascii()),
@@ -189,8 +195,7 @@ fn test_pack_then_crack_roundtrip() {
 
         // Pack the fields into a fresh buffer.
         let mut packed: Vec<u8> = vec![0u8; 4096];
-        let packed_size =
-            mdb_pack_row(table, packed.as_mut_ptr(), nf as u32, fields.as_mut_ptr());
+        let packed_size = mdb_pack_row(table, packed.as_mut_ptr(), nf as u32, fields.as_mut_ptr());
         assert!(packed_size > 0, "mdb_pack_row returned non-positive size");
         assert!(
             (packed_size as usize) < packed.len(),
@@ -230,7 +235,8 @@ fn test_pack_then_crack_roundtrip() {
                 );
                 let got = std::slice::from_raw_parts(f2.value as *const u8, f2.siz as usize);
                 assert_eq!(
-                    got, orig_bytes.as_slice(),
+                    got,
+                    orig_bytes.as_slice(),
                     "field {i} value bytes changed across pack/crack"
                 );
                 checked += 1;
@@ -357,8 +363,7 @@ fn test_replace_row_persists() {
                 let f = &fields[i];
                 if f.is_null == 0 && !f.value.is_null() && f.siz > 0 {
                     backing.push(
-                        std::slice::from_raw_parts(f.value as *const u8, f.siz as usize)
-                            .to_vec(),
+                        std::slice::from_raw_parts(f.value as *const u8, f.siz as usize).to_vec(),
                     );
                 } else {
                     backing.push(Vec::new());
@@ -378,9 +383,7 @@ fn test_replace_row_persists() {
             let packed_size =
                 mdb_pack_row(table, packed.as_mut_ptr(), nf as u32, fields.as_mut_ptr());
             assert!(packed_size > 0, "pack failed");
-            eprintln!(
-                "replace: row_no={row_no} old_size={row_size} new_packed_size={packed_size}"
-            );
+            eprintln!("replace: row_no={row_no} old_size={row_size} new_packed_size={packed_size}");
 
             let rc = mdb_replace_row(
                 table,
@@ -395,7 +398,10 @@ fn test_replace_row_persists() {
 
         let persisted = read_first_contactname(&copy);
         eprintln!("after replace+reopen: ContactName=`{persisted}` (wanted `{new_value}`)");
-        assert_eq!(persisted, new_value, "mdb_replace_row did not persist to disk");
+        assert_eq!(
+            persisted, new_value,
+            "mdb_replace_row did not persist to disk"
+        );
 
         let _ = std::fs::remove_file(&copy);
     }

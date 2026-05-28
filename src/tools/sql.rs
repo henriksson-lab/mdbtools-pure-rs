@@ -116,7 +116,11 @@ fn find_sql_terminator(s: &[u8]) -> Option<usize> {
     while i > 0 && s[i].is_ascii_whitespace() {
         i -= 1;
     }
-    if s[i] == b';' { Some(i) } else { None }
+    if s[i] == b';' {
+        Some(i)
+    } else {
+        None
+    }
 }
 
 /// State for the hand-rolled `strtok` (C strtok keeps a static pointer).
@@ -125,7 +129,11 @@ struct StrtokState {
     next: *mut c_char,
 }
 impl StrtokState {
-    fn new() -> Self { Self { next: std::ptr::null_mut() } }
+    fn new() -> Self {
+        Self {
+            next: std::ptr::null_mut(),
+        }
+    }
     /// Equivalent to `strtok(s, delim)` for the first call (where `s` is non-null)
     /// or `strtok(NULL, delim)` for subsequent calls. Destructive: writes NUL
     /// into the source.
@@ -393,7 +401,12 @@ unsafe fn dump_results_pp(out: &mut dyn Write, sql: *mut MdbSQL) {
         for j in 0..num_columns {
             let sqlcol = g_ptr_array_index(columns, j as usize) as *mut MdbSQLColumn;
             let sqlcol_ref: &MdbSQLColumn = &*sqlcol;
-            print_value(out, sqlcol_ref.name, sqlcol_ref.disp_size, (j == 0) as c_int);
+            print_value(
+                out,
+                sqlcol_ref.name,
+                sqlcol_ref.disp_size,
+                (j == 0) as c_int,
+            );
         }
         let _ = out.write_all(b"\n");
         let _ = out.flush();
@@ -524,7 +537,10 @@ pub fn run(args: Args) -> i32 {
         let mut in_from_colon_r: c_int = 0;
 
         // -d delimiter
-        let delimiter_cs = args.delim.as_ref().map(|d| CString::new(d.as_str()).unwrap());
+        let delimiter_cs = args
+            .delim
+            .as_ref()
+            .map(|d| CString::new(d.as_str()).unwrap());
         let delimiter: *mut c_char = match &delimiter_cs {
             Some(cs) => cs.as_ptr() as *mut c_char,
             None => std::ptr::null_mut(),
@@ -532,7 +548,10 @@ pub fn run(args: Args) -> i32 {
 
         // The original counts argc (program name + optional file). With clap the
         // program name is dropped, so argc == 1 + (file present as i32).
-        let file_cs = args.file.as_ref().map(|f| CString::new(f.as_str()).unwrap());
+        let file_cs = args
+            .file
+            .as_ref()
+            .map(|f| CString::new(f.as_str()).unwrap());
         let argc: c_int = file_cs.is_some() as c_int + 1;
 
         if args.version {
@@ -659,9 +678,7 @@ pub fn run(args: Args) -> i32 {
 
             // For cstr_eq_n we need byte slices including NUL terminator.
             let s_bytes_nul = &s_buf[..]; // includes the trailing NUL
-            if line == 1
-                && (cstr_eq_n(s_bytes_nul, b"set \0", 4) || s_cstr == c"set")
-            {
+            if line == 1 && (cstr_eq_n(s_bytes_nul, b"set \0", 4) || s_cstr == c"set") {
                 // do_set_cmd is destructive on its buffer (strtok); call on
                 // s+3 (pointing at the space after "set", or the trailing NUL
                 // if exactly "set").

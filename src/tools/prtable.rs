@@ -6,11 +6,11 @@
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 
-use crate::mdbtools::*;
+use crate::libmdb::catalog::*;
 use crate::libmdb::fakeglib::*;
 use crate::libmdb::file::*;
 use crate::libmdb::table::*;
-use crate::libmdb::catalog::*;
+use crate::mdbtools::*;
 
 #[derive(clap::Args, Debug)]
 pub struct Args {
@@ -38,7 +38,10 @@ pub fn run(args: Args) -> i32 {
 
         let mut found = 0;
 
-        let mdb = mdb_open(c_database.as_ptr() as *mut c_char, MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(
+            c_database.as_ptr() as *mut c_char,
+            MdbFileFlags::MDB_NOFLAGS,
+        );
 
         mdb_read_catalog(mdb, MDB_TABLE);
 
@@ -48,9 +51,7 @@ pub fn run(args: Args) -> i32 {
         for i in 0..num_catalog {
             let entry = g_ptr_array_index(catalog, i as usize) as *mut MdbCatalogEntry;
             let entry_ref: &MdbCatalogEntry = &*entry;
-            if entry_ref.object_type == MDB_TABLE
-                && entry_ref.name() == c_table.as_c_str()
-            {
+            if entry_ref.object_type == MDB_TABLE && entry_ref.name() == c_table.as_c_str() {
                 mdb_table_dump(entry, &mut out);
                 found += 1;
             }

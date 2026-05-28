@@ -1,14 +1,14 @@
 //! Translation of `src/libmdb/sargs.c`
 
+use crate::libmdb::data::mdb_col_to_string;
+use crate::libmdb::fakeglib::*;
+use crate::libmdb::file::{mdb_get_double, mdb_get_int16, mdb_get_int32, mdb_get_single};
+use crate::libmdb::iconv::mdb_unicode2ascii;
+use crate::libmdb::like::*;
+use crate::mdbtools::*;
 use std::cmp::Ordering;
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_double, c_int, c_void};
-use crate::mdbtools::*;
-use crate::libmdb::fakeglib::*;
-use crate::libmdb::like::*;
-use crate::libmdb::iconv::mdb_unicode2ascii;
-use crate::libmdb::file::{mdb_get_int16, mdb_get_int32, mdb_get_single, mdb_get_double};
-use crate::libmdb::data::mdb_col_to_string;
 
 /// `#define mdb_is_relational_op(x)` from mdbtools.h
 #[inline]
@@ -150,7 +150,12 @@ pub unsafe fn mdb_find_indexable_sargs(node: *mut MdbSargNode, _data: gpointer) 
 }
 
 /// int mdb_test_sarg(MdbHandle *mdb, MdbColumn *col, MdbSargNode *node, MdbField *field)
-pub unsafe fn mdb_test_sarg(mdb: *mut MdbHandle, col: *mut MdbColumn, node: *mut MdbSargNode, field: *mut MdbField) -> c_int {
+pub unsafe fn mdb_test_sarg(
+    mdb: *mut MdbHandle,
+    col: *mut MdbColumn,
+    node: *mut MdbSargNode,
+    field: *mut MdbField,
+) -> c_int {
     let mut tmpbuf: [c_char; 256] = [0; 256];
     let val: *mut c_char;
     let mut ret: c_int = 1;
@@ -228,7 +233,10 @@ pub unsafe fn mdb_test_sarg(mdb: *mut MdbHandle, col: *mut MdbColumn, node: *mut
             );
         }
         _ => {
-            eprintln!("Calling mdb_test_sarg on unknown type.  Add code to mdb_test_sarg() for type {}", col_ref.col_type);
+            eprintln!(
+                "Calling mdb_test_sarg on unknown type.  Add code to mdb_test_sarg() for type {}",
+                col_ref.col_type
+            );
         }
     }
     ret
@@ -244,7 +252,12 @@ pub unsafe fn mdb_find_field(col_num: c_int, fields: *mut MdbField, num_fields: 
 }
 
 /// int mdb_test_sarg_node(MdbHandle *mdb, MdbSargNode *node, MdbField *fields, int num_fields)
-pub unsafe fn mdb_test_sarg_node(mdb: *mut MdbHandle, node: *mut MdbSargNode, fields: *mut MdbField, num_fields: c_int) -> c_int {
+pub unsafe fn mdb_test_sarg_node(
+    mdb: *mut MdbHandle,
+    node: *mut MdbSargNode,
+    fields: *mut MdbField,
+    num_fields: c_int,
+) -> c_int {
     let node_ref = &*node;
     if mdb_is_relational_op(node_ref.op) {
         let col = node_ref.col;
@@ -282,7 +295,11 @@ pub unsafe fn mdb_test_sarg_node(mdb: *mut MdbHandle, node: *mut MdbSargNode, fi
 }
 
 /// int mdb_test_sargs(MdbTableDef *table, MdbField *fields, int num_fields)
-pub unsafe fn mdb_test_sargs(table: *mut MdbTableDef, fields: *mut MdbField, num_fields: c_int) -> c_int {
+pub unsafe fn mdb_test_sargs(
+    table: *mut MdbTableDef,
+    fields: *mut MdbField,
+    num_fields: c_int,
+) -> c_int {
     let table_ref = &*table;
     let entry: *mut MdbCatalogEntry = table_ref.entry;
     let mdb: *mut MdbHandle = (*entry).mdb;
@@ -311,7 +328,11 @@ pub unsafe fn mdb_add_sarg(col: *mut MdbColumn, in_sarg: *mut MdbSarg) -> c_int 
 }
 
 /// int mdb_add_sarg_by_name(MdbTableDef *table, char *colname, MdbSarg *in_sarg)
-pub unsafe fn mdb_add_sarg_by_name(table: *mut MdbTableDef, colname: *mut c_char, in_sarg: *mut MdbSarg) -> c_int {
+pub unsafe fn mdb_add_sarg_by_name(
+    table: *mut MdbTableDef,
+    colname: *mut c_char,
+    in_sarg: *mut MdbSarg,
+) -> c_int {
     let table_ref = &*table;
     let colname_bytes = CStr::from_ptr(colname).to_bytes();
     for i in 0..table_ref.num_cols {

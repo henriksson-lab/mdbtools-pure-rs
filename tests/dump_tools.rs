@@ -21,10 +21,10 @@ use std::os::raw::{c_char, c_int};
 use std::process::{Command, Output};
 
 use mdbtools::libmdb::catalog::*;
-use mdbtools::libmdb::table::*;
-use mdbtools::libmdb::file::*;
-use mdbtools::mdbtools::*;
 use mdbtools::libmdb::fakeglib::*;
+use mdbtools::libmdb::file::*;
+use mdbtools::libmdb::table::*;
+use mdbtools::mdbtools::*;
 
 // The catalog/table dump tests capture process-global fd 1 (stdout) via
 // dup/dup2. cargo runs a binary's #[test]s on parallel threads, so serialize
@@ -67,7 +67,11 @@ fn strip_harness(s: &str) -> String {
 }
 
 fn db_path() -> CString {
-    CString::new(format!("{}/tests/data/nwind.mdb", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    CString::new(format!(
+        "{}/tests/data/nwind.mdb",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
 }
 
 fn nwind_str() -> String {
@@ -115,17 +119,29 @@ fn test_dump_catalog_table() {
         let lines: Vec<&str> = out.lines().filter(|l| !l.trim().is_empty()).collect();
         assert!(!lines.is_empty(), "catalog dump produced no lines");
         for l in &lines {
-            assert!(l.starts_with("Type: "), "line missing 'Type: ' prefix: {l:?}");
+            assert!(
+                l.starts_with("Type: "),
+                "line missing 'Type: ' prefix: {l:?}"
+            );
             assert!(l.contains("Name: "), "line missing 'Name: ' field: {l:?}");
             assert!(l.contains("Page: "), "line missing 'Page: ' field: {l:?}");
             // MDB_TABLE filter => object_type == MDB_TABLE => "Table".
-            assert!(l.contains("Type: Table"), "MDB_TABLE entry not typed 'Table': {l:?}");
+            assert!(
+                l.contains("Type: Table"),
+                "MDB_TABLE entry not typed 'Table': {l:?}"
+            );
         }
 
         // The well-known Northwind user table must be listed.
-        assert!(out.contains("Customers"), "expected Customers in catalog dump: {out:?}");
+        assert!(
+            out.contains("Customers"),
+            "expected Customers in catalog dump: {out:?}"
+        );
         // System table MSysObjects is also a Table-type object.
-        assert!(out.contains("MSysObjects"), "expected MSysObjects in catalog dump: {out:?}");
+        assert!(
+            out.contains("MSysObjects"),
+            "expected MSysObjects in catalog dump: {out:?}"
+        );
 
         // Exact-format spot check on the Customers line: the "Table" type is
         // padded to a 12-wide left-justified field ("Table" + 7 spaces), and the
@@ -181,7 +197,10 @@ fn test_dump_catalog_any() {
             table_lines
         );
         // Customers (a Table) still appears under MDB_ANY.
-        assert!(any_out.contains("Name: Customers"), "Customers missing under MDB_ANY: {any_out:?}");
+        assert!(
+            any_out.contains("Name: Customers"),
+            "Customers missing under MDB_ANY: {any_out:?}"
+        );
         // And there is at least one non-Table object type in nwind (it has
         // queries/forms/relationships/etc.).
         assert!(
@@ -222,10 +241,22 @@ fn test_table_dump_customers() {
         eprintln!("--- mdb_table_dump(Customers) ---\n{out}");
 
         // Header block, exact text from table.c.
-        assert!(out.contains("definition page     = 77\n"), "wrong/missing definition page: {out:?}");
-        assert!(out.contains("number of datarows  = 91\n"), "wrong/missing datarow count: {out:?}");
-        assert!(out.contains("number of columns   = 11\n"), "wrong/missing column count: {out:?}");
-        assert!(out.contains("number of indices   = 5\n"), "wrong/missing index count: {out:?}");
+        assert!(
+            out.contains("definition page     = 77\n"),
+            "wrong/missing definition page: {out:?}"
+        );
+        assert!(
+            out.contains("number of datarows  = 91\n"),
+            "wrong/missing datarow count: {out:?}"
+        );
+        assert!(
+            out.contains("number of columns   = 11\n"),
+            "wrong/missing column count: {out:?}"
+        );
+        assert!(
+            out.contains("number of indices   = 5\n"),
+            "wrong/missing index count: {out:?}"
+        );
 
         // Column listing: "column %d Name: %-20s Type: %s(%d)". CustomerID is the
         // first column, a 5-char Text. The %-20s pads the 10-char name to 20.
@@ -241,7 +272,10 @@ fn test_table_dump_customers() {
 
         // Exactly 11 "column N Name:" lines (matching the reported column count).
         let col_lines = out.matches("\ncolumn ").count() + usize::from(out.starts_with("column "));
-        assert_eq!(col_lines, 11, "expected 11 column lines, got {col_lines}: {out:?}");
+        assert_eq!(
+            col_lines, 11,
+            "expected 11 column lines, got {col_lines}: {out:?}"
+        );
 
         mdb_close(mdb);
     }
@@ -279,16 +313,32 @@ fn stderr_of(out: &Output) -> String {
 fn test_prole_dumps_ole_column() {
     let _io = io_guard();
     let out = run("prole", &[&nwind_str(), "Employees.Photo"]);
-    assert!(out.status.success(), "prole exit: {:?}\nstderr: {}", out.status, stderr_of(&out));
+    assert!(
+        out.status.success(),
+        "prole exit: {:?}\nstderr: {}",
+        out.status,
+        stderr_of(&out)
+    );
     let s = stdout_of(&out);
     assert!(!s.is_empty(), "prole produced no output");
     // mdb_buffer_dump emits the "<offset>x  .." gutter format; offset 0 is "0000x".
-    assert!(s.contains("0000x"), "expected mdb_buffer_dump hex output, got: {:?}", &s[..s.len().min(200)]);
+    assert!(
+        s.contains("0000x"),
+        "expected mdb_buffer_dump hex output, got: {:?}",
+        &s[..s.len().min(200)]
+    );
     // Each fetched row is followed by a "---" separator line.
-    assert!(s.contains("---"), "expected '---' record separator, got: {:?}", &s[..s.len().min(200)]);
+    assert!(
+        s.contains("---"),
+        "expected '---' record separator, got: {:?}",
+        &s[..s.len().min(200)]
+    );
     // Employees has 9 rows; each yields one "---" separator.
     let seps = s.matches("---").count();
-    assert_eq!(seps, 9, "expected one '---' per Employees row (9), got {seps}");
+    assert_eq!(
+        seps, 9,
+        "expected one '---' per Employees row (9), got {seps}"
+    );
 }
 
 /// `prole` on the Notes MEMO column: the memo holds readable text, and
@@ -298,12 +348,25 @@ fn test_prole_dumps_ole_column() {
 fn test_prole_dumps_memo_column() {
     let _io = io_guard();
     let out = run("prole", &[&nwind_str(), "Employees.Notes"]);
-    assert!(out.status.success(), "prole (Notes) exit: {:?}\nstderr: {}", out.status, stderr_of(&out));
+    assert!(
+        out.status.success(),
+        "prole (Notes) exit: {:?}\nstderr: {}",
+        out.status,
+        stderr_of(&out)
+    );
     let s = stdout_of(&out);
-    assert!(s.contains("0000x"), "expected hexdump output for memo, got: {:?}", &s[..s.len().min(200)]);
+    assert!(
+        s.contains("0000x"),
+        "expected hexdump output for memo, got: {:?}",
+        &s[..s.len().min(200)]
+    );
     // The first Employee's Notes begin "Education includes a BA in psychology",
     // which mdb_buffer_dump prints in its ascii gutter.
-    assert!(s.contains("Education includ"), "expected memo text in ascii gutter, got: {:?}", &s[..s.len().min(300)]);
+    assert!(
+        s.contains("Education includ"),
+        "expected memo text in ascii gutter, got: {:?}",
+        &s[..s.len().min(300)]
+    );
 }
 
 /// `prole <file> <table>` with a table arg that has no '.' separator: prole.c
@@ -314,8 +377,16 @@ fn test_prole_usage_without_dot() {
     let _io = io_guard();
     // table.column missing the '.' -> prole prints usage to stderr and exits 1.
     let out = run("prole", &[&nwind_str(), "Employees"]);
-    assert_eq!(out.status.code(), Some(1), "prole without a dotted table.column should exit 1");
-    assert!(stderr_of(&out).contains("Usage:"), "expected usage message, got: {}", stderr_of(&out));
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "prole without a dotted table.column should exit 1"
+    );
+    assert!(
+        stderr_of(&out).contains("Usage:"),
+        "expected usage message, got: {}",
+        stderr_of(&out)
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -340,5 +411,9 @@ fn test_prkkd_exits_cleanly() {
 
     // And with no args at all (the disabled body never inspects argc).
     let out2 = run("prkkd", &[]);
-    assert_eq!(out2.status.code(), Some(0), "prkkd with no args should still exit 0");
+    assert_eq!(
+        out2.status.code(),
+        Some(0),
+        "prkkd with no args should still exit 0"
+    );
 }

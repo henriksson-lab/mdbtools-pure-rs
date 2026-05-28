@@ -21,7 +21,11 @@ use mdbtools::libmdb::table::*;
 use mdbtools::mdbtools::*;
 
 fn db_path() -> CString {
-    CString::new(format!("{}/tests/data/nwind.mdb", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    CString::new(format!(
+        "{}/tests/data/nwind.mdb",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
 }
 
 unsafe fn cstr(p: *const c_char) -> String {
@@ -256,7 +260,11 @@ fn test_boolean_format() {
         mdb_set_boolean_fmt_words(mdb);
         let table = open_table(mdb, "Products");
         let di = col_index(table, "Discontinued").expect("Discontinued column");
-        assert_eq!((*col_at(table, di)).col_type, MDB_BOOL, "Discontinued is BOOL");
+        assert_eq!(
+            (*col_at(table, di)).col_type,
+            MDB_BOOL,
+            "Discontinued is BOOL"
+        );
         mdb_rewind_table(table);
         let (bufs, _lens) = bind_all(table);
         let mut words: Vec<String> = Vec::new();
@@ -270,7 +278,10 @@ fn test_boolean_format() {
         mdb_close(mdb);
 
         assert!(!words.is_empty(), "no Products rows fetched");
-        eprintln!("Discontinued (words) first rows = {:?}", &words[..words.len().min(10)]);
+        eprintln!(
+            "Discontinued (words) first rows = {:?}",
+            &words[..words.len().min(10)]
+        );
         for w in &words {
             assert!(
                 w == "TRUE" || w == "FALSE",
@@ -296,7 +307,10 @@ fn test_boolean_format() {
         free_bufs(&bufs);
         mdb_close(mdb);
 
-        eprintln!("Discontinued (numbers) first rows = {:?}", &nums[..nums.len().min(10)]);
+        eprintln!(
+            "Discontinued (numbers) first rows = {:?}",
+            &nums[..nums.len().min(10)]
+        );
         for n in &nums {
             assert!(n == "0" || n == "1", "boolean number rendering was {n:?}");
         }
@@ -309,7 +323,10 @@ fn test_boolean_format() {
         }
         // Sanity: there should be at least one of each value across Northwind
         // Products (most are FALSE/0, a few discontinued are TRUE/1).
-        assert!(words.iter().any(|w| w == "FALSE"), "expected some FALSE values");
+        assert!(
+            words.iter().any(|w| w == "FALSE"),
+            "expected some FALSE values"
+        );
     }
 }
 
@@ -338,9 +355,11 @@ fn test_ole_chunked_equals_full() {
         let mut full_size: usize = 0;
         let full_ptr = mdb_ole_read_full(mdb, photo_col, &mut full_size);
         assert!(!full_ptr.is_null(), "mdb_ole_read_full returned NULL");
-        assert!(full_size > 1000, "Photo blob unexpectedly small: {full_size}");
-        let full_bytes =
-            std::slice::from_raw_parts(full_ptr as *const u8, full_size).to_vec();
+        assert!(
+            full_size > 1000,
+            "Photo blob unexpectedly small: {full_size}"
+        );
+        let full_bytes = std::slice::from_raw_parts(full_ptr as *const u8, full_size).to_vec();
         libc::free(full_ptr);
         free_bufs(&bufs);
         eprintln!("Photo full read size = {full_size}");
@@ -434,10 +453,15 @@ fn test_find_pg_row_in_page() {
             let mut off: c_int = 0;
             let mut len: usize = 0;
             let rc = mdb_find_pg_row(mdb, pg_row, &mut buf, &mut off, &mut len);
-            eprintln!("find_pg_row(pg_row={pg_row:#x}) -> rc={rc} off={off} len={len} pg_size={pg_size}");
+            eprintln!(
+                "find_pg_row(pg_row={pg_row:#x}) -> rc={rc} off={off} len={len} pg_size={pg_size}"
+            );
             assert_eq!(rc, 0, "mdb_find_pg_row failed on a real blob pointer");
             assert!(!buf.is_null(), "find_pg_row returned NULL buffer");
-            assert!(off >= 0 && off < pg_size, "offset {off} out of page [0,{pg_size})");
+            assert!(
+                off >= 0 && off < pg_size,
+                "offset {off} out of page [0,{pg_size})"
+            );
             assert!(len > 0, "row length should be positive");
             assert!(
                 off as usize + len <= pg_size as usize,

@@ -19,7 +19,11 @@ use mdbtools::libmdb::iconv::*;
 use mdbtools::mdbtools::*;
 
 fn jet3_path() -> CString {
-    CString::new(format!("{}/tests/data/nwind.mdb", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    CString::new(format!(
+        "{}/tests/data/nwind.mdb",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
 }
 fn jet4_path() -> CString {
     CString::new(format!(

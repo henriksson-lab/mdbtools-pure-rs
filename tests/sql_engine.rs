@@ -28,7 +28,11 @@ use mdbtools::mdbtools::*;
 use mdbtools::sql::mdbsql::*;
 
 fn db_path_c() -> CString {
-    CString::new(format!("{}/tests/data/nwind.mdb", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    CString::new(format!(
+        "{}/tests/data/nwind.mdb",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
 }
 
 unsafe fn cstr(p: *const c_char) -> String {
@@ -55,11 +59,26 @@ unsafe fn open() -> *mut MdbSQL {
 unsafe fn eval(sql: *mut MdbSQL, a: &str, op: i32, b: &str) -> i32 {
     let ca = CString::new(a).unwrap();
     let cb = CString::new(b).unwrap();
-    let rc = mdb_sql_eval_expr(sql, ca.as_ptr() as *mut c_char, op, cb.as_ptr() as *mut c_char);
-    assert_eq!(rc, 0, "mdb_sql_eval_expr({a:?},{op},{b:?}) returned error rc={rc}");
+    let rc = mdb_sql_eval_expr(
+        sql,
+        ca.as_ptr() as *mut c_char,
+        op,
+        cb.as_ptr() as *mut c_char,
+    );
+    assert_eq!(
+        rc, 0,
+        "mdb_sql_eval_expr({a:?},{op},{b:?}) returned error rc={rc}"
+    );
     let node = mdb_sql_pop_node(sql);
-    assert!(!node.is_null(), "eval_expr pushed no node for ({a:?},{op},{b:?})");
-    assert_eq!((*node).op, MDB_EQUAL, "eval_expr should push an MDB_EQUAL node");
+    assert!(
+        !node.is_null(),
+        "eval_expr pushed no node for ({a:?},{op},{b:?})"
+    );
+    assert_eq!(
+        (*node).op,
+        MDB_EQUAL,
+        "eval_expr should push an MDB_EQUAL node"
+    );
     (*node).value.i
 }
 
@@ -104,14 +123,34 @@ fn test_eval_expr_string() {
         // Both operands quoted -> strcoll string path.
         // strcoll('abc','abc') == 0 -> EQUAL true, GT/LT false.
         assert_eq!(eval(sql, "'abc'", MDB_EQUAL, "'abc'"), 1, "'abc' == 'abc'");
-        assert_eq!(eval(sql, "'abc'", MDB_NEQ, "'abc'"), 0, "'abc' <> 'abc' is false");
-        assert_eq!(eval(sql, "'abc'", MDB_GT, "'abc'"), 0, "'abc' > 'abc' is false");
-        assert_eq!(eval(sql, "'abc'", MDB_GTEQ, "'abc'"), 1, "'abc' >= 'abc' is true");
-        assert_eq!(eval(sql, "'abc'", MDB_LTEQ, "'abc'"), 1, "'abc' <= 'abc' is true");
+        assert_eq!(
+            eval(sql, "'abc'", MDB_NEQ, "'abc'"),
+            0,
+            "'abc' <> 'abc' is false"
+        );
+        assert_eq!(
+            eval(sql, "'abc'", MDB_GT, "'abc'"),
+            0,
+            "'abc' > 'abc' is false"
+        );
+        assert_eq!(
+            eval(sql, "'abc'", MDB_GTEQ, "'abc'"),
+            1,
+            "'abc' >= 'abc' is true"
+        );
+        assert_eq!(
+            eval(sql, "'abc'", MDB_LTEQ, "'abc'"),
+            1,
+            "'abc' <= 'abc' is true"
+        );
 
         // 'abc' < 'abd' (strcoll < 0).
         assert_eq!(eval(sql, "'abc'", MDB_LT, "'abd'"), 1, "'abc' < 'abd'");
-        assert_eq!(eval(sql, "'abc'", MDB_GT, "'abd'"), 0, "'abc' > 'abd' is false");
+        assert_eq!(
+            eval(sql, "'abc'", MDB_GT, "'abd'"),
+            0,
+            "'abc' > 'abd' is false"
+        );
         assert_eq!(eval(sql, "'abd'", MDB_GT, "'abc'"), 1, "'abd' > 'abc'");
         assert_eq!(eval(sql, "'abc'", MDB_NEQ, "'abd'"), 1, "'abc' <> 'abd'");
 
@@ -128,9 +167,18 @@ fn test_eval_expr_mixed_is_error() {
         // returns 1 and sets the error state.
         let a = CString::new("'abc'").unwrap();
         let b = CString::new("5").unwrap();
-        let rc = mdb_sql_eval_expr(sql, a.as_ptr() as *mut c_char, MDB_EQUAL, b.as_ptr() as *mut c_char);
+        let rc = mdb_sql_eval_expr(
+            sql,
+            a.as_ptr() as *mut c_char,
+            MDB_EQUAL,
+            b.as_ptr() as *mut c_char,
+        );
         assert_eq!(rc, 1, "mixed string/number comparison should return 1");
-        assert_ne!(mdb_sql_has_error(sql), 0, "mixed comparison should set error");
+        assert_ne!(
+            mdb_sql_has_error(sql),
+            0,
+            "mixed comparison should set error"
+        );
         let msg = cstr(mdb_sql_last_error(sql));
         assert!(
             msg.contains("strings and numbers"),
@@ -157,7 +205,10 @@ fn test_strptime_valid_parse() {
             data.as_ptr() as *mut c_char,
             fmt.as_ptr() as *mut c_char,
         );
-        assert!(!res.is_null(), "strptime of a valid date should not be null");
+        assert!(
+            !res.is_null(),
+            "strptime of a valid date should not be null"
+        );
         let s = cstr(res);
         libc::free(res as *mut c_void);
 
@@ -170,9 +221,17 @@ fn test_strptime_valid_parse() {
         // re-deriving the epoch, since the exact convention is what the C code
         // (mdb_tm_to_date in src/libmdb/data.c) implements; the time-of-day
         // part is 0 here so the fractional part is .000000.
-        let v: f64 = s.parse().unwrap_or_else(|_| panic!("strptime output not a float: `{s}`"));
-        assert_eq!(v, 36527.0, "2000-01-01 should map to JET serial 36527 (mdb_tm_to_date convention)");
-        assert!(s.contains('.'), "output should use '.' decimal separator: `{s}`");
+        let v: f64 = s
+            .parse()
+            .unwrap_or_else(|_| panic!("strptime output not a float: `{s}`"));
+        assert_eq!(
+            v, 36527.0,
+            "2000-01-01 should map to JET serial 36527 (mdb_tm_to_date convention)"
+        );
+        assert!(
+            s.contains('.'),
+            "output should use '.' decimal separator: `{s}`"
+        );
 
         mdb_sql_exit(sql);
     }
@@ -194,7 +253,10 @@ fn test_strptime_unquoted_is_error() {
         assert!(res.is_null(), "unquoted data should fail");
         assert_ne!(mdb_sql_has_error(sql), 0, "error state should be set");
         let msg = cstr(mdb_sql_last_error(sql));
-        assert!(msg.contains("must be a string"), "unexpected error: `{msg}`");
+        assert!(
+            msg.contains("must be a string"),
+            "unexpected error: `{msg}`"
+        );
 
         mdb_sql_exit(sql);
     }
@@ -282,11 +344,20 @@ fn test_programmatic_build_all_columns() {
         assert_eq!(mdb_sql_add_table(sql, tbl.as_ptr() as *mut c_char), 0);
         mdb_sql_all_columns(sql);
         mdb_sql_select(sql);
-        assert_eq!(mdb_sql_has_error(sql), 0, "select should not error: {}", cstr(mdb_sql_last_error(sql)));
+        assert_eq!(
+            mdb_sql_has_error(sql),
+            0,
+            "select should not error: {}",
+            cstr(mdb_sql_last_error(sql))
+        );
         assert!(!(*sql).cur_table.is_null(), "cur_table should be set");
 
         // Customers has 11 columns; all_columns should populate them.
-        assert_eq!((*sql).num_columns, 11, "select * should expand to 11 columns");
+        assert_eq!(
+            (*sql).num_columns,
+            11,
+            "select * should expand to 11 columns"
+        );
 
         // Bind and fetch -> 91 rows, matching the run_query path.
         assert_ne!(mdb_sql_bind_all(sql), -1, "bind_all should succeed");
@@ -297,7 +368,10 @@ fn test_programmatic_build_all_columns() {
                 break;
             }
         }
-        assert_eq!(n, 91, "programmatic select * from Customers should yield 91 rows");
+        assert_eq!(
+            n, 91,
+            "programmatic select * from Customers should yield 91 rows"
+        );
 
         mdb_sql_exit(sql);
     }
@@ -315,14 +389,35 @@ fn test_programmatic_build_specific_columns() {
         assert_eq!(mdb_sql_add_column(sql, c1.as_ptr() as *mut c_char), 0);
         assert_eq!(mdb_sql_add_column(sql, c2.as_ptr() as *mut c_char), 0);
         mdb_sql_select(sql);
-        assert_eq!(mdb_sql_has_error(sql), 0, "select error: {}", cstr(mdb_sql_last_error(sql)));
+        assert_eq!(
+            mdb_sql_has_error(sql),
+            0,
+            "select error: {}",
+            cstr(mdb_sql_last_error(sql))
+        );
         assert_eq!((*sql).num_columns, 2);
 
         // Bind the two columns explicitly and read the first row.
         let mut buf1 = vec![0u8; (*(*sql).mdb).bind_size as usize];
         let mut buf2 = vec![0u8; (*(*sql).mdb).bind_size as usize];
-        assert_ne!(mdb_sql_bind_column(sql, 1, buf1.as_mut_ptr() as *mut c_void, std::ptr::null_mut()), -1);
-        assert_ne!(mdb_sql_bind_column(sql, 2, buf2.as_mut_ptr() as *mut c_void, std::ptr::null_mut()), -1);
+        assert_ne!(
+            mdb_sql_bind_column(
+                sql,
+                1,
+                buf1.as_mut_ptr() as *mut c_void,
+                std::ptr::null_mut()
+            ),
+            -1
+        );
+        assert_ne!(
+            mdb_sql_bind_column(
+                sql,
+                2,
+                buf2.as_mut_ptr() as *mut c_void,
+                std::ptr::null_mut()
+            ),
+            -1
+        );
 
         let mut n = 0;
         let mut first_id = String::new();
@@ -402,7 +497,11 @@ fn test_error_state_nonexistent_column() {
         mdb_sql_add_column(sql, bad.as_ptr() as *mut c_char);
         mdb_sql_select(sql);
 
-        assert_ne!(mdb_sql_has_error(sql), 0, "selecting a bad column should set error");
+        assert_ne!(
+            mdb_sql_has_error(sql),
+            0,
+            "selecting a bad column should set error"
+        );
         let msg = cstr(mdb_sql_last_error(sql));
         assert!(
             msg.contains("NoSuchColumn") || msg.contains("not found"),
@@ -425,7 +524,11 @@ fn test_error_state_nonexistent_column() {
         let q = CString::new("select CustomerID from Customers").unwrap();
         let res = mdb_sql_run_query(sql, q.as_ptr());
         assert!(!res.is_null(), "valid query after error should succeed");
-        assert_eq!(mdb_sql_has_error(sql), 0, "run_query should clear the error flag");
+        assert_eq!(
+            mdb_sql_has_error(sql),
+            0,
+            "run_query should clear the error flag"
+        );
         mdb_sql_reset(sql);
 
         mdb_sql_exit(sql);
@@ -442,7 +545,11 @@ fn test_error_state_nonexistent_table() {
         mdb_sql_all_columns(sql);
         mdb_sql_select(sql);
 
-        assert_ne!(mdb_sql_has_error(sql), 0, "selecting from a bad table should set error");
+        assert_ne!(
+            mdb_sql_has_error(sql),
+            0,
+            "selecting from a bad table should set error"
+        );
         let msg = cstr(mdb_sql_last_error(sql));
         assert!(
             msg.contains("NoSuchTable") || msg.contains("not a table"),

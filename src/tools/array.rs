@@ -100,9 +100,7 @@ pub fn run(args: Args) -> i32 {
                     col = g_ptr_array_index(columns, jc as usize) as *mut MdbColumn;
                     let col_type = (*col).col_type;
                     let value = CStr::from_ptr(bound_values[jc as usize]).to_string_lossy();
-                    if quote_text
-                        && (col_type == MDB_TEXT || col_type == MDB_MEMO)
-                    {
+                    if quote_text && (col_type == MDB_TEXT || col_type == MDB_MEMO) {
                         print!("\"{}\"", value);
                     } else {
                         print!("{}", value);

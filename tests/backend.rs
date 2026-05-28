@@ -17,7 +17,11 @@ use mdbtools::libmdb::table::*;
 use mdbtools::mdbtools::*;
 
 fn db_path() -> CString {
-    CString::new(format!("{}/tests/data/nwind.mdb", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    CString::new(format!(
+        "{}/tests/data/nwind.mdb",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
 }
 
 unsafe fn cstr(p: *const c_char) -> String {
@@ -270,13 +274,27 @@ fn test_print_col_binary_modes() {
         assert_eq!(out, b"'\\253\\001\\132'", "OCTAL encoding mismatch");
 
         // HEXADECIMAL: each byte as %02X (uppercase, two digits).
-        let out =
-            capture_print_col(&val, 1, MDB_OLE, bin_len, q, None, MDB_BINEXPORT_HEXADECIMAL);
+        let out = capture_print_col(
+            &val,
+            1,
+            MDB_OLE,
+            bin_len,
+            q,
+            None,
+            MDB_BINEXPORT_HEXADECIMAL,
+        );
         assert_eq!(out, b"'AB015A'", "HEX encoding mismatch");
 
         // HEX without quoting (quote_text=0): no surrounding quotes.
-        let out =
-            capture_print_col(&val, 0, MDB_OLE, bin_len, q, None, MDB_BINEXPORT_HEXADECIMAL);
+        let out = capture_print_col(
+            &val,
+            0,
+            MDB_OLE,
+            bin_len,
+            q,
+            None,
+            MDB_BINEXPORT_HEXADECIMAL,
+        );
         assert_eq!(out, b"AB015A", "unquoted HEX should have no quotes");
     }
 }
@@ -302,7 +320,10 @@ fn test_print_col_text_quoting() {
 
         // Embedded quote char with an explicit backslash escape_char.
         let out = capture_print_col(b"O'Brien", 1, MDB_TEXT, 0, q, Some(c"\\"), 0);
-        assert_eq!(out, b"'O\\'Brien'", "embedded quote should be backslash-escaped");
+        assert_eq!(
+            out, b"'O\\'Brien'",
+            "embedded quote should be backslash-escaped"
+        );
 
         // With a backslash escape_char, a literal backslash in the value is
         // doubled (the orig_escape_len branch).
@@ -319,11 +340,17 @@ fn test_print_col_text_quoting() {
             None,
             MDB_EXPORT_ESCAPE_CONTROL_CHARS,
         );
-        assert_eq!(out, b"'x\\ry\\nz\\tw\\\\v'", "control-char escaping mismatch");
+        assert_eq!(
+            out, b"'x\\ry\\nz\\tw\\\\v'",
+            "control-char escaping mismatch"
+        );
 
         // Without the flag, control chars pass through literally.
         let out = capture_print_col(b"x\ny", 1, MDB_TEXT, 0, q, None, 0);
-        assert_eq!(out, b"'x\ny'", "control chars should pass through without the flag");
+        assert_eq!(
+            out, b"'x\ny'",
+            "control chars should pass through without the flag"
+        );
     }
 }
 
@@ -351,7 +378,11 @@ fn test_normalise_and_replace() {
         let mut s2 = g_strdup(c"MixedCase".as_ptr());
         let r2 = mdb_normalise_and_replace(mdb, &mut s2);
         assert_eq!(r2, s2, "return value should be the (possibly new) string");
-        assert_eq!(cstr(s2), "mixedcase", "postgres normalise should lower-case");
+        assert_eq!(
+            cstr(s2),
+            "mixedcase",
+            "postgres normalise should lower-case"
+        );
         g_free(s2 as *mut c_void);
 
         mdb_close(mdb);

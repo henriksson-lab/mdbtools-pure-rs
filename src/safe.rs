@@ -26,18 +26,15 @@ use std::path::Path;
 use std::ptr;
 
 use crate::libmdb::catalog::{mdb_get_catalogentry_by_name, mdb_read_catalog};
-use crate::libmdb::data::{
-    mdb_bind_column, mdb_fetch_row, mdb_rewind_table,
-};
+use crate::libmdb::data::{mdb_bind_column, mdb_fetch_row, mdb_rewind_table};
 use crate::libmdb::fakeglib::{g_ptr_array_index, gchar, GPtrArray};
 use crate::libmdb::file::{mdb_close, mdb_open};
 use crate::libmdb::table::{
-    mdb_free_tabledef, mdb_is_system_table, mdb_read_columns,
-    mdb_read_table_by_name,
+    mdb_free_tabledef, mdb_is_system_table, mdb_read_columns, mdb_read_table_by_name,
 };
 use crate::mdbtools::{
-    MdbCatalogEntry, MdbColumn, MdbFileFlags, MdbHandle, MdbTableDef, MDB_ANY,
-    MDB_BIND_SIZE, MDB_TABLE,
+    MdbCatalogEntry, MdbColumn, MdbFileFlags, MdbHandle, MdbTableDef, MDB_ANY, MDB_BIND_SIZE,
+    MDB_TABLE,
 };
 
 /// Helper: convert a C-string field (e.g. `[c_char; N]` array) to a borrowed
@@ -82,9 +79,8 @@ impl Db {
         let s = p.to_str().ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "path is not valid UTF-8")
         })?;
-        let cpath = CString::new(s).map_err(|_| {
-            io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL byte")
-        })?;
+        let cpath = CString::new(s)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL byte"))?;
         let raw = unsafe { mdb_open(cpath.as_ptr(), flags) };
         if raw.is_null() {
             return Err(io::Error::other(format!(
@@ -136,13 +132,8 @@ impl Db {
     /// a time.
     pub fn read_table(&mut self, name: &str) -> Option<Table<'_>> {
         let cname = CString::new(name).ok()?;
-        let raw = unsafe {
-            mdb_read_table_by_name(
-                self.raw,
-                cname.as_ptr() as *mut gchar,
-                MDB_TABLE,
-            )
-        };
+        let raw =
+            unsafe { mdb_read_table_by_name(self.raw, cname.as_ptr() as *mut gchar, MDB_TABLE) };
         if raw.is_null() {
             return None;
         }
@@ -211,6 +202,22 @@ impl<'a> Catalog<'a> {
         }
     }
 
+    /// Return entry `idx`, or `None` when out of range.
+    pub fn get(&self, idx: usize) -> Option<CatalogEntry<'_>> {
+        if idx >= self.len() {
+            return None;
+        }
+        let raw = unsafe { g_ptr_array_index(self.entries, idx) as *mut MdbCatalogEntry };
+        if raw.is_null() {
+            None
+        } else {
+            Some(CatalogEntry {
+                raw,
+                _cat: PhantomData,
+            })
+        }
+    }
+
     /// Look up an entry by (case-insensitive) name.
     pub fn find_by_name(&self, name: &str) -> Option<CatalogEntry<'_>> {
         let cname = CString::new(name).ok()?;
@@ -244,8 +251,7 @@ impl<'a> Iterator for CatalogIter<'a> {
         if self.idx >= self.len {
             return None;
         }
-        let raw =
-            unsafe { g_ptr_array_index(self.entries, self.idx) as *mut MdbCatalogEntry };
+        let raw = unsafe { g_ptr_array_index(self.entries, self.idx) as *mut MdbCatalogEntry };
         self.idx += 1;
         if raw.is_null() {
             return self.next();
@@ -553,8 +559,8 @@ impl<'a> Iterator for RowIter<'a> {
 /* ============================================================ */
 
 use crate::sql::mdbsql::{
-    mdb_sql_close, mdb_sql_exit, mdb_sql_fetch_row, mdb_sql_init, mdb_sql_open,
-    mdb_sql_run_query, MdbSQL, MdbSQLColumn,
+    mdb_sql_close, mdb_sql_exit, mdb_sql_fetch_row, mdb_sql_init, mdb_sql_open, mdb_sql_run_query,
+    MdbSQL, MdbSQLColumn,
 };
 
 /// A SQL engine session. Owns the `MdbSQL` state and the underlying `MdbHandle`
@@ -579,15 +585,13 @@ impl Sql {
         let s = p.to_str().ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "path is not valid UTF-8")
         })?;
-        let cpath = CString::new(s).map_err(|_| {
-            io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL byte")
-        })?;
+        let cpath = CString::new(s)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL byte"))?;
         let raw = unsafe { mdb_sql_init() };
         if raw.is_null() {
             return Err(io::Error::other("mdb_sql_init returned NULL"));
         }
-        let h =
-            unsafe { mdb_sql_open(raw, cpath.as_ptr() as *mut c_char) };
+        let h = unsafe { mdb_sql_open(raw, cpath.as_ptr() as *mut c_char) };
         if h.is_null() {
             unsafe { mdb_sql_exit(raw) };
             return Err(io::Error::other(format!(
@@ -658,8 +662,7 @@ impl<'a> SqlRows<'a> {
             if idx >= s.num_columns as usize {
                 return None;
             }
-            let col =
-                g_ptr_array_index(s.columns, idx) as *const MdbSQLColumn;
+            let col = g_ptr_array_index(s.columns, idx) as *const MdbSQLColumn;
             if col.is_null() {
                 return None;
             }
@@ -725,8 +728,7 @@ impl<'a> SqlRow<'a> {
             if idx >= s.num_columns as usize {
                 return None;
             }
-            let p =
-                g_ptr_array_index(s.bound_values, idx) as *const c_char;
+            let p = g_ptr_array_index(s.bound_values, idx) as *const c_char;
             if p.is_null() {
                 return Some("");
             }

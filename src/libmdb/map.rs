@@ -1,13 +1,18 @@
 //! Translation of `src/libmdb/map.c`
 
-use std::os::raw::{c_int, c_uchar, c_uint};
-use crate::mdbtools::*;
 use crate::libmdb::fakeglib::*;
 use crate::libmdb::file::{mdb_get_int32, mdb_read_alt_pg, mdb_read_pg};
 use crate::libmdb::write::mdb_pg_get_freespace;
+use crate::mdbtools::*;
+use std::os::raw::{c_int, c_uchar, c_uint};
 
 /// static gint32 mdb_map_find_next0(MdbHandle *mdb, unsigned char *map, unsigned int map_sz, guint32 start_pg)
-unsafe fn mdb_map_find_next0(_mdb: *mut MdbHandle, map: *mut c_uchar, map_sz: c_uint, start_pg: guint32) -> gint32 {
+unsafe fn mdb_map_find_next0(
+    _mdb: *mut MdbHandle,
+    map: *mut c_uchar,
+    map_sz: c_uint,
+    start_pg: guint32,
+) -> gint32 {
     if map_sz < 5 {
         return 0;
     }
@@ -16,7 +21,11 @@ unsafe fn mdb_map_find_next0(_mdb: *mut MdbHandle, map: *mut c_uchar, map_sz: c_
     let usage_bitmap: *mut c_uchar = map.add(5);
     let usage_bitlen = (map_sz - 5) * 8;
 
-    let start = if start_pg >= pgnum { start_pg - pgnum + 1 } else { 0 };
+    let start = if start_pg >= pgnum {
+        start_pg - pgnum + 1
+    } else {
+        0
+    };
     for i in start..usage_bitlen {
         if *usage_bitmap.add((i / 8) as usize) & (1 << (i % 8)) != 0 {
             return (pgnum + i) as gint32;
@@ -27,15 +36,20 @@ unsafe fn mdb_map_find_next0(_mdb: *mut MdbHandle, map: *mut c_uchar, map_sz: c_
 }
 
 /// static gint32 mdb_map_find_next1(MdbHandle *mdb, unsigned char *map, unsigned int map_sz, guint32 start_pg)
-unsafe fn mdb_map_find_next1(mdb: *mut MdbHandle, map: *mut c_uchar, map_sz: c_uint, start_pg: guint32) -> gint32 {
+unsafe fn mdb_map_find_next1(
+    mdb: *mut MdbHandle,
+    map: *mut c_uchar,
+    map_sz: c_uint,
+    start_pg: guint32,
+) -> gint32 {
     /*
-    * start_pg will tell us where to (re)start the scan
-    * for the next data page.  each usage_map entry points to a
-    * 0x05 page which bitmaps (mdb->fmt->pg_size - 4) * 8 pages.
-    *
-    * map_ind gives us the starting usage_map entry
-    * offset gives us a page offset into the bitmap
-    */
+     * start_pg will tell us where to (re)start the scan
+     * for the next data page.  each usage_map entry points to a
+     * 0x05 page which bitmaps (mdb->fmt->pg_size - 4) * 8 pages.
+     *
+     * map_ind gives us the starting usage_map entry
+     * offset gives us a page offset into the bitmap
+     */
     let pg_size = (*(*mdb).fmt).pg_size;
     let usage_bitlen: guint32 = ((pg_size - 4) * 8) as guint32;
     let max_map_pgs: guint32 = (map_sz - 1) / 4;
@@ -70,7 +84,12 @@ unsafe fn mdb_map_find_next1(mdb: *mut MdbHandle, map: *mut c_uchar, map_sz: c_u
 /* returns 0 on EOF */
 /* returns -1 on error (unsupported map type) */
 /// gint32 mdb_map_find_next(MdbHandle *mdb, unsigned char *map, unsigned int map_sz, guint32 start_pg)
-pub unsafe fn mdb_map_find_next(mdb: *mut MdbHandle, map: *mut c_uchar, map_sz: c_uint, start_pg: guint32) -> gint32 {
+pub unsafe fn mdb_map_find_next(
+    mdb: *mut MdbHandle,
+    map: *mut c_uchar,
+    map_sz: c_uint,
+    start_pg: guint32,
+) -> gint32 {
     match *map.add(0) {
         0 => mdb_map_find_next0(mdb, map, map_sz, start_pg),
         1 => mdb_map_find_next1(mdb, map, map_sz, start_pg),
@@ -96,9 +115,12 @@ pub unsafe fn mdb_map_find_next_freepage(table: *mut MdbTableDef, row_size: c_in
     let mut cur_pg: guint32 = 0;
 
     loop {
-        pgnum = mdb_map_find_next(mdb,
-                table_ref.free_usage_map,
-                table_ref.freemap_sz as c_uint, cur_pg);
+        pgnum = mdb_map_find_next(
+            mdb,
+            table_ref.free_usage_map,
+            table_ref.freemap_sz as c_uint,
+            cur_pg,
+        );
         //printf("looking at page %d\n", pgnum);
         if pgnum == 0 {
             /* allocate new page */

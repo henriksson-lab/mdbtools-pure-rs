@@ -16,7 +16,12 @@ use mdbtools::libmdb::table::{
 };
 
 fn path_c(name: &str) -> CString {
-    CString::new(format!("{}/tests/data/{}", env!("CARGO_MANIFEST_DIR"), name)).unwrap()
+    CString::new(format!(
+        "{}/tests/data/{}",
+        env!("CARGO_MANIFEST_DIR"),
+        name
+    ))
+    .unwrap()
 }
 
 unsafe fn cstr(p: *const c_char) -> String {
@@ -86,7 +91,10 @@ fn test_all_user_tables_parse() {
             );
             user_tables += 1;
         }
-        assert!(user_tables >= 8, "expected >=8 user tables, got {user_tables}");
+        assert!(
+            user_tables >= 8,
+            "expected >=8 user tables, got {user_tables}"
+        );
         mdb_close(mdb);
     }
 }
@@ -166,11 +174,17 @@ fn test_datatype_conversion() {
 #[test]
 fn test_accdb_format() {
     unsafe {
-        let mdb = mdb_open(path_c("ASampleDatabase.accdb").as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(
+            path_c("ASampleDatabase.accdb").as_ptr(),
+            MdbFileFlags::MDB_NOFLAGS,
+        );
         assert!(!mdb.is_null(), "failed to open .accdb");
         let ver = (*(*mdb).f).jet_version;
         eprintln!("accdb jet_version = {ver}");
-        assert!(ver >= MDB_VER_ACCDB_2007 as guint32, "expected an ACCDB version");
+        assert!(
+            ver >= MDB_VER_ACCDB_2007 as guint32,
+            "expected an ACCDB version"
+        );
 
         let catalog = mdb_read_catalog(mdb, MDB_TABLE);
         assert!(!catalog.is_null());

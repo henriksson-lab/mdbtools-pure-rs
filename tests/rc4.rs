@@ -45,7 +45,8 @@ fn known_answer_vectors_match() {
         let expected = unhex(expected_hex);
         let ct = rc4(key, plaintext);
         assert_eq!(
-            ct, expected,
+            ct,
+            expected,
             "RC4 encrypt mismatch for key {:?} plaintext {:?}: got {} expected {}",
             String::from_utf8_lossy(key),
             String::from_utf8_lossy(plaintext),
@@ -101,7 +102,8 @@ fn round_trip_various_sizes() {
             // Decrypt by applying RC4 again with the same key.
             let decrypted = rc4(key, &encrypted);
             assert_eq!(
-                decrypted, original,
+                decrypted,
+                original,
                 "round-trip failed for key {:?}, size {}",
                 String::from_utf8_lossy(key),
                 size
@@ -111,7 +113,8 @@ fn round_trip_various_sizes() {
             // (a sanity check that something actually happened).
             if size > 0 {
                 assert_ne!(
-                    encrypted, original,
+                    encrypted,
+                    original,
                     "ciphertext equals plaintext for key {:?}, size {}",
                     String::from_utf8_lossy(key),
                     size

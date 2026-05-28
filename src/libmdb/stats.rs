@@ -1,8 +1,8 @@
 //! Translation of `src/libmdb/stats.c`
 
-use std::io::Write;
-use crate::mdbtools::*;
 use crate::libmdb::fakeglib::*;
+use crate::mdbtools::*;
+use std::io::Write;
 
 /// void mdb_stats_on(MdbHandle *mdb)
 ///

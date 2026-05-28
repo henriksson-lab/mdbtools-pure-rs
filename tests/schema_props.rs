@@ -15,14 +15,16 @@ use mdbtools::mdbtools::*;
 
 use mdbtools::libmdb::backend::{mdb_print_schema, mdb_set_default_backend};
 use mdbtools::libmdb::catalog::mdb_read_catalog;
-use mdbtools::libmdb::data::{
-    mdb_bind_column, mdb_fetch_row, mdb_ole_read_full, mdb_rewind_table,
-};
+use mdbtools::libmdb::data::{mdb_bind_column, mdb_fetch_row, mdb_ole_read_full, mdb_rewind_table};
 use mdbtools::libmdb::file::{mdb_close, mdb_open};
 use mdbtools::libmdb::table::{mdb_read_columns, mdb_read_table_by_name};
 
 fn db_path() -> CString {
-    CString::new(format!("{}/tests/data/nwind.mdb", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    CString::new(format!(
+        "{}/tests/data/nwind.mdb",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
 }
 
 unsafe fn cstr(p: *const c_char) -> String {
@@ -43,13 +45,7 @@ unsafe fn capture_schema(
     export_options: guint32,
 ) -> String {
     let mut buf: Vec<u8> = Vec::new();
-    let rc = mdb_print_schema(
-        mdb,
-        &mut buf,
-        tabname,
-        std::ptr::null_mut(),
-        export_options,
-    );
+    let rc = mdb_print_schema(mdb, &mut buf, tabname, std::ptr::null_mut(), export_options);
     assert_eq!(rc, 1, "mdb_print_schema reported failure");
     String::from_utf8_lossy(&buf).into_owned()
 }
@@ -63,15 +59,25 @@ fn test_schema_whole_db_default_backend() {
         let _ = mdb_read_catalog(mdb, MDB_TABLE);
 
         let out = capture_schema(mdb, std::ptr::null_mut(), MDB_SHEXP_DEFAULT as guint32);
-        eprintln!("--- default (access) schema (first 600 chars) ---\n{}",
-            &out[..out.len().min(600)]);
+        eprintln!(
+            "--- default (access) schema (first 600 chars) ---\n{}",
+            &out[..out.len().min(600)]
+        );
 
         assert!(out.contains("CREATE TABLE"), "no CREATE TABLE in schema");
-        assert!(out.contains("Customers"), "Customers table missing from schema");
-        assert!(out.contains("CustomerID"), "CustomerID column missing from schema");
+        assert!(
+            out.contains("Customers"),
+            "Customers table missing from schema"
+        );
+        assert!(
+            out.contains("CustomerID"),
+            "CustomerID column missing from schema"
+        );
         // multiple user tables present
-        assert!(out.contains("Orders") && out.contains("Employees"),
-            "expected multiple user tables in whole-db schema");
+        assert!(
+            out.contains("Orders") && out.contains("Employees"),
+            "expected multiple user tables in whole-db schema"
+        );
         mdb_close(mdb);
     }
 }
@@ -91,7 +97,10 @@ fn test_schema_single_table() {
             MDB_SHEXP_DEFAULT as guint32,
         );
 
-        assert!(out.contains("CREATE TABLE"), "no CREATE TABLE for Customers");
+        assert!(
+            out.contains("CREATE TABLE"),
+            "no CREATE TABLE for Customers"
+        );
         assert!(out.contains("Customers"), "Customers name missing");
         assert!(out.contains("CustomerID"), "CustomerID column missing");
         // Only the requested table should appear in the CREATE TABLE statements.
@@ -113,21 +122,29 @@ fn test_schema_backends_differ() {
         assert!(!mdb.is_null());
         let _ = mdb_read_catalog(mdb, MDB_TABLE);
         let tab = CString::new("Customers").unwrap();
-        let access_out =
-            capture_schema(mdb, tab.as_ptr() as *mut c_char, MDB_SHEXP_DEFAULT as guint32);
+        let access_out = capture_schema(
+            mdb,
+            tab.as_ptr() as *mut c_char,
+            MDB_SHEXP_DEFAULT as guint32,
+        );
         assert!(access_out.contains("CREATE TABLE"));
         assert!(!access_out.trim().is_empty());
 
         // switch to postgres
         let rc = mdb_set_default_backend(mdb, c"postgres".as_ptr() as *mut c_char);
         assert_eq!(rc, 1, "mdb_set_default_backend(postgres) failed");
-        let pg_out =
-            capture_schema(mdb, tab.as_ptr() as *mut c_char, MDB_SHEXP_DEFAULT as guint32);
+        let pg_out = capture_schema(
+            mdb,
+            tab.as_ptr() as *mut c_char,
+            MDB_SHEXP_DEFAULT as guint32,
+        );
         assert!(pg_out.contains("CREATE TABLE"));
         assert!(!pg_out.trim().is_empty());
 
-        eprintln!("--- postgres schema (first 600 chars) ---\n{}",
-            &pg_out[..pg_out.len().min(600)]);
+        eprintln!(
+            "--- postgres schema (first 600 chars) ---\n{}",
+            &pg_out[..pg_out.len().min(600)]
+        );
 
         // The two SQL dialects must differ somewhere (quoting, types, comments).
         assert_ne!(
@@ -202,9 +219,15 @@ fn test_ole_and_memo() {
         // MEMO: Notes should stringify to non-empty text. The bound buffer for a
         // MEMO holds the decoded text after fetch.
         let notes = cstr(bufs[notes_idx]);
-        eprintln!("Employees row0 Notes (len {}): {:?}",
-            notes.len(), &notes[..notes.len().min(80)]);
-        assert!(!notes.trim().is_empty(), "Notes MEMO decoded to empty string");
+        eprintln!(
+            "Employees row0 Notes (len {}): {:?}",
+            notes.len(),
+            &notes[..notes.len().min(80)]
+        );
+        assert!(
+            !notes.trim().is_empty(),
+            "Notes MEMO decoded to empty string"
+        );
 
         // OLE: read the full Photo blob via mdb_ole_read_full on the bound column.
         let photo_col = col_ptrs[photo_idx];

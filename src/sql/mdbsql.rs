@@ -1,18 +1,18 @@
 //! Translation of `include/mdbsql.h` + `src/sql/mdbsql.c` - the SQL engine.
 
-use crate::mdbtools::*;
+use crate::libmdb::backend::*;
+use crate::libmdb::catalog::*;
+use crate::libmdb::data::*;
 use crate::libmdb::fakeglib::*;
 use crate::libmdb::file::*;
-use crate::libmdb::catalog::*;
-use crate::libmdb::table::*;
-use crate::libmdb::data::*;
-use crate::libmdb::backend::*;
-use crate::libmdb::sargs::*;
+use crate::libmdb::iconv::*;
 use crate::libmdb::index::*;
 use crate::libmdb::like::*;
+use crate::libmdb::sargs::*;
+use crate::libmdb::table::*;
 use crate::libmdb::worktable::*;
 use crate::libmdb::write::*;
-use crate::libmdb::iconv::*;
+use crate::mdbtools::*;
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_long, c_uchar, c_uint, c_void};
 
@@ -29,9 +29,7 @@ use std::os::raw::{c_char, c_int, c_long, c_uchar, c_uint, c_void};
 fn r_atol_bytes(bytes: &[u8]) -> c_long {
     let mut i = 0usize;
     // skip ASCII whitespace
-    while i < bytes.len()
-        && matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r' | b'\x0b' | b'\x0c')
-    {
+    while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r' | b'\x0b' | b'\x0c') {
         i += 1;
     }
     let mut neg = false;
@@ -64,7 +62,10 @@ fn r_strtod_bytes(bytes: &[u8]) -> f64 {
     // Trim leading ASCII whitespace.
     let mut start = 0usize;
     while start < bytes.len()
-        && matches!(bytes[start], b' ' | b'\t' | b'\n' | b'\r' | b'\x0b' | b'\x0c')
+        && matches!(
+            bytes[start],
+            b' ' | b'\t' | b'\n' | b'\r' | b'\x0b' | b'\x0c'
+        )
     {
         start += 1;
     }
@@ -151,7 +152,11 @@ pub struct MdbSQLSarg {
 /// #define mdb_sql_has_error(sql) ((sql)->error_msg[0] ? 1 : 0)
 pub unsafe fn mdb_sql_has_error(sql: *mut MdbSQL) -> c_int {
     let sql = &*sql;
-    if sql.error_msg[0] != 0 { 1 } else { 0 }
+    if sql.error_msg[0] != 0 {
+        1
+    } else {
+        0
+    }
 }
 
 /// #define mdb_sql_last_error(sql) ((sql)->error_msg)
@@ -243,7 +248,13 @@ pub unsafe fn mdb_sql_run_query(sql: *mut MdbSQL, querystr: *const gchar) -> *mu
 
     if parse_sql(sql, querystr) != 0 {
         /* end unsafe */
-        mdb_sql_set_error(sql, &format!("Could not parse '{}' command", CStr::from_ptr(querystr).to_string_lossy()));
+        mdb_sql_set_error(
+            sql,
+            &format!(
+                "Could not parse '{}' command",
+                CStr::from_ptr(querystr).to_string_lossy()
+            ),
+        );
         mdb_sql_reset(sql);
         return std::ptr::null_mut();
     }
@@ -251,12 +262,24 @@ pub unsafe fn mdb_sql_run_query(sql: *mut MdbSQL, querystr: *const gchar) -> *mu
     if (*sql).cur_table.is_null() {
         /* Invalid column name? (should get caught by mdb_sql_select,
          * but it appeared to happen anyway with 0.5) */
-        mdb_sql_set_error(sql, &format!("Got no result for '{}' command", CStr::from_ptr(querystr).to_string_lossy()));
+        mdb_sql_set_error(
+            sql,
+            &format!(
+                "Got no result for '{}' command",
+                CStr::from_ptr(querystr).to_string_lossy()
+            ),
+        );
         return std::ptr::null_mut();
     }
 
     if mdb_sql_bind_all(sql) == -1 {
-        mdb_sql_set_error(sql, &format!("Failed to bind columns for '{}' command", CStr::from_ptr(querystr).to_string_lossy()));
+        mdb_sql_set_error(
+            sql,
+            &format!(
+                "Failed to bind columns for '{}' command",
+                CStr::from_ptr(querystr).to_string_lossy()
+            ),
+        );
         return std::ptr::null_mut();
     }
 
@@ -335,14 +358,23 @@ pub unsafe fn mdb_sql_close(sql: *mut MdbSQL) {
 /// MdbHandle *mdb_sql_open(MdbSQL *sql, char *db_name)
 pub unsafe fn mdb_sql_open(sql: *mut MdbSQL, db_name: *mut c_char) -> *mut MdbHandle {
     (*sql).mdb = mdb_open(db_name, MdbFileFlags::MDB_NOFLAGS);
-    let has_mdb_suffix = CStr::from_ptr(db_name).to_bytes().windows(4).any(|w| w == b".mdb");
+    let has_mdb_suffix = CStr::from_ptr(db_name)
+        .to_bytes()
+        .windows(4)
+        .any(|w| w == b".mdb");
     if (*sql).mdb.is_null() && !has_mdb_suffix {
         let tmpstr = g_strconcat(db_name, &[c".mdb".as_ptr(), std::ptr::null()]);
         (*sql).mdb = mdb_open(tmpstr, MdbFileFlags::MDB_NOFLAGS);
         g_free(tmpstr as *mut c_void);
     }
     if (*sql).mdb.is_null() {
-        mdb_sql_set_error(sql, &format!("Unable to locate database {}", CStr::from_ptr(db_name).to_string_lossy()));
+        mdb_sql_set_error(
+            sql,
+            &format!(
+                "Unable to locate database {}",
+                CStr::from_ptr(db_name).to_string_lossy()
+            ),
+        );
     }
 
     (*sql).mdb
@@ -448,7 +480,11 @@ pub unsafe fn mdb_sql_add_and(sql: *mut MdbSQL) {
 /// Render `(*node).value.s` (a NUL-terminated C byte buffer) as a UTF-8
 /// best-effort `String` for human display.
 unsafe fn cstr_lossy(p: *const c_char) -> String {
-    CStr::from_ptr(p).to_bytes().iter().map(|&b| b as char).collect()
+    CStr::from_ptr(p)
+        .to_bytes()
+        .iter()
+        .map(|&b| b as char)
+        .collect()
 }
 
 /// void mdb_sql_dump_node(MdbSargNode *node, int level)
@@ -540,44 +576,58 @@ fn r_strptime(data: &[u8], format: &[u8], tm: &mut Tm) -> Result<(), ()> {
                 }
                 b'Y' => {
                     let (val, n) = read_uint(data, di, 4);
-                    if n == 0 { return Err(()); }
+                    if n == 0 {
+                        return Err(());
+                    }
                     tm.tm_year = val as i32 - 1900;
                     di += n;
                 }
                 b'y' => {
                     let (val, n) = read_uint(data, di, 2);
-                    if n == 0 { return Err(()); }
+                    if n == 0 {
+                        return Err(());
+                    }
                     let yr = if val < 69 { 2000 + val } else { 1900 + val };
                     tm.tm_year = yr as i32 - 1900;
                     di += n;
                 }
                 b'm' => {
                     let (val, n) = read_uint(data, di, 2);
-                    if n == 0 || val < 1 || val > 12 { return Err(()); }
+                    if n == 0 || val < 1 || val > 12 {
+                        return Err(());
+                    }
                     tm.tm_mon = val as i32 - 1;
                     di += n;
                 }
                 b'd' | b'e' => {
                     let (val, n) = read_uint(data, di, 2);
-                    if n == 0 || val < 1 || val > 31 { return Err(()); }
+                    if n == 0 || val < 1 || val > 31 {
+                        return Err(());
+                    }
                     tm.tm_mday = val as i32;
                     di += n;
                 }
                 b'H' => {
                     let (val, n) = read_uint(data, di, 2);
-                    if n == 0 || val > 23 { return Err(()); }
+                    if n == 0 || val > 23 {
+                        return Err(());
+                    }
                     tm.tm_hour = val as i32;
                     di += n;
                 }
                 b'M' => {
                     let (val, n) = read_uint(data, di, 2);
-                    if n == 0 || val > 59 { return Err(()); }
+                    if n == 0 || val > 59 {
+                        return Err(());
+                    }
                     tm.tm_min = val as i32;
                     di += n;
                 }
                 b'S' => {
                     let (val, n) = read_uint(data, di, 2);
-                    if n == 0 || val > 60 { return Err(()); }
+                    if n == 0 || val > 60 {
+                        return Err(());
+                    }
                     tm.tm_sec = val as i32;
                     di += n;
                 }
@@ -627,13 +677,17 @@ unsafe fn unix_to_tm(t: i64, tm: *mut Tm) {
     // Days since 1970-01-01 -> calendar date using Howard Hinnant's
     // civil_from_days algorithm.
     let z = days + 719468;
-    let era = if z >= 0 { z / 146097 } else { (z - 146096) / 146097 };
+    let era = if z >= 0 {
+        z / 146097
+    } else {
+        (z - 146096) / 146097
+    };
     let doe = (z - era * 146097) as u64; // [0, 146096]
-    let yoe = (doe - doe/1460 + doe/36524 - doe/146096) / 365; // [0, 399]
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365; // [0, 399]
     let y = yoe as i64 + era * 400;
-    let doy = doe - (365*yoe + yoe/4 - yoe/100); // [0, 365]
-    let mp = (5*doy + 2) / 153; // [0, 11]
-    let d = doy - (153*mp + 2) / 5 + 1; // [1, 31]
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // [0, 11]
+    let d = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
     let m = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
     let year = if m <= 2 { y + 1 } else { y };
     (*tm).tm_year = (year - 1900) as i32;
@@ -659,7 +713,11 @@ fn read_uint(data: &[u8], off: usize, max: usize) -> (u32, usize) {
 
 /// char *mdb_sql_strptime(MdbSQL *sql, char *data, char *format)
 /* Parses date format specifier into JET date representation (double) */
-pub unsafe fn mdb_sql_strptime(sql: *mut MdbSQL, mut data: *mut c_char, mut format: *mut c_char) -> *mut c_char {
+pub unsafe fn mdb_sql_strptime(
+    sql: *mut MdbSQL,
+    mut data: *mut c_char,
+    mut format: *mut c_char,
+) -> *mut c_char {
     let mut p: *mut c_char;
     let pszDate: *mut c_char;
     let mut tm: Tm = Tm::default();
@@ -679,7 +737,10 @@ pub unsafe fn mdb_sql_strptime(sql: *mut MdbSQL, mut data: *mut c_char, mut form
         p = format.add(CStr::from_ptr(format).to_bytes().len() - 1);
         *p != b'\'' as c_char
     } {
-        mdb_sql_set_error(sql, "Second parameter of strptime (format) must be a string.");
+        mdb_sql_set_error(
+            sql,
+            "Second parameter of strptime (format) must be a string.",
+        );
         mdb_sql_reset(sql);
         return std::ptr::null_mut();
     }
@@ -688,7 +749,14 @@ pub unsafe fn mdb_sql_strptime(sql: *mut MdbSQL, mut data: *mut c_char, mut form
     let data_bytes = CStr::from_ptr(data).to_bytes();
     let format_bytes = CStr::from_ptr(format).to_bytes();
     if r_strptime(data_bytes, format_bytes, &mut tm).is_err() {
-        mdb_sql_set_error(sql, &format!("strptime('{}','{}') failed.", CStr::from_ptr(data).to_string_lossy(), CStr::from_ptr(format).to_string_lossy()));
+        mdb_sql_set_error(
+            sql,
+            &format!(
+                "strptime('{}','{}') failed.",
+                CStr::from_ptr(data).to_string_lossy(),
+                CStr::from_ptr(format).to_string_lossy()
+            ),
+        );
         mdb_sql_reset(sql);
         return std::ptr::null_mut();
     }
@@ -716,7 +784,12 @@ pub unsafe fn mdb_sql_strptime(sql: *mut MdbSQL, mut data: *mut c_char, mut form
 
 /// int mdb_sql_eval_expr(MdbSQL *sql, char *const1, int op, char *const2)
 /* evaluate a expression involving 2 constants and add answer to the stack */
-pub unsafe fn mdb_sql_eval_expr(sql: *mut MdbSQL, const1: *mut c_char, op: c_int, const2: *mut c_char) -> c_int {
+pub unsafe fn mdb_sql_eval_expr(
+    sql: *mut MdbSQL,
+    const1: *mut c_char,
+    op: c_int,
+    const2: *mut c_char,
+) -> c_int {
     let val1: c_long;
     let val2: c_long;
     let value: c_long;
@@ -778,7 +851,12 @@ pub unsafe fn mdb_sql_eval_expr(sql: *mut MdbSQL, const1: *mut c_char, op: c_int
 }
 
 /// int mdb_sql_add_sarg(MdbSQL *sql, char *col_name, int op, char *constant)
-pub unsafe fn mdb_sql_add_sarg(sql: *mut MdbSQL, col_name: *mut c_char, op: c_int, constant: *mut c_char) -> c_int {
+pub unsafe fn mdb_sql_add_sarg(
+    sql: *mut MdbSQL,
+    col_name: *mut c_char,
+    op: c_int,
+    constant: *mut c_char,
+) -> c_int {
     let node: *mut MdbSargNode = mdb_sql_alloc_node();
     {
         let n: &mut MdbSargNode = &mut *node;
@@ -865,10 +943,18 @@ pub unsafe fn mdb_sql_get_limit(sql: *mut MdbSQL) -> c_int {
 }
 
 /// int mdb_sql_add_function1(MdbSQL *sql, char *func_name, char *arg1)
-pub unsafe fn mdb_sql_add_function1(_sql: *mut MdbSQL, func_name: *mut c_char, arg1: *mut c_char) -> c_int {
+pub unsafe fn mdb_sql_add_function1(
+    _sql: *mut MdbSQL,
+    func_name: *mut c_char,
+    arg1: *mut c_char,
+) -> c_int {
     // C: fprintf(stderr, "calling function %s with %s", func_name, arg1) — no
     // newline. We replicate via eprint! to keep the byte stream identical.
-    eprint!("calling function {} with {}", cstr_lossy(func_name), cstr_lossy(arg1));
+    eprint!(
+        "calling function {} with {}",
+        cstr_lossy(func_name),
+        cstr_lossy(arg1)
+    );
     0
 }
 
@@ -948,7 +1034,11 @@ unsafe fn print_value(v: *mut c_char, sz: c_int, first: c_int) {
     }
     let vlen = CStr::from_ptr(v).to_bytes().len() as c_int;
     for i in 0..sz {
-        let ch = if i >= vlen { b' ' } else { *v.add(i as usize) as u8 };
+        let ch = if i >= vlen {
+            b' '
+        } else {
+            *v.add(i as usize) as u8
+        };
         print!("{}", ch as char);
     }
     print!("|");
@@ -967,8 +1057,17 @@ pub unsafe fn mdb_sql_listtables(sql: *mut MdbSQL) {
     }
     mdb_read_catalog(mdb, MDB_TABLE);
 
-    let ttable: *mut MdbTableDef = mdb_create_temp_table(mdb, c"#listtables".as_ptr() as *mut c_char);
-    mdb_sql_add_temp_col(sql, ttable, 0, c"Tables".as_ptr() as *mut c_char, MDB_TEXT, 30, 0);
+    let ttable: *mut MdbTableDef =
+        mdb_create_temp_table(mdb, c"#listtables".as_ptr() as *mut c_char);
+    mdb_sql_add_temp_col(
+        sql,
+        ttable,
+        0,
+        c"Tables".as_ptr() as *mut c_char,
+        MDB_TEXT,
+        30,
+        0,
+    );
 
     let num_catalog = (*mdb).num_catalog;
     let catalog = (*mdb).catalog;
@@ -984,7 +1083,15 @@ pub unsafe fn mdb_sql_listtables(sql: *mut MdbSQL) {
                 tmpstr.as_mut_ptr(),
                 std::mem::size_of_val(&tmpstr),
             );
-            mdb_fill_temp_field(&mut fields[0], tmpstr.as_mut_ptr() as *mut c_void, tmpsiz, 0, 0, 0, 0);
+            mdb_fill_temp_field(
+                &mut fields[0],
+                tmpstr.as_mut_ptr() as *mut c_void,
+                tmpsiz,
+                0,
+                0,
+                0,
+                0,
+            );
             let row_size = mdb_pack_row(ttable, row_buffer.as_mut_ptr(), 1, fields.as_mut_ptr());
             mdb_add_row_to_pg(ttable, row_buffer.as_mut_ptr(), row_size as c_int);
             (*ttable).num_rows += 1;
@@ -994,13 +1101,22 @@ pub unsafe fn mdb_sql_listtables(sql: *mut MdbSQL) {
 }
 
 /// int mdb_sql_add_temp_col(MdbSQL *sql, MdbTableDef *ttable, int col_num, char *name, int col_type, int col_size, int is_fixed)
-pub unsafe fn mdb_sql_add_temp_col(sql: *mut MdbSQL, ttable: *mut MdbTableDef, col_num: c_int, name: *mut c_char, col_type: c_int, col_size: c_int, is_fixed: c_int) -> c_int {
+pub unsafe fn mdb_sql_add_temp_col(
+    sql: *mut MdbSQL,
+    ttable: *mut MdbTableDef,
+    col_num: c_int,
+    name: *mut c_char,
+    col_type: c_int,
+    col_size: c_int,
+    is_fixed: c_int,
+) -> c_int {
     let mut tcol: MdbColumn = std::mem::zeroed();
 
     mdb_fill_temp_col(&mut tcol, name, col_size, col_type, is_fixed);
     mdb_temp_table_add_col(ttable, &mut tcol);
     mdb_sql_add_column(sql, name);
-    let sqlcol: &mut MdbSQLColumn = &mut *(g_ptr_array_index((*sql).columns, col_num as usize) as *mut MdbSQLColumn);
+    let sqlcol: &mut MdbSQLColumn =
+        &mut *(g_ptr_array_index((*sql).columns, col_num as usize) as *mut MdbSQLColumn);
     sqlcol.disp_size = mdb_col_disp_size(&mut tcol);
 
     0
@@ -1025,14 +1141,26 @@ pub unsafe fn mdb_sql_describe_table(sql: *mut MdbSQL) {
 
     let table: *mut MdbTableDef = mdb_read_table_by_name(mdb, sql_tab.name, MDB_TABLE);
     if table.is_null() {
-        mdb_sql_set_error(sql, &format!("{} is not a table in this database", CStr::from_ptr(sql_tab.name).to_string_lossy()));
+        mdb_sql_set_error(
+            sql,
+            &format!(
+                "{} is not a table in this database",
+                CStr::from_ptr(sql_tab.name).to_string_lossy()
+            ),
+        );
         /* the column and table names are no good now */
         mdb_sql_reset(sql);
         return;
     }
 
     if mdb_read_columns(table).is_null() {
-        mdb_sql_set_error(sql, &format!("Could not read columns of table {}", CStr::from_ptr(sql_tab.name).to_string_lossy()));
+        mdb_sql_set_error(
+            sql,
+            &format!(
+                "Could not read columns of table {}",
+                CStr::from_ptr(sql_tab.name).to_string_lossy()
+            ),
+        );
         /* the column and table names are no good now */
         mdb_sql_reset(sql);
         return;
@@ -1040,31 +1168,106 @@ pub unsafe fn mdb_sql_describe_table(sql: *mut MdbSQL) {
 
     let ttable: *mut MdbTableDef = mdb_create_temp_table(mdb, c"#describe".as_ptr() as *mut c_char);
 
-    mdb_sql_add_temp_col(sql, ttable, 0, c"Column Name".as_ptr() as *mut c_char, MDB_TEXT, 30, 0);
-    mdb_sql_add_temp_col(sql, ttable, 1, c"Type".as_ptr() as *mut c_char, MDB_TEXT, 20, 0);
-    mdb_sql_add_temp_col(sql, ttable, 2, c"Size".as_ptr() as *mut c_char, MDB_TEXT, 10, 0);
+    mdb_sql_add_temp_col(
+        sql,
+        ttable,
+        0,
+        c"Column Name".as_ptr() as *mut c_char,
+        MDB_TEXT,
+        30,
+        0,
+    );
+    mdb_sql_add_temp_col(
+        sql,
+        ttable,
+        1,
+        c"Type".as_ptr() as *mut c_char,
+        MDB_TEXT,
+        20,
+        0,
+    );
+    mdb_sql_add_temp_col(
+        sql,
+        ttable,
+        2,
+        c"Size".as_ptr() as *mut c_char,
+        MDB_TEXT,
+        10,
+        0,
+    );
 
     let num_cols = (*table).num_cols;
     let columns_arr = (*table).columns;
     for i in 0..num_cols {
         let col: *mut MdbColumn = g_ptr_array_index(columns_arr, i as usize) as *mut MdbColumn;
-        let mut tmpsiz: c_int = mdb_ascii2unicode(mdb, (*col).name().as_ptr(), 0, col_name.as_mut_ptr(), std::mem::size_of_val(&col_name));
-        mdb_fill_temp_field(&mut fields[0], col_name.as_mut_ptr() as *mut c_void, tmpsiz, 0, 0, 0, 0);
+        let mut tmpsiz: c_int = mdb_ascii2unicode(
+            mdb,
+            (*col).name().as_ptr(),
+            0,
+            col_name.as_mut_ptr(),
+            std::mem::size_of_val(&col_name),
+        );
+        mdb_fill_temp_field(
+            &mut fields[0],
+            col_name.as_mut_ptr() as *mut c_void,
+            tmpsiz,
+            0,
+            0,
+            0,
+            0,
+        );
 
         // C: snprintf(tmpstr, sizeof, "%s", mdb_get_colbacktype_string(col))
         {
             let src = mdb_get_colbacktype_string(col);
-            write_into_cbuf(tmpstr.as_mut_ptr(), std::mem::size_of_val(&tmpstr), &cstr_lossy(src));
+            write_into_cbuf(
+                tmpstr.as_mut_ptr(),
+                std::mem::size_of_val(&tmpstr),
+                &cstr_lossy(src),
+            );
         }
-        tmpsiz = mdb_ascii2unicode(mdb, tmpstr.as_ptr(), 0, col_type.as_mut_ptr(), std::mem::size_of_val(&col_type));
-        mdb_fill_temp_field(&mut fields[1], col_type.as_mut_ptr() as *mut c_void, tmpsiz, 0, 0, 0, 1);
+        tmpsiz = mdb_ascii2unicode(
+            mdb,
+            tmpstr.as_ptr(),
+            0,
+            col_type.as_mut_ptr(),
+            std::mem::size_of_val(&col_type),
+        );
+        mdb_fill_temp_field(
+            &mut fields[1],
+            col_type.as_mut_ptr() as *mut c_void,
+            tmpsiz,
+            0,
+            0,
+            0,
+            1,
+        );
 
         // C: snprintf(tmpstr, sizeof, "%d", col->col_size)
-        write_into_cbuf(tmpstr.as_mut_ptr(), std::mem::size_of_val(&tmpstr), &(*col).col_size.to_string());
-        tmpsiz = mdb_ascii2unicode(mdb, tmpstr.as_ptr(), 0, col_size.as_mut_ptr(), std::mem::size_of_val(&col_size));
-        mdb_fill_temp_field(&mut fields[2], col_size.as_mut_ptr() as *mut c_void, tmpsiz, 0, 0, 0, 2);
+        write_into_cbuf(
+            tmpstr.as_mut_ptr(),
+            std::mem::size_of_val(&tmpstr),
+            &(*col).col_size.to_string(),
+        );
+        tmpsiz = mdb_ascii2unicode(
+            mdb,
+            tmpstr.as_ptr(),
+            0,
+            col_size.as_mut_ptr(),
+            std::mem::size_of_val(&col_size),
+        );
+        mdb_fill_temp_field(
+            &mut fields[2],
+            col_size.as_mut_ptr() as *mut c_void,
+            tmpsiz,
+            0,
+            0,
+            0,
+            2,
+        );
 
-        let row_size: c_int = mdb_pack_row(ttable, row_buffer.as_mut_ptr(), 3, fields.as_mut_ptr()) as c_int;
+        let row_size: c_int =
+            mdb_pack_row(ttable, row_buffer.as_mut_ptr(), 3, fields.as_mut_ptr()) as c_int;
         mdb_add_row_to_pg(ttable, row_buffer.as_mut_ptr(), row_size);
         (*ttable).num_rows += 1;
     }
@@ -1123,7 +1326,10 @@ pub unsafe fn mdb_sql_find_sargcol(node: *mut MdbSargNode, data: gpointer) -> c_
 unsafe extern "C" fn mdb_sql_find_sargcol_cb(node: *mut MdbSargNode, data: *mut c_void) -> c_int {
     mdb_sql_find_sargcol(node, data)
 }
-unsafe extern "C" fn mdb_find_indexable_sargs_cb(node: *mut MdbSargNode, data: *mut c_void) -> c_int {
+unsafe extern "C" fn mdb_find_indexable_sargs_cb(
+    node: *mut MdbSargNode,
+    data: *mut c_void,
+) -> c_int {
     mdb_find_indexable_sargs(node, data)
 }
 
@@ -1148,20 +1354,33 @@ pub unsafe fn mdb_sql_select(sql: *mut MdbSQL) {
 
     table = mdb_read_table_by_name(mdb, (*sql_tab).name, MDB_TABLE);
     if table.is_null() {
-        mdb_sql_set_error(sql, &format!("{} is not a table in this database", CStr::from_ptr((*sql_tab).name).to_string_lossy()));
+        mdb_sql_set_error(
+            sql,
+            &format!(
+                "{} is not a table in this database",
+                CStr::from_ptr((*sql_tab).name).to_string_lossy()
+            ),
+        );
         /* the column and table names are no good now */
         mdb_sql_reset(sql);
         return;
     }
     if mdb_read_columns(table).is_null() {
-        mdb_sql_set_error(sql, &format!("Could not read columns of table {}", CStr::from_ptr((*sql_tab).name).to_string_lossy()));
+        mdb_sql_set_error(
+            sql,
+            &format!(
+                "Could not read columns of table {}",
+                CStr::from_ptr((*sql_tab).name).to_string_lossy()
+            ),
+        );
         /* the column and table names are no good now */
         mdb_sql_reset(sql);
         return;
     }
 
     if (*sql).sel_count != 0 && (*sql).sarg_tree.is_null() {
-        let ttable: *mut MdbTableDef = mdb_create_temp_table(mdb, c"#count".as_ptr() as *mut c_char);
+        let ttable: *mut MdbTableDef =
+            mdb_create_temp_table(mdb, c"#count".as_ptr() as *mut c_char);
         let mut tmpstr: [c_char; 32] = [0; 32];
         let mut row_cnt: [gchar; 32] = [0; 32];
         let mut row_buffer: [c_uchar; MDB_PGSIZE] = [0; MDB_PGSIZE];
@@ -1169,11 +1388,37 @@ pub unsafe fn mdb_sql_select(sql: *mut MdbSQL) {
         let row_size: c_int;
         let tmpsiz: c_int;
 
-        mdb_sql_add_temp_col(sql, ttable, 0, c"count".as_ptr() as *mut c_char, MDB_TEXT, 30, 0);
+        mdb_sql_add_temp_col(
+            sql,
+            ttable,
+            0,
+            c"count".as_ptr() as *mut c_char,
+            MDB_TEXT,
+            30,
+            0,
+        );
         // C: snprintf(tmpstr, sizeof, "%d", table->num_rows)
-        write_into_cbuf(tmpstr.as_mut_ptr(), std::mem::size_of_val(&tmpstr), &(*table).num_rows.to_string());
-        tmpsiz = mdb_ascii2unicode(mdb, tmpstr.as_ptr(), 0, row_cnt.as_mut_ptr(), std::mem::size_of_val(&row_cnt));
-        mdb_fill_temp_field(&mut fields[0], row_cnt.as_mut_ptr() as *mut c_void, tmpsiz, 0, 0, 0, 0);
+        write_into_cbuf(
+            tmpstr.as_mut_ptr(),
+            std::mem::size_of_val(&tmpstr),
+            &(*table).num_rows.to_string(),
+        );
+        tmpsiz = mdb_ascii2unicode(
+            mdb,
+            tmpstr.as_ptr(),
+            0,
+            row_cnt.as_mut_ptr(),
+            std::mem::size_of_val(&row_cnt),
+        );
+        mdb_fill_temp_field(
+            &mut fields[0],
+            row_cnt.as_mut_ptr() as *mut c_void,
+            tmpsiz,
+            0,
+            0,
+            0,
+            0,
+        );
         row_size = mdb_pack_row(ttable, row_buffer.as_mut_ptr(), 1, fields.as_mut_ptr()) as c_int;
         mdb_add_row_to_pg(ttable, row_buffer.as_mut_ptr(), row_size);
         (*ttable).num_rows += 1;
@@ -1204,7 +1449,13 @@ pub unsafe fn mdb_sql_select(sql: *mut MdbSQL) {
             }
         }
         if found == 0 {
-            mdb_sql_set_error(sql, &format!("Column {} not found", CStr::from_ptr((*sqlcol).name).to_string_lossy()));
+            mdb_sql_set_error(
+                sql,
+                &format!(
+                    "Column {} not found",
+                    CStr::from_ptr((*sqlcol).name).to_string_lossy()
+                ),
+            );
             mdb_index_scan_free(table);
             mdb_free_tabledef(table);
             mdb_sql_reset(sql);
@@ -1216,8 +1467,16 @@ pub unsafe fn mdb_sql_select(sql: *mut MdbSQL) {
      * resolve column names to MdbColumn structs
      */
     if !(*sql).sarg_tree.is_null() {
-        mdb_sql_walk_tree((*sql).sarg_tree, Some(mdb_sql_find_sargcol_cb), table as gpointer);
-        mdb_sql_walk_tree((*sql).sarg_tree, Some(mdb_find_indexable_sargs_cb), std::ptr::null_mut());
+        mdb_sql_walk_tree(
+            (*sql).sarg_tree,
+            Some(mdb_sql_find_sargcol_cb),
+            table as gpointer,
+        );
+        mdb_sql_walk_tree(
+            (*sql).sarg_tree,
+            Some(mdb_find_indexable_sargs_cb),
+            std::ptr::null_mut(),
+        );
     }
     /*
      * move the sarg_tree.
@@ -1240,7 +1499,12 @@ pub unsafe fn mdb_sql_select(sql: *mut MdbSQL) {
 }
 
 /// int mdb_sql_bind_column(MdbSQL *sql, int colnum, void *varaddr, int *len_ptr)
-pub unsafe fn mdb_sql_bind_column(sql: *mut MdbSQL, colnum: c_int, varaddr: *mut c_void, len_ptr: *mut c_int) -> c_int {
+pub unsafe fn mdb_sql_bind_column(
+    sql: *mut MdbSQL,
+    colnum: c_int,
+    varaddr: *mut c_void,
+    len_ptr: *mut c_int,
+) -> c_int {
     let s: &MdbSQL = &*sql;
     if colnum <= 0 || colnum > s.num_columns as c_int {
         return -1;
@@ -1299,17 +1563,20 @@ pub unsafe fn mdb_sql_dump_results(sql: *mut MdbSQL) {
 
     /* print header */
     for j in 0..num_columns {
-        let sqlcol: &MdbSQLColumn = &*(g_ptr_array_index(columns, j as usize) as *const MdbSQLColumn);
+        let sqlcol: &MdbSQLColumn =
+            &*(g_ptr_array_index(columns, j as usize) as *const MdbSQLColumn);
         print_break(sqlcol.disp_size, (j == 0) as c_int);
     }
     println!();
     for j in 0..num_columns {
-        let sqlcol: &MdbSQLColumn = &*(g_ptr_array_index(columns, j as usize) as *const MdbSQLColumn);
+        let sqlcol: &MdbSQLColumn =
+            &*(g_ptr_array_index(columns, j as usize) as *const MdbSQLColumn);
         print_value(sqlcol.name, sqlcol.disp_size, (j == 0) as c_int);
     }
     println!();
     for j in 0..num_columns {
-        let sqlcol: &MdbSQLColumn = &*(g_ptr_array_index(columns, j as usize) as *const MdbSQLColumn);
+        let sqlcol: &MdbSQLColumn =
+            &*(g_ptr_array_index(columns, j as usize) as *const MdbSQLColumn);
         print_break(sqlcol.disp_size, (j == 0) as c_int);
     }
     println!();
@@ -1317,7 +1584,8 @@ pub unsafe fn mdb_sql_dump_results(sql: *mut MdbSQL) {
     /* print each row */
     while mdb_fetch_row(cur_table) != 0 {
         for j in 0..num_columns {
-            let sqlcol: &MdbSQLColumn = &*(g_ptr_array_index(columns, j as usize) as *const MdbSQLColumn);
+            let sqlcol: &MdbSQLColumn =
+                &*(g_ptr_array_index(columns, j as usize) as *const MdbSQLColumn);
             print_value(
                 g_ptr_array_index(bound_values, j as usize) as *mut c_char,
                 sqlcol.disp_size,
@@ -1329,7 +1597,8 @@ pub unsafe fn mdb_sql_dump_results(sql: *mut MdbSQL) {
 
     /* footer */
     for j in 0..num_columns {
-        let sqlcol: &MdbSQLColumn = &*(g_ptr_array_index(columns, j as usize) as *const MdbSQLColumn);
+        let sqlcol: &MdbSQLColumn =
+            &*(g_ptr_array_index(columns, j as usize) as *const MdbSQLColumn);
         print_break(sqlcol.disp_size, (j == 0) as c_int);
     }
 

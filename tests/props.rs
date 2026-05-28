@@ -19,7 +19,11 @@ use mdbtools::libmdb::table::*;
 use mdbtools::mdbtools::*;
 
 fn db_path() -> CString {
-    CString::new(format!("{}/tests/data/nwind.mdb", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    CString::new(format!(
+        "{}/tests/data/nwind.mdb",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
 }
 
 unsafe fn cstr(p: *const c_char) -> String {
@@ -55,11 +59,7 @@ fn test_kkd_to_props_customers_lvprop() {
         assert!(!mdb.is_null(), "mdb_open returned NULL");
 
         // Open MSysObjects directly (as mdb-prop does), bind Name + LvProp.
-        let table = mdb_read_table_by_name(
-            mdb,
-            c"MSysObjects".as_ptr() as *mut gchar,
-            MDB_ANY,
-        );
+        let table = mdb_read_table_by_name(mdb, c"MSysObjects".as_ptr() as *mut gchar, MDB_ANY);
         assert!(!table.is_null(), "could not read MSysObjects");
         mdb_read_columns(table);
         mdb_rewind_table(table);
@@ -86,8 +86,8 @@ fn test_kkd_to_props_customers_lvprop() {
         let mut size: usize = 0;
         while mdb_fetch_row(table) != 0 {
             if libc::strcmp(name, wanted.as_ptr()) == 0 {
-                let col = g_ptr_array_index((*table).columns, (col_num - 1) as usize)
-                    as *mut MdbColumn;
+                let col =
+                    g_ptr_array_index((*table).columns, (col_num - 1) as usize) as *mut MdbColumn;
                 let mut s: usize = 0;
                 let blob = mdb_ole_read_full(mdb, col, &mut s);
                 if s != 0 && !blob.is_null() {
@@ -120,10 +120,7 @@ fn test_kkd_to_props_customers_lvprop() {
         for i in 0..(*aprops).len {
             let props = g_ptr_array_index(aprops, i as usize) as *mut MdbProperties;
             assert!(!props.is_null(), "MdbProperties #{i} is NULL");
-            assert!(
-                !(*props).hash.is_null(),
-                "MdbProperties #{i} has NULL hash"
-            );
+            assert!(!(*props).hash.is_null(), "MdbProperties #{i} has NULL hash");
             let pname = cstr((*props).name); // possibly empty
             let pairs = hash_to_pairs((*props).hash);
             eprintln!("prop block #{i} name={pname:?} entries={:?}", pairs);
@@ -181,11 +178,7 @@ fn test_table_and_column_props_well_formed() {
         let catalog = mdb_read_catalog(mdb, MDB_TABLE);
         assert!(!catalog.is_null());
 
-        let table = mdb_read_table_by_name(
-            mdb,
-            c"Customers".as_ptr() as *mut gchar,
-            MDB_TABLE,
-        );
+        let table = mdb_read_table_by_name(mdb, c"Customers".as_ptr() as *mut gchar, MDB_TABLE);
         assert!(!table.is_null(), "mdb_read_table_by_name(Customers) NULL");
         let cols = mdb_read_columns(table);
         assert!(!cols.is_null());
@@ -283,11 +276,7 @@ fn test_concrete_description_property_value() {
         let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
         assert!(!mdb.is_null());
 
-        let table = mdb_read_table_by_name(
-            mdb,
-            c"MSysObjects".as_ptr() as *mut gchar,
-            MDB_ANY,
-        );
+        let table = mdb_read_table_by_name(mdb, c"MSysObjects".as_ptr() as *mut gchar, MDB_ANY);
         assert!(!table.is_null());
         mdb_read_columns(table);
         mdb_rewind_table(table);
@@ -314,8 +303,7 @@ fn test_concrete_description_property_value() {
             if libc::strcmp(name, wanted.as_ptr()) != 0 {
                 continue;
             }
-            let col = g_ptr_array_index((*table).columns, (col_num - 1) as usize)
-                as *mut MdbColumn;
+            let col = g_ptr_array_index((*table).columns, (col_num - 1) as usize) as *mut MdbColumn;
             let mut s: usize = 0;
             let kkd = mdb_ole_read_full(mdb, col, &mut s);
             if s == 0 || kkd.is_null() {
@@ -329,10 +317,8 @@ fn test_concrete_description_property_value() {
                 let key = c"Description";
                 for i in 0..(*aprops).len {
                     let props = g_ptr_array_index(aprops, i as usize) as *mut MdbProperties;
-                    let v = g_hash_table_lookup(
-                        (*props).hash,
-                        key.as_ptr() as *const c_void,
-                    ) as *const c_char;
+                    let v = g_hash_table_lookup((*props).hash, key.as_ptr() as *const c_void)
+                        as *const c_char;
                     if !v.is_null() {
                         description = Some(cstr(v));
                     }

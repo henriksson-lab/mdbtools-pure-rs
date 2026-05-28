@@ -242,7 +242,10 @@ fn test_w_columns() {
         assert!(rows >= 1, "SQLColumnsW returned no column rows");
         // Customers has 11 columns, the first being CustomerID.
         assert_eq!(rows, 11, "expected 11 columns for Customers");
-        assert_eq!(first, "CustomerID", "first COLUMN_NAME should be CustomerID");
+        assert_eq!(
+            first, "CustomerID",
+            "first COLUMN_NAME should be CustomerID"
+        );
 
         SQLFreeStmt(hstmt, SQL_CLOSE);
         SQLDisconnect(hdbc);

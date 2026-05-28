@@ -125,8 +125,11 @@ pub fn run(args: Args) -> i32 {
 
         let opt_drop_table = resolve(args.drop_table, args.no_drop_table, MDB_SHEXP_DROPTABLE);
         let opt_not_null = resolve(args.not_null, args.no_not_null, MDB_SHEXP_CST_NOTNULL);
-        let opt_def_values =
-            resolve(args.default_values, args.no_default_values, MDB_SHEXP_DEFVALUES);
+        let opt_def_values = resolve(
+            args.default_values,
+            args.no_default_values,
+            MDB_SHEXP_DEFVALUES,
+        );
         let opt_not_empty = resolve(args.not_empty, args.no_not_empty, MDB_SHEXP_CST_NOTEMPTY);
         let opt_comments = resolve(args.comments, args.no_comments, MDB_SHEXP_COMMENTS);
         let opt_indexes = resolve(args.indexes, args.no_indexes, MDB_SHEXP_INDEXES);
@@ -171,7 +174,10 @@ pub fn run(args: Args) -> i32 {
         }
 
         // tabname / namespace as nul-terminated C strings (or NULL).
-        let tabname_c = args.table.as_ref().map(|t| std::ffi::CString::new(t.as_str()).unwrap());
+        let tabname_c = args
+            .table
+            .as_ref()
+            .map(|t| std::ffi::CString::new(t.as_str()).unwrap());
         let tabname_ptr = tabname_c
             .as_ref()
             .map(|c| c.as_ptr() as *mut c_char)
@@ -184,13 +190,7 @@ pub fn run(args: Args) -> i32 {
 
         let success = {
             let mut out = std::io::stdout().lock();
-            mdb_print_schema(
-                mdb,
-                &mut out,
-                tabname_ptr,
-                namespace_ptr,
-                export_options,
-            )
+            mdb_print_schema(mdb, &mut out, tabname_ptr, namespace_ptr, export_options)
         };
         if !tabname_ptr.is_null() && success == 0 {
             let name = args.table.as_deref().unwrap_or("");

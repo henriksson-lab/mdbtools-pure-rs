@@ -90,11 +90,8 @@ pub fn run(args: Args) -> i32 {
             return 1;
         }
 
-        let table: *mut MdbTableDef = mdb_read_table_by_name(
-            mdb,
-            b"MSysObjects\0".as_ptr() as *mut gchar,
-            MDB_ANY,
-        );
+        let table: *mut MdbTableDef =
+            mdb_read_table_by_name(mdb, b"MSysObjects\0".as_ptr() as *mut gchar, MDB_ANY);
         if table.is_null() {
             g_free(table_name as *mut c_void);
             g_free(prop_col_name as *mut c_void);
@@ -113,7 +110,8 @@ pub fn run(args: Args) -> i32 {
             name as *mut c_void,
             std::ptr::null_mut(),
         );
-        let col_num: c_int = mdb_bind_column_by_name(table, prop_col_name, buf, std::ptr::null_mut());
+        let col_num: c_int =
+            mdb_bind_column_by_name(table, prop_col_name, buf, std::ptr::null_mut());
         if col_num < 1 {
             g_free(name as *mut c_void);
             g_free(buf);

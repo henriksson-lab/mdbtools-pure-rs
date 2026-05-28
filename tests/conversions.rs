@@ -10,8 +10,8 @@ use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int, c_void};
 
 use mdbtools::libmdb::data::*;
-use mdbtools::libmdb::money::*;
 use mdbtools::libmdb::fakeglib::*;
+use mdbtools::libmdb::money::*;
 use mdbtools::mdbtools::*;
 
 use mdbtools::libmdb::file::{mdb_close, mdb_open};
@@ -113,7 +113,12 @@ fn test_date_round_trip() {
                 back.tm_sec,
             );
 
-            assert_eq!(back.tm_year, yr - 1900, "year mismatch for {yr}-{}", mon + 1);
+            assert_eq!(
+                back.tm_year,
+                yr - 1900,
+                "year mismatch for {yr}-{}",
+                mon + 1
+            );
             assert_eq!(back.tm_mon, mon, "month mismatch for {yr}-{}", mon + 1);
             assert_eq!(back.tm_mday, mday, "day mismatch for {yr}-{}", mon + 1);
             assert_eq!(back.tm_hour, hour, "hour mismatch for {yr}-{}", mon + 1);
@@ -148,7 +153,10 @@ fn test_date_leap_year_offset_is_faithful() {
         // NOTE: faithful-to-C off-by-one in leap years.
         assert_eq!(back.tm_year, 1996 - 1900);
         assert_eq!(back.tm_mon, 6);
-        assert_eq!(back.tm_mday, 5, "expected the known +1 day leap-year offset");
+        assert_eq!(
+            back.tm_mday, 5,
+            "expected the known +1 day leap-year offset"
+        );
     }
 }
 
@@ -213,7 +221,10 @@ fn test_uuid_formats() {
 
         // Everything else must be uppercase hex.
         for c in nobraces.chars().filter(|c| *c != '-') {
-            assert!(c.is_ascii_hexdigit() && !c.is_ascii_lowercase(), "non-uppercase-hex char {c}");
+            assert!(
+                c.is_ascii_hexdigit() && !c.is_ascii_lowercase(),
+                "non-uppercase-hex char {c}"
+            );
         }
 
         // A non-zero start offset should read from the correct position.
@@ -246,7 +257,13 @@ fn test_col_to_string_scalars() {
         // MDB_BYTE: unsigned 8-bit, printed with %hhu.
         {
             let buf: [u8; 1] = [200];
-            let s = take_string(mdb_col_to_string(mdb, buf.as_ptr() as *mut c_void, 0, MDB_BYTE, 1));
+            let s = take_string(mdb_col_to_string(
+                mdb,
+                buf.as_ptr() as *mut c_void,
+                0,
+                MDB_BYTE,
+                1,
+            ));
             assert_eq!(s, "200");
         }
 
@@ -254,11 +271,23 @@ fn test_col_to_string_scalars() {
         {
             // -2 = 0xFFFE little-endian
             let buf: [u8; 2] = [0xFE, 0xFF];
-            let s = take_string(mdb_col_to_string(mdb, buf.as_ptr() as *mut c_void, 0, MDB_INT, 2));
+            let s = take_string(mdb_col_to_string(
+                mdb,
+                buf.as_ptr() as *mut c_void,
+                0,
+                MDB_INT,
+                2,
+            ));
             assert_eq!(s, "-2");
 
             let buf2: [u8; 2] = [0x39, 0x30]; // 0x3039 = 12345
-            let s2 = take_string(mdb_col_to_string(mdb, buf2.as_ptr() as *mut c_void, 0, MDB_INT, 2));
+            let s2 = take_string(mdb_col_to_string(
+                mdb,
+                buf2.as_ptr() as *mut c_void,
+                0,
+                MDB_INT,
+                2,
+            ));
             assert_eq!(s2, "12345");
         }
 
@@ -266,11 +295,23 @@ fn test_col_to_string_scalars() {
         {
             // -1 = 0xFFFFFFFF
             let buf: [u8; 4] = [0xFF, 0xFF, 0xFF, 0xFF];
-            let s = take_string(mdb_col_to_string(mdb, buf.as_ptr() as *mut c_void, 0, MDB_LONGINT, 4));
+            let s = take_string(mdb_col_to_string(
+                mdb,
+                buf.as_ptr() as *mut c_void,
+                0,
+                MDB_LONGINT,
+                4,
+            ));
             assert_eq!(s, "-1");
 
             let buf2: [u8; 4] = [0x40, 0xE2, 0x01, 0x00]; // 123456
-            let s2 = take_string(mdb_col_to_string(mdb, buf2.as_ptr() as *mut c_void, 0, MDB_LONGINT, 4));
+            let s2 = take_string(mdb_col_to_string(
+                mdb,
+                buf2.as_ptr() as *mut c_void,
+                0,
+                MDB_LONGINT,
+                4,
+            ));
             assert_eq!(s2, "123456");
         }
 
@@ -278,7 +319,13 @@ fn test_col_to_string_scalars() {
         {
             let v: f32 = 1.5;
             let buf = v.to_le_bytes();
-            let s = take_string(mdb_col_to_string(mdb, buf.as_ptr() as *mut c_void, 0, MDB_FLOAT, 4));
+            let s = take_string(mdb_col_to_string(
+                mdb,
+                buf.as_ptr() as *mut c_void,
+                0,
+                MDB_FLOAT,
+                4,
+            ));
             assert_eq!(s, "1.5");
         }
 
@@ -286,7 +333,13 @@ fn test_col_to_string_scalars() {
         {
             let v: f64 = 3.25;
             let buf = v.to_le_bytes();
-            let s = take_string(mdb_col_to_string(mdb, buf.as_ptr() as *mut c_void, 0, MDB_DOUBLE, 8));
+            let s = take_string(mdb_col_to_string(
+                mdb,
+                buf.as_ptr() as *mut c_void,
+                0,
+                MDB_DOUBLE,
+                8,
+            ));
             assert_eq!(s, "3.25");
         }
 
@@ -296,7 +349,13 @@ fn test_col_to_string_scalars() {
         // match.
         {
             let buf = (34654.0f64).to_le_bytes();
-            let s = take_string(mdb_col_to_string(mdb, buf.as_ptr() as *mut c_void, 0, MDB_DATETIME, 8));
+            let s = take_string(mdb_col_to_string(
+                mdb,
+                buf.as_ptr() as *mut c_void,
+                0,
+                MDB_DATETIME,
+                8,
+            ));
             eprintln!("datetime 34654 -> `{s}`");
             // NOTE: strftime output depends on the active locale; just require
             // it mention 1994 and the day-of-month 16.
@@ -316,8 +375,12 @@ fn test_bool_format_strings() {
     unsafe {
         let mdb = open();
         // mdb_open installs mdb_set_boolean_fmt_numbers by default.
-        let f = CStr::from_ptr((*mdb).boolean_false_value).to_string_lossy().into_owned();
-        let t = CStr::from_ptr((*mdb).boolean_true_value).to_string_lossy().into_owned();
+        let f = CStr::from_ptr((*mdb).boolean_false_value)
+            .to_string_lossy()
+            .into_owned();
+        let t = CStr::from_ptr((*mdb).boolean_true_value)
+            .to_string_lossy()
+            .into_owned();
         eprintln!("bool false=`{f}` true=`{t}`");
         assert_eq!(f, "0");
         assert_eq!(t, "1");
@@ -373,7 +436,13 @@ fn test_numeric_to_string() {
         // i.e. just store the value as a 128-bit little-endian magnitude in the
         // four consecutive 32-bit words. Simplest: put the whole magnitude in
         // the first 32-bit word.
-        unsafe fn numeric(mdb: *mut MdbHandle, neg: bool, mag_lo32: u32, scale: c_int, prec: c_int) -> String {
+        unsafe fn numeric(
+            mdb: *mut MdbHandle,
+            neg: bool,
+            mag_lo32: u32,
+            scale: c_int,
+            prec: c_int,
+        ) -> String {
             let pg = (*mdb).pg_buf.as_mut_ptr();
             std::ptr::write_bytes(pg, 0, 17);
             *pg = if neg { 0x80 } else { 0x00 };
@@ -443,7 +512,9 @@ fn test_real_products_unitprice() {
 
         let mut checked = 0;
         while mdb_fetch_row(table) != 0 && checked < 5 {
-            let s = CStr::from_ptr(bufs[price_idx]).to_string_lossy().into_owned();
+            let s = CStr::from_ptr(bufs[price_idx])
+                .to_string_lossy()
+                .into_owned();
             eprintln!("UnitPrice = `{s}`");
             // currency always renders with exactly 4 decimal places.
             assert!(s.contains('.'), "money `{s}` has no decimal point");

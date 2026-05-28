@@ -8,14 +8,17 @@ use std::os::raw::{c_char, c_int, c_long, c_uchar, c_uint, c_void};
 /// Translated from the C `dump.c`. The original wrote to `stdout` via
 /// `fprintf`. We accept any `std::io::Write` to keep the library output
 /// redirectable from Rust callers (tests use a `Vec<u8>` writer).
-pub unsafe fn mdb_buffer_dump(outfile: &mut dyn Write, buf: *const c_void, start: c_long, len: usize) {
+pub unsafe fn mdb_buffer_dump(
+    outfile: &mut dyn Write,
+    buf: *const c_void,
+    start: c_long,
+    len: usize,
+) {
     let mut asc: [u8; 20] = [0; 20];
     let mut k: c_int = 0;
     // SAFETY: caller passes `buf[start..start+len]` as valid bytes.
-    let bytes: &[c_uchar] = std::slice::from_raw_parts(
-        (buf as *const c_uchar).add(start as usize),
-        len,
-    );
+    let bytes: &[c_uchar] =
+        std::slice::from_raw_parts((buf as *const c_uchar).add(start as usize), len);
 
     for j in 0..len {
         let c: u8 = bytes[j];
