@@ -28,7 +28,7 @@ use std::ptr;
 use crate::libmdb::catalog::{mdb_get_catalogentry_by_name, mdb_read_catalog};
 use crate::libmdb::data::{mdb_bind_column, mdb_fetch_row, mdb_rewind_table};
 use crate::libmdb::fakeglib::{g_ptr_array_index, gchar, GPtrArray};
-use crate::libmdb::file::{mdb_close, mdb_open};
+use crate::libmdb::file::{mdb_close, mdb_open, mdb_read_pg};
 use crate::libmdb::table::{
     mdb_free_tabledef, mdb_is_system_table, mdb_read_columns, mdb_read_table_by_name,
 };
@@ -105,6 +105,24 @@ impl Db {
     /// `MDB_VER_JET3 = 0`, `MDB_VER_JET4 = 1`, etc.
     pub fn jet_version(&self) -> u32 {
         unsafe { (*(*self.raw).f).jet_version }
+    }
+
+    /// Read `page` into the database handle's page buffer and return it.
+    pub fn read_page(&mut self, page: u64) -> io::Result<&[u8]> {
+        let rc = unsafe { mdb_read_pg(self.raw, page as std::os::raw::c_ulong) };
+        if rc == 0 {
+            Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                format!("failed to read page {page}"),
+            ))
+        } else {
+            Ok(self.page_buffer())
+        }
+    }
+
+    /// Borrow the current page buffer.
+    pub fn page_buffer(&self) -> &[u8] {
+        unsafe { &(*self.raw).pg_buf }
     }
 
     /// Read the catalog of objects of `obj_type`. Pass `MDB_ANY` for all

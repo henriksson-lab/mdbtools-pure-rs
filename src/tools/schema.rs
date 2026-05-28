@@ -5,10 +5,9 @@
 use std::os::raw::{c_char, c_int};
 
 use crate::libmdb::backend::*;
-use crate::libmdb::catalog::*;
 use crate::libmdb::fakeglib::*;
-use crate::libmdb::file::*;
 use crate::mdbtools::*;
+use crate::safe::Db;
 
 /// `#define MDB_FULL_VERSION "@PACKAGE@ v@VERSION@"` -> "mdbtools v1.0.1"
 const MDB_FULL_VERSION: &str = "mdbtools v1.0.1";
@@ -135,14 +134,14 @@ pub fn run(args: Args) -> i32 {
         let opt_indexes = resolve(args.indexes, args.no_indexes, MDB_SHEXP_INDEXES);
         let opt_relations = resolve(args.relations, args.no_relations, MDB_SHEXP_RELATIONS);
 
-        let file_c = std::ffi::CString::new(file).unwrap();
-
-        /* open the database */
-        let mdb = mdb_open(file_c.as_ptr() as *mut c_char, MdbFileFlags::MDB_NOFLAGS);
-        if mdb.is_null() {
-            eprintln!("Could not open file");
-            std::process::exit(1);
-        }
+        let mut db = match Db::open(&file) {
+            Ok(db) => db,
+            Err(_) => {
+                eprintln!("Could not open file");
+                std::process::exit(1);
+            }
+        };
+        let mdb = db.as_raw();
 
         if let Some(backend) = args.backend.as_deref() {
             let backend_c = std::ffi::CString::new(backend).unwrap();
@@ -153,7 +152,7 @@ pub fn run(args: Args) -> i32 {
         }
 
         /* read the catalog */
-        if mdb_read_catalog(mdb, MDB_TABLE).is_null() {
+        if db.read_catalog(MDB_TABLE).is_none() {
             eprintln!("File does not appear to be an Access database");
             std::process::exit(1);
         }
@@ -196,8 +195,6 @@ pub fn run(args: Args) -> i32 {
             let name = args.table.as_deref().unwrap_or("");
             eprintln!("Error: No table named \"{}\" found in the database", name);
         }
-
-        mdb_close(mdb);
 
         (success == 0) as c_int
     }

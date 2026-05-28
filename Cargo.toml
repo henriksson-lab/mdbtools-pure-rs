@@ -1,6 +1,6 @@
 [package]
-name = "mdbtools"
-version = "1.0.1"
+name = "mdbtools-rs"
+version = "0.1.0"
 edition = "2021"
 description = "A Rust translation of mdbtools, a library for reading MS Access database files"
 license = "LGPL-2.0-or-later"

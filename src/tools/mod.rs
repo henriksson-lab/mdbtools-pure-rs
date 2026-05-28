@@ -8,6 +8,8 @@
 //! The unified binary (`src/bin/mdbtools.rs`) wires each module into a clap
 //! subcommand and dispatches to its `run`.
 
+mod util;
+
 // mdb-* user tools
 pub mod array; // mdb-array
 pub mod count; // mdb-count

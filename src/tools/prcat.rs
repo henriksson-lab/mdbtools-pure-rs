@@ -13,12 +13,8 @@
 //! Positionals: `<database> [objtype]` (objtype is an integer; `-1` for all).
 //! clap enforces the original `argc` bounds (1 or 2 positionals).
 
-use std::ffi::CString;
-use std::os::raw::c_char;
-
-use crate::libmdb::catalog::*;
-use crate::libmdb::file::*;
 use crate::mdbtools::*;
+use crate::safe::Db;
 
 /// Lenient C-style atoi: skip leading whitespace, accept optional sign, then
 /// read decimal digits until non-digit. Garbage / missing args yield 0, matching
@@ -45,6 +41,24 @@ fn c_atoi(bytes: &[u8]) -> i32 {
     }
 }
 
+fn objtype_name(obj_type: i32) -> &'static str {
+    match obj_type {
+        MDB_FORM => "Form",
+        MDB_TABLE => "Table",
+        MDB_MACRO => "Macro",
+        MDB_SYSTEM_TABLE => "System Table",
+        MDB_REPORT => "Report",
+        MDB_QUERY => "Query",
+        MDB_LINKED_TABLE => "Linked Table",
+        MDB_MODULE => "Module",
+        MDB_RELATIONSHIP => "Relationship",
+        MDB_UNKNOWN_09 => "Unknown 0x09",
+        MDB_UNKNOWN_0A => "User Info",
+        MDB_DATABASE_PROPERTY => "Database",
+        _ => "Unknown",
+    }
+}
+
 #[derive(clap::Args, Debug)]
 pub struct Args {
     /// Database file
@@ -55,7 +69,6 @@ pub struct Args {
 }
 
 pub fn run(args: Args) -> i32 {
-    let db = CString::new(args.database).unwrap();
     // atoi() (not a strict parse): garbage and missing args both yield 0, so
     // mirror that with a hand-rolled lenient parse for byte-identical output.
     let obj_type = match &args.objtype {
@@ -63,11 +76,24 @@ pub fn run(args: Args) -> i32 {
         None => MDB_TABLE,
     };
 
-    unsafe {
-        let mdb = mdb_open(db.as_ptr() as *mut c_char, MdbFileFlags::MDB_NOFLAGS);
-        let mut out = std::io::stdout().lock();
-        mdb_dump_catalog(mdb, &mut out, obj_type);
-        mdb_close(mdb);
+    let mut db = match Db::open(&args.database) {
+        Ok(db) => db,
+        Err(_) => return 1,
+    };
+
+    let Some(catalog) = db.read_catalog(obj_type) else {
+        return 1;
+    };
+
+    for entry in catalog.iter() {
+        if obj_type == MDB_ANY || entry.object_type() == obj_type {
+            println!(
+                "Type: {:<12} Name: {:<48} Page: {:06x}",
+                objtype_name(entry.object_type()),
+                entry.name(),
+                entry.page(),
+            );
+        }
     }
 
     0

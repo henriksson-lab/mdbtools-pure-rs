@@ -3,17 +3,16 @@
 //! Ported from `mdbtools/src/util/updrow.c`.
 //! C usage: `updrow <file> <table> <sargs> <updstr>`.
 
-use std::ffi::{CStr, CString};
+use std::ffi::CStr;
 use std::io::Write;
 use std::os::raw::{c_char, c_int, c_void};
 
 use crate::libmdb::data::*;
 use crate::libmdb::fakeglib::*;
-use crate::libmdb::file::*;
 use crate::libmdb::index::*;
-use crate::libmdb::table::*;
 use crate::libmdb::write::*;
 use crate::mdbtools::*;
+use crate::safe::Db;
 
 /// `static MdbSargNode sarg;` inside read_to_row() in the C source.
 /// Promoted to a module-level mutable static to match the "static" lifetime
@@ -115,28 +114,24 @@ pub struct Args {
 /// int main(int argc, char **argv)
 pub fn run(args: Args) -> i32 {
     unsafe {
-        let c_database = CString::new(args.database.as_str()).unwrap();
-        let c_table = CString::new(args.table.as_str()).unwrap();
         // sargs is modified in place by strtok, so use an owned mutable buffer.
         let mut c_sargs: Vec<u8> = args.sargs.as_bytes().to_vec();
         c_sargs.push(0);
-        let c_updstr_src = CString::new(args.updstr.as_str()).unwrap();
+        let mut c_updstr: Vec<u8> = args.updstr.as_bytes().to_vec();
+        c_updstr.push(0);
 
         let mut data: [c_char; 255] = [0; 255];
         let mut len: c_int = 0;
 
-        let mdb = mdb_open(
-            c_database.as_ptr() as *mut c_char,
-            MdbFileFlags::MDB_WRITABLE,
-        );
-        let tabname = c_table.as_ptr() as *mut c_char;
+        let mut db = match Db::open_writable(&args.database) {
+            Ok(db) => db,
+            Err(_) => return 1,
+        };
         let sargname = c_sargs.as_mut_ptr() as *mut c_char;
-        let updstr = g_strdup(c_updstr_src.as_ptr());
+        let updstr = c_updstr.as_mut_ptr() as *mut c_char;
 
-        let table = mdb_read_table_by_name(mdb, tabname, MDB_TABLE);
-
-        if !table.is_null() {
-            mdb_read_columns(table);
+        if let Some(table_owner) = db.read_table(&args.table) {
+            let table = table_owner.as_raw();
             mdb_read_indices(table);
             // C: printf("updstr %s\n", updstr);
             {
@@ -177,13 +172,8 @@ pub fn run(args: Args) -> i32 {
                 data[0] = 0;
             }
             mdb_update_row(table);
-            mdb_free_tabledef(table);
         }
 
-        // updstr was duplicated via g_strdup; free with g_free.
-        g_free(updstr as *mut c_void);
-
-        mdb_close(mdb);
         0
     }
 }

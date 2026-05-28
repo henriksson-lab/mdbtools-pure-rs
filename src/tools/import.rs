@@ -9,11 +9,10 @@ use std::os::raw::{c_char, c_int, c_void};
 
 use crate::libmdb::data::*;
 use crate::libmdb::fakeglib::*;
-use crate::libmdb::file::*;
 use crate::libmdb::index::*;
-use crate::libmdb::table::*;
 use crate::libmdb::write::*;
 use crate::mdbtools::*;
+use crate::safe::Db;
 
 const MAX_ROW_SIZE: usize = 4096;
 
@@ -54,14 +53,10 @@ const USAGE_LINE: &str =
 
 pub fn run(args: Args) -> i32 {
     unsafe {
-        let row: c_int;
-        let mdb: *mut MdbHandle;
-        let table: *mut MdbTableDef;
-        let fields: *mut MdbField;
         let mut num_fields: c_int;
         let header_rows: c_int = args.header;
 
-        // -d delimiter; default "," (matches C g_strdup(",")).
+        // -d delimiter; default ",".
         let delimiter_cs = CString::new(args.delimiter.as_deref().unwrap_or(",")).unwrap();
         let delimiter: *mut c_char = delimiter_cs.as_ptr() as *mut c_char;
 
@@ -88,20 +83,19 @@ pub fn run(args: Args) -> i32 {
             return 1;
         }
 
-        mdb = mdb_open(positionals[0].as_ptr(), MdbFileFlags::MDB_WRITABLE);
-        if mdb.is_null() {
-            return 1;
-        }
-
-        table = mdb_read_table_by_name(mdb, positionals[1].as_ptr() as *mut c_char, MDB_TABLE);
-        if table.is_null() {
+        let mut db = match Db::open_writable(&args.rest[0]) {
+            Ok(db) => db,
+            Err(_) => return 1,
+        };
+        let Some(table_owner) = db.read_table(&args.rest[1]) else {
             let tname = positionals[1].to_string_lossy();
             eprintln!("Table {} not found in database", tname);
             return 1;
-        }
-        mdb_read_columns(table);
+        };
+        let table = table_owner.as_raw();
         mdb_read_indices(table);
         mdb_rewind_table(table);
+        let columns: Vec<*mut MdbColumn> = table_owner.columns().map(|col| col.as_raw()).collect();
 
         /*
          * open the CSV file and read any header rows
@@ -125,25 +119,25 @@ pub fn run(args: Args) -> i32 {
             }
         }
 
-        row = 1;
-        let _ = row; // mirror C: declared but only incremented in the original (also constant in original; see line below).
-                     // C: fields = (MdbField *) g_malloc0(sizeof(MdbField) * table->num_cols);
-                     // (Original used calloc.) Use g_malloc0 for zero-init.
+        let row: c_int = 1; // Mirrors the original, which reports a constant row number.
         let table_num_cols = (*table).num_cols;
-        let fields_bytes = std::mem::size_of::<MdbField>() * table_num_cols as usize;
-        fields = g_malloc0(fields_bytes) as *mut MdbField;
+        let mut field_storage: Vec<MdbField> = Vec::with_capacity(table_num_cols as usize);
+        field_storage.resize_with(table_num_cols as usize, || std::mem::zeroed());
+        let fields = field_storage.as_mut_ptr();
 
         loop {
+            let mut field_values: Vec<Box<[u8]>> = Vec::new();
             let Some(mut line_bytes) = read_fgets_line(&mut in_reader, MAX_ROW_SIZE) else {
                 break;
             };
             // Ensure NUL-terminated (the C code passes a C string into prep_row).
             line_bytes.push(0);
             num_fields = prep_row(
-                table,
+                &columns,
                 line_bytes.as_mut_ptr() as *mut c_char,
                 fields,
                 delimiter,
+                &mut field_values,
             );
             if num_fields == 0 {
                 eprintln!("Aborting import at row {}", row);
@@ -153,16 +147,20 @@ pub fn run(args: Args) -> i32 {
              * all the prep work is done, let's add the row
              */
             mdb_insert_row(table, num_fields, fields);
+            reset_fields(&mut field_storage);
         }
 
-        mdb_free_tabledef(table);
         drop(in_reader);
-        mdb_close(mdb);
 
-        g_free(fields as *mut c_void);
         let _ = delimiter; // backing storage owned by delimiter_cs
 
         0
+    }
+}
+
+fn reset_fields(fields: &mut [MdbField]) {
+    for field in fields {
+        *field = unsafe { std::mem::zeroed() };
     }
 }
 
@@ -194,16 +192,6 @@ fn read_fgets_line<R: BufRead>(r: &mut R, max: usize) -> Option<Vec<u8>> {
         None
     } else {
         Some(buf)
-    }
-}
-
-/// void free_values(MdbField *fields, int num_fields)
-unsafe fn free_values(fields: *mut MdbField, num_fields: c_int) {
-    for i in 0..num_fields {
-        let field_ref: &MdbField = &*fields.add(i as usize);
-        if field_ref.is_null == 0 {
-            g_free(field_ref.value);
-        }
     }
 }
 
@@ -245,8 +233,25 @@ fn strtol_hex(s: &[u8]) -> (i64, usize) {
     (if neg { -v } else { v }, i)
 }
 
+fn push_field_value(
+    field: &mut MdbField,
+    values: &mut Vec<Box<[u8]>>,
+    bytes: Vec<u8>,
+    size: c_int,
+) {
+    let mut bytes = bytes.into_boxed_slice();
+    field.value = bytes.as_mut_ptr() as *mut c_void;
+    field.siz = size;
+    values.push(bytes);
+}
+
 /// int convert_field(MdbColumn *col, char *s, MdbField *field)
-unsafe fn convert_field(col: *mut MdbColumn, s: *mut c_char, field: *mut MdbField) -> c_int {
+unsafe fn convert_field(
+    col: *mut MdbColumn,
+    s: *mut c_char,
+    field: *mut MdbField,
+    values: &mut Vec<Box<[u8]>>,
+) -> c_int {
     let mut any: MdbAny = std::mem::zeroed();
 
     let col_ref: &MdbColumn = &*col;
@@ -255,8 +260,13 @@ unsafe fn convert_field(col: *mut MdbColumn, s: *mut c_char, field: *mut MdbFiel
     field_ref.is_fixed = col_ref.is_fixed;
     match col_ref.col_type {
         MDB_TEXT => {
-            field_ref.value = g_strdup(s) as *mut c_void;
-            field_ref.siz = CStr::from_ptr(s).to_bytes().len() as c_int;
+            let cstr = CStr::from_ptr(s);
+            push_field_value(
+                field_ref,
+                values,
+                cstr.to_bytes_with_nul().to_vec(),
+                cstr.to_bytes().len() as c_int,
+            );
         }
         MDB_BYTE => {
             let s_bytes = CStr::from_ptr(s).to_bytes_with_nul();
@@ -265,9 +275,10 @@ unsafe fn convert_field(col: *mut MdbColumn, s: *mut c_char, field: *mut MdbFiel
             if s_bytes[end] != 0 {
                 return 1;
             }
-            field_ref.siz = mdb_col_fixed_size(col);
-            field_ref.value = g_malloc(field_ref.siz as usize);
-            *(field_ref.value as *mut std::os::raw::c_uchar) = any.i as std::os::raw::c_uchar;
+            let size = mdb_col_fixed_size(col);
+            let mut bytes = vec![0u8; size as usize];
+            bytes[0] = any.i as std::os::raw::c_uchar;
+            push_field_value(field_ref, values, bytes, size);
         }
         MDB_INT => {
             let s_bytes = CStr::from_ptr(s).to_bytes_with_nul();
@@ -276,9 +287,10 @@ unsafe fn convert_field(col: *mut MdbColumn, s: *mut c_char, field: *mut MdbFiel
             if s_bytes[end] != 0 {
                 return 1;
             }
-            field_ref.siz = mdb_col_fixed_size(col);
-            field_ref.value = g_malloc(field_ref.siz as usize);
-            mdb_put_int16(field_ref.value, 0, any.i as guint32);
+            let size = mdb_col_fixed_size(col);
+            let mut bytes = vec![0u8; size as usize];
+            mdb_put_int16(bytes.as_mut_ptr() as *mut c_void, 0, any.i as guint32);
+            push_field_value(field_ref, values, bytes, size);
         }
         MDB_LONGINT => {
             let s_bytes = CStr::from_ptr(s).to_bytes_with_nul();
@@ -287,9 +299,10 @@ unsafe fn convert_field(col: *mut MdbColumn, s: *mut c_char, field: *mut MdbFiel
             if s_bytes[end] != 0 {
                 return 1;
             }
-            field_ref.siz = mdb_col_fixed_size(col);
-            field_ref.value = g_malloc(field_ref.siz as usize);
-            mdb_put_int32(field_ref.value, 0, any.i as guint32);
+            let size = mdb_col_fixed_size(col);
+            let mut bytes = vec![0u8; size as usize];
+            mdb_put_int32(bytes.as_mut_ptr() as *mut c_void, 0, any.i as guint32);
+            push_field_value(field_ref, values, bytes, size);
         }
         MDB_BOOL => {
             if *s == b'1' as c_char {
@@ -314,10 +327,11 @@ unsafe fn convert_field(col: *mut MdbColumn, s: *mut c_char, field: *mut MdbFiel
 
 /// int prep_row(MdbTableDef *table, char *line, MdbField *fields, char *delim)
 unsafe fn prep_row(
-    table: *mut MdbTableDef,
+    columns: &[*mut MdbColumn],
     line: *mut c_char,
     fields: *mut MdbField,
     delim: *mut c_char,
+    field_values: &mut Vec<Box<[u8]>>,
 ) -> c_int {
     let mut i: u32;
 
@@ -326,8 +340,7 @@ unsafe fn prep_row(
      */
     g_strdelimit(line, delim, b'\n' as c_char);
     let sarray = g_strsplit(line, c"\n".as_ptr(), 0);
-    let num_cols = (*table).num_cols;
-    let columns = (*table).columns;
+    let num_cols = columns.len();
     i = 0;
     loop {
         let s = *sarray.add(i as usize);
@@ -339,7 +352,7 @@ unsafe fn prep_row(
             i += 1;
             continue;
         }
-        if i >= num_cols {
+        if i as usize >= num_cols {
             eprintln!("Number of columns in file exceeds number in table.");
             g_strfreev(sarray);
             return 0;
@@ -353,8 +366,8 @@ unsafe fn prep_row(
         // "field = %s\n"
         let s_str = CStr::from_ptr(s).to_string_lossy();
         println!("field = {}", s_str);
-        let col = g_ptr_array_index(columns, i as usize) as *mut MdbColumn;
-        if convert_field(col, s, fields.add(i as usize)) != 0 {
+        let col = columns[i as usize];
+        if convert_field(col, s, fields.add(i as usize), field_values) != 0 {
             eprintln!("Format error in column {}", i as c_int + 1);
             g_strfreev(sarray);
             return 0;
@@ -366,9 +379,8 @@ unsafe fn prep_row(
     /*
      * verify number of columns in table against number in row
      */
-    if i < num_cols {
+    if (i as usize) < num_cols {
         eprintln!("Row has {} columns, but table has {}", i, num_cols);
-        free_values(fields, i as c_int);
         return 0;
     }
     (i - 1) as c_int

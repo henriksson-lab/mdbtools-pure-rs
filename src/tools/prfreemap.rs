@@ -22,14 +22,12 @@
 //!
 //! Positional: `<database>` only (the original C `main` takes just `<file>`).
 
-use std::ffi::CString;
-use std::os::raw::{c_char, c_int, c_long, c_uchar, c_uint};
+use std::os::raw::{c_int, c_long, c_uchar, c_uint};
 
 use crate::libmdb::data::*;
 use crate::libmdb::fakeglib::*;
-use crate::libmdb::file::*;
 use crate::libmdb::map::*;
-use crate::mdbtools::*;
+use crate::safe::Db;
 
 #[derive(clap::Args, Debug)]
 pub struct Args {
@@ -39,19 +37,24 @@ pub struct Args {
 
 pub fn run(args: Args) -> i32 {
     unsafe {
-        let db = CString::new(args.database).unwrap();
-
         let mut pgnum: c_long = 0;
         let mut row_start: c_int = 0;
         let mut map_sz: usize = 0;
         let mut coln = 1;
         let map_buf: *mut c_uchar;
 
-        let mdb = mdb_open(db.as_ptr() as *mut c_char, MdbFileFlags::MDB_NOFLAGS);
+        let db = match Db::open(&args.database) {
+            Ok(db) => db,
+            Err(_) => return 1,
+        };
+        let mut db = db;
+        if db.read_page(1).is_err() {
+            return 1;
+        }
+        let mdb = db.as_raw();
 
-        mdb_read_pg(mdb, 1);
         mdb_find_row(mdb, 0, &mut row_start, &mut map_sz);
-        map_buf = (*mdb).pg_buf.as_mut_ptr().add(row_start as usize);
+        map_buf = db.page_buffer().as_ptr().add(row_start as usize) as *mut c_uchar;
         map_sz -= 1;
         /*
          * trim the end of a type 0 map
@@ -78,8 +81,6 @@ pub fn run(args: Args) -> i32 {
         if coln != 1 {
             println!();
         }
-
-        mdb_close(mdb);
 
         0
     }

@@ -15,13 +15,7 @@
 //! Positionals: `<database> <table>`. The C usage check (`argc<2`) is laxer
 //! than the actual usage (it dereferences `argv[2]`), so we require both.
 
-use std::ffi::CString;
-use std::os::raw::c_char;
-
-use crate::libmdb::data::*;
-use crate::libmdb::file::*;
-use crate::libmdb::table::*;
-use crate::mdbtools::*;
+use crate::safe::Db;
 
 #[derive(clap::Args, Debug)]
 pub struct Args {
@@ -32,21 +26,19 @@ pub struct Args {
 }
 
 pub fn run(args: Args) -> i32 {
-    unsafe {
-        let db = CString::new(args.database).unwrap();
-        let tbl = CString::new(args.table).unwrap();
+    let mut db = match Db::open(&args.database) {
+        Ok(db) => db,
+        Err(_) => return 1,
+    };
 
-        let mdb = mdb_open(db.as_ptr() as *mut c_char, MdbFileFlags::MDB_NOFLAGS);
-
-        let table = mdb_read_table_by_name(mdb, tbl.as_ptr() as *mut c_char, MDB_TABLE);
-        if !table.is_null() {
-            mdb_read_columns(table);
-            mdb_data_dump(table);
-            mdb_free_tabledef(table);
+    if let Some(mut table) = db.read_table(&args.table) {
+        let mut rows = table.rows();
+        while let Some(row) = rows.next_row() {
+            for idx in 0..row.len() {
+                println!("column {} is {}", idx + 1, row.get(idx).unwrap_or(""));
+            }
         }
-
-        mdb_close(mdb);
-
-        0
     }
+
+    0
 }

@@ -8,17 +8,23 @@
 //! propagated `--version`. clap's auto `-h`/`--help` does not conflict with any
 //! real flag here.
 
-use std::ffi::{CStr, CString};
+use std::ffi::CStr;
 use std::io::Write;
 use std::os::raw::{c_char, c_int, c_void};
 
 use crate::libmdb::data::*;
 use crate::libmdb::fakeglib::*;
-use crate::libmdb::file::*;
-use crate::libmdb::table::*;
 use crate::mdbtools::*;
+use crate::safe::Db;
+use crate::tools::util::GPtr;
 
 const EXPORT_BIND_SIZE: usize = 200000;
+
+struct JsonColumn {
+    raw: *mut MdbColumn,
+    name: std::ffi::CString,
+    col_type: c_int,
+}
 
 #[derive(clap::Args, Debug)]
 pub struct Args {
@@ -57,14 +63,6 @@ fn is_quote_type(x: c_int) -> bool {
 #[inline]
 fn is_binary_type(x: c_int) -> bool {
     x == MDB_OLE || x == MDB_BINARY || x == MDB_REPID
-}
-
-/// Allocate a C string (via g_strdup) from a Rust String option; null if None.
-unsafe fn opt_to_cstr(opt: &Option<String>) -> *mut c_char {
-    match opt {
-        Some(s) => g_strdup(CString::new(s.as_str()).unwrap().as_ptr()),
-        None => std::ptr::null_mut(),
-    }
 }
 
 /// Pure-Rust base64 encoder, returning a freshly-allocated Vec<u8> (no nul).
@@ -197,84 +195,68 @@ unsafe fn print_col<W: Write + ?Sized>(
 
 pub fn run(args: Args) -> i32 {
     unsafe {
-        let mdb: *mut MdbHandle;
-        let table: *mut MdbTableDef;
-        let mut col: *mut MdbColumn;
-        let bound_values: *mut *mut c_char;
-        let bound_lens: *mut c_int;
-
-        let date_fmt: *mut c_char = opt_to_cstr(&args.datetime_format);
-        let shortdate_fmt: *mut c_char = opt_to_cstr(&args.date_format);
-        let mut value: *mut c_char;
-        let mut length: usize;
-        let table_name: *mut c_char;
-
         // --no-unprintable sets the module-level drop_nonascii flag.
         DROP_NONASCII = args.no_unprintable as c_int;
 
-        let db_path = CString::new(args.database.as_str()).unwrap();
-        let table_arg = CString::new(args.table.as_str()).unwrap();
+        let mut db = match Db::open(&args.database) {
+            Ok(db) => db,
+            Err(_) => return 1,
+        };
+        let mdb = db.as_raw();
 
-        // We standardize on UTF-8 (no setlocale).
-        let mut error: *mut GError = std::ptr::null_mut();
-        table_name = g_locale_to_utf8(
-            table_arg.as_ptr() as *mut c_char,
-            usize::MAX,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            &mut error,
-        );
-        if table_name.is_null() {
-            let msg = CStr::from_ptr((*error).message).to_string_lossy();
-            eprintln!("argument parsing failed: {}", msg);
-            return 1;
+        let date_fmt = args
+            .datetime_format
+            .as_ref()
+            .map(|s| std::ffi::CString::new(s.as_str()).unwrap());
+        let shortdate_fmt = args
+            .date_format
+            .as_ref()
+            .map(|s| std::ffi::CString::new(s.as_str()).unwrap());
+        if let Some(fmt) = &date_fmt {
+            mdb_set_date_fmt(mdb, fmt.as_ptr() as *mut c_char);
         }
-
-        mdb = mdb_open(db_path.as_ptr() as *mut c_char, MdbFileFlags::MDB_NOFLAGS);
-        if mdb.is_null() {
-            g_free(table_name as *mut c_void);
-            return 1;
-        }
-
-        if !date_fmt.is_null() {
-            mdb_set_date_fmt(mdb, date_fmt);
-        }
-        if !shortdate_fmt.is_null() {
-            mdb_set_shortdate_fmt(mdb, shortdate_fmt);
+        if let Some(fmt) = &shortdate_fmt {
+            mdb_set_shortdate_fmt(mdb, fmt.as_ptr() as *mut c_char);
         }
 
         mdb_set_bind_size(mdb, EXPORT_BIND_SIZE);
 
-        table = mdb_read_table_by_name(mdb, table_name, MDB_TABLE);
-        if table.is_null() {
-            let name = CStr::from_ptr(table_name).to_string_lossy();
-            eprintln!("Error: Table {} does not exist in this database.", name);
-            mdb_close(mdb);
+        let Some(table_owner) = db.read_table(&args.table) else {
+            eprintln!(
+                "Error: Table {} does not exist in this database.",
+                args.table
+            );
             return 1;
-        }
+        };
+        let table = table_owner.as_raw();
 
-        /* read table */
-        mdb_read_columns(table);
         mdb_rewind_table(table);
 
         // Cache fields that are stable across the fetch loop.
-        let num_cols = (*table).num_cols;
-        let columns = (*table).columns;
+        let columns: Vec<JsonColumn> = table_owner
+            .columns()
+            .map(|col| JsonColumn {
+                raw: col.as_raw(),
+                name: std::ffi::CString::new(col.name()).unwrap(),
+                col_type: col.col_type(),
+            })
+            .collect();
+        let num_cols = columns.len();
 
-        bound_values =
-            g_malloc(num_cols as usize * std::mem::size_of::<*mut c_char>()) as *mut *mut c_char;
-        bound_lens = g_malloc(num_cols as usize * std::mem::size_of::<c_int>()) as *mut c_int;
+        let mut bound_values: Vec<Box<[u8]>> = Vec::with_capacity(num_cols);
+        let mut bound_lens: Vec<c_int> = vec![0; num_cols];
+        for _ in 0..num_cols {
+            bound_values.push(vec![0; EXPORT_BIND_SIZE].into_boxed_slice());
+        }
         for i in 0..num_cols {
-            *bound_values.add(i as usize) = g_malloc0(EXPORT_BIND_SIZE) as *mut c_char;
             let ret = mdb_bind_column(
                 table,
                 i as c_int + 1,
-                *bound_values.add(i as usize) as *mut c_void,
-                bound_lens.add(i as usize),
+                bound_values[i].as_mut_ptr() as *mut c_void,
+                &mut bound_lens[i],
             );
             if ret == -1 {
                 eprintln!("Failed to bind column {}", i as c_int + 1);
-                mdb_close(mdb);
                 return 1;
             }
         }
@@ -285,51 +267,41 @@ pub fn run(args: Args) -> i32 {
             while mdb_fetch_row(table) != 0 {
                 outfile.write_all(ROW_START).ok();
                 let mut add_delimiter: c_int = 0;
-                for i in 0..num_cols {
-                    col = g_ptr_array_index(columns, i as usize) as *mut MdbColumn;
-                    let col_type = (*col).col_type;
-                    if *bound_lens.add(i as usize) != 0 {
+                for (i, col) in columns.iter().enumerate() {
+                    if bound_lens[i] != 0 {
                         if add_delimiter != 0 {
                             outfile.write_all(DELIMITER).ok();
                             add_delimiter = 0;
                         }
 
-                        if col_type == MDB_OLE {
-                            length = 0;
-                            value = mdb_ole_read_full(mdb, col, &mut length) as *mut c_char;
+                        if col.col_type == MDB_OLE {
+                            let mut length = 0;
+                            let value = GPtr::from_raw(
+                                mdb_ole_read_full(mdb, col.raw, &mut length) as *mut c_char,
+                            );
+                            print_col(
+                                &mut outfile,
+                                col.name.as_ptr() as *mut c_char,
+                                value.as_ptr(),
+                                col.col_type,
+                                length as c_int,
+                            );
                         } else {
-                            value = *bound_values.add(i as usize);
-                            length = *bound_lens.add(i as usize) as usize;
+                            print_col(
+                                &mut outfile,
+                                col.name.as_ptr() as *mut c_char,
+                                bound_values[i].as_mut_ptr() as *mut c_char,
+                                col.col_type,
+                                bound_lens[i],
+                            );
                         }
-                        print_col(
-                            &mut outfile,
-                            (*col).name().as_ptr() as *mut c_char,
-                            value,
-                            col_type,
-                            length as c_int,
-                        );
                         add_delimiter = 1;
-                        if col_type == MDB_OLE {
-                            g_free(value as *mut c_void);
-                        }
                     }
                 }
                 outfile.write_all(ROW_END).ok();
             }
         }
 
-        /* free the memory used to bind */
-        for i in 0..num_cols {
-            g_free(*bound_values.add(i as usize) as *mut c_void);
-        }
-        g_free(bound_values as *mut c_void);
-        g_free(bound_lens as *mut c_void);
-        mdb_free_tabledef(table);
-        g_free(table_name as *mut c_void);
-        g_free(date_fmt as *mut c_void);
-        g_free(shortdate_fmt as *mut c_void);
-
-        mdb_close(mdb);
         0
     }
 }

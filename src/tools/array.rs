@@ -6,14 +6,8 @@
 //! Ported from `mdbtools/src/util/mdb-array.c` (orphaned reference:
 //! `src/util/mdb-array.rs`). Positionals: `<database> <table>`.
 
-use std::ffi::CStr;
-use std::os::raw::{c_char, c_void};
-
-use crate::libmdb::data::*;
-use crate::libmdb::fakeglib::*;
-use crate::libmdb::file::*;
-use crate::libmdb::table::*;
 use crate::mdbtools::*;
+use crate::safe::Db;
 
 #[derive(clap::Args, Debug)]
 pub struct Args {
@@ -26,108 +20,69 @@ pub struct Args {
 }
 
 pub fn run(args: Args) -> i32 {
-    unsafe {
-        let database = std::ffi::CString::new(args.database).unwrap();
-        // `argv[2]` (the table name) is used both to read the table and printed
-        // verbatim via `%s` into the generated C source.
-        let table_name = std::ffi::CString::new(args.table).unwrap();
-        let table_name_str = table_name.to_string_lossy();
+    // `argv[2]` (the table name) is used both to read the table and printed
+    // verbatim via `%s` into the generated C source.
+    let table_name = args.table;
+    let delimiter = ", ";
+    let quote_text = true;
+    let mut count = 0;
 
-        let mdb: *mut MdbHandle;
-        let table: *mut MdbTableDef;
-        let mut col: *mut MdbColumn;
-        /* doesn't handle tables > 256 columns.  Can that happen? */
-        let mut bound_values: [*mut c_char; 256] = [std::ptr::null_mut(); 256];
-        // char delimiter [] = ", ";
-        let delimiter = ", ";
-        let quote_text: bool = true;
-        let mut count: i32 = 0;
-        let mut started: bool;
+    eprintln!("mdb-array is deprecated and will disappear in a future version of mdbtools.");
+    eprintln!("Please drop us a line if you have any use of it.");
+    eprintln!("See https://github.com/mdbtools/mdbtools/issues/197");
+    eprintln!();
 
-        eprintln!("mdb-array is deprecated and will disappear in a future version of mdbtools.");
-        eprintln!("Please drop us a line if you have any use of it.");
-        eprintln!("See https://github.com/mdbtools/mdbtools/issues/197");
-        eprintln!();
+    let mut db = match Db::open(&args.database) {
+        Ok(db) => db,
+        Err(_) => return 1,
+    };
 
-        mdb = mdb_open(database.as_ptr(), MdbFileFlags::MDB_NOFLAGS);
-        if mdb.is_null() {
-            return 1;
-        }
+    if let Some(mut table) = db.read_table(&table_name) {
+        let col_types: Vec<_> = table.columns().map(|col| col.col_type()).collect();
 
-        table = mdb_read_table_by_name(mdb, table_name.as_ptr() as *mut gchar, MDB_TABLE);
-        if !table.is_null() {
-            mdb_read_columns(table);
-            mdb_rewind_table(table);
+        println!("/******************************************************************/");
+        println!("/* THIS IS AN AUTOMATICALLY GENERATED FILE.  DO NOT EDIT IT!!!!!! */");
+        println!("/******************************************************************/");
+        println!();
+        println!("#include <stdio.h>");
+        println!("#include \"types.h\"");
+        println!("#include \"dump.h\"");
+        println!();
+        println!("const {} {}_array [] = {{", table_name, table_name);
 
-            // Cache fields stable across the fetch loop.
-            let num_cols = (*table).num_cols;
-            let columns = (*table).columns;
-
-            for j in 0..num_cols {
-                let buf = g_malloc(MDB_BIND_SIZE) as *mut c_char;
-                bound_values[j as usize] = buf;
-                *buf = b'\0' as c_char;
-                mdb_bind_column(
-                    table,
-                    (j + 1) as std::os::raw::c_int,
-                    buf as *mut c_void,
-                    std::ptr::null_mut(),
-                );
+        let mut started = false;
+        let mut rows = table.rows();
+        while let Some(row) = rows.next_row() {
+            if started {
+                println!(",");
             }
-
-            println!("/******************************************************************/");
-            println!("/* THIS IS AN AUTOMATICALLY GENERATED FILE.  DO NOT EDIT IT!!!!!! */");
-            println!("/******************************************************************/");
-            println!();
-            println!("#include <stdio.h>");
-            println!("#include \"types.h\"");
-            println!("#include \"dump.h\"");
-            println!();
-            println!("const {} {}_array [] = {{", table_name_str, table_name_str);
-
-            count = 0;
-            started = false;
-            while mdb_fetch_row(table) != 0 {
-                if started {
-                    println!(",");
-                }
-                started = true;
-                // "{\t\t\t\t/* %6d */\n\t" — 6-char right-justified count.
-                println!("{{\t\t\t\t/* {:>6} */", count);
+            started = true;
+            // "{\t\t\t\t/* %6d */\n\t" — 6-char right-justified count.
+            println!("{{\t\t\t\t/* {:>6} */", count);
+            print!("\t");
+            for (idx, col_type) in col_types.iter().copied().enumerate() {
                 print!("\t");
-                for jc in 0..num_cols {
-                    print!("\t");
-                    col = g_ptr_array_index(columns, jc as usize) as *mut MdbColumn;
-                    let col_type = (*col).col_type;
-                    let value = CStr::from_ptr(bound_values[jc as usize]).to_string_lossy();
-                    if quote_text && (col_type == MDB_TEXT || col_type == MDB_MEMO) {
-                        print!("\"{}\"", value);
-                    } else {
-                        print!("{}", value);
-                    }
-                    if jc != num_cols - 1 {
-                        println!("{}", delimiter);
-                    } else {
-                        println!();
-                    }
+                let value = row.get(idx).unwrap_or("");
+                if quote_text && (col_type == MDB_TEXT || col_type == MDB_MEMO) {
+                    print!("\"{}\"", value);
+                } else {
+                    print!("{}", value);
                 }
-                print!("}}");
-                count += 1;
+                if idx != col_types.len() - 1 {
+                    println!("{}", delimiter);
+                } else {
+                    println!();
+                }
             }
-            println!();
-            println!("}};");
-            println!();
-
-            for jj3 in 0..num_cols {
-                g_free(bound_values[jj3 as usize] as *mut c_void);
-            }
-            mdb_free_tabledef(table);
+            print!("}}");
+            count += 1;
         }
-
-        mdb_close(mdb);
-
-        println!("const int {}_array_length = {};", table_name_str, count);
-
-        0
+        println!();
+        println!("}};");
+        println!();
     }
+
+    println!("const int {}_array_length = {};", table_name, count);
+
+    0
 }

@@ -19,6 +19,15 @@ fn open_db_and_check_jet_version() {
 }
 
 #[test]
+fn read_page_returns_current_page_buffer() {
+    let mut db = Db::open(nwind_path()).expect("open nwind.mdb");
+    let page = db.read_page(0).expect("page 0");
+    assert_eq!(page.len(), mdbtools::mdbtools::MDB_PGSIZE);
+    assert_eq!(page[0], 0);
+    assert_eq!(db.page_buffer()[0], 0);
+}
+
+#[test]
 fn open_missing_db_returns_err() {
     let res = Db::open("/nonexistent/path/does-not-exist.mdb");
     assert!(res.is_err(), "expected Err opening nonexistent file");

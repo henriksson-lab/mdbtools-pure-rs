@@ -11,10 +11,10 @@ use std::os::raw::{c_char, c_int, c_void};
 
 use crate::libmdb::data::*;
 use crate::libmdb::fakeglib::*;
-use crate::libmdb::file::*;
 use crate::libmdb::props::*;
-use crate::libmdb::table::*;
 use crate::mdbtools::*;
+use crate::safe::Db;
+use crate::tools::util::GPtr;
 
 /// `#define MDB_FULL_VERSION "@PACKAGE@ v@VERSION@"` -> "mdbtools v1.0.1"
 const MDB_FULL_VERSION: &str = "mdbtools v1.0.1";
@@ -57,77 +57,52 @@ pub fn run(args: Args) -> i32 {
             return 1;
         }
 
-        // CStrings for argv[1..]. argv[1]=file, argv[2]=object name, argv[3]=propcol.
-        let argv1 = std::ffi::CString::new(args.args[0].as_str()).unwrap();
-        let argv2 = std::ffi::CString::new(args.args[1].as_str()).unwrap();
-
-        let table_name: *mut c_char = g_locale_to_utf8(
-            argv2.as_ptr(),
-            usize::MAX,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        );
-        let prop_col_name: *mut gchar;
-        if argc < 4 {
-            prop_col_name = g_strdup(b"LvProp\0".as_ptr() as *const c_char);
+        let object_name = std::ffi::CString::new(args.args[1].as_str()).unwrap();
+        let prop_col_name = if argc < 4 {
+            std::ffi::CString::new("LvProp").unwrap()
         } else {
-            let argv3 = std::ffi::CString::new(args.args[2].as_str()).unwrap();
-            prop_col_name = g_locale_to_utf8(
-                argv3.as_ptr(),
-                usize::MAX,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            );
-        }
-        if table_name.is_null() || prop_col_name.is_null() {
-            return 1;
-        }
+            std::ffi::CString::new(args.args[2].as_str()).unwrap()
+        };
 
-        let mdb: *mut MdbHandle = mdb_open(argv1.as_ptr(), MdbFileFlags::MDB_NOFLAGS);
-        if mdb.is_null() {
-            return 1;
-        }
+        let mut db = match Db::open(&args.args[0]) {
+            Ok(db) => db,
+            Err(_) => return 1,
+        };
+        let mdb = db.as_raw();
 
-        let table: *mut MdbTableDef =
-            mdb_read_table_by_name(mdb, b"MSysObjects\0".as_ptr() as *mut gchar, MDB_ANY);
-        if table.is_null() {
-            g_free(table_name as *mut c_void);
-            g_free(prop_col_name as *mut c_void);
-            mdb_close(mdb);
+        let Some(table_owner) = db.read_table("MSysObjects") else {
             return 1;
-        }
-        mdb_read_columns(table);
+        };
+        let table = table_owner.as_raw();
         mdb_rewind_table(table);
 
         let bind_size = (*mdb).bind_size;
-        let name: *mut c_char = g_malloc(bind_size) as *mut c_char;
-        let buf: *mut c_void = g_malloc(bind_size);
+        let mut name_buf = vec![0 as c_char; bind_size];
+        let mut prop_buf = vec![0u8; bind_size];
+        let name = name_buf.as_mut_ptr();
+        let buf = prop_buf.as_mut_ptr() as *mut c_void;
         mdb_bind_column_by_name(
             table,
             b"Name\0".as_ptr() as *mut gchar,
             name as *mut c_void,
             std::ptr::null_mut(),
         );
-        let col_num: c_int =
-            mdb_bind_column_by_name(table, prop_col_name, buf, std::ptr::null_mut());
+        let col_num: c_int = mdb_bind_column_by_name(
+            table,
+            prop_col_name.as_ptr() as *mut gchar,
+            buf,
+            std::ptr::null_mut(),
+        );
         if col_num < 1 {
-            g_free(name as *mut c_void);
-            g_free(buf);
-            mdb_free_tabledef(table);
-            g_free(table_name as *mut c_void);
-            mdb_close(mdb);
             // "Column %s not found in MSysObjects!\n"
-            let s = CStr::from_ptr(prop_col_name).to_string_lossy();
+            let s = prop_col_name.to_string_lossy();
             println!("Column {} not found in MSysObjects!", s);
-            g_free(prop_col_name as *mut c_void);
             return 1;
         }
 
         let mut found = 0;
         while mdb_fetch_row(table) != 0 {
-            if CStr::from_ptr(name) == CStr::from_ptr(table_name) {
+            if CStr::from_ptr(name) == object_name.as_c_str() {
                 found = 1;
                 break;
             }
@@ -137,27 +112,18 @@ pub fn run(args: Args) -> i32 {
             let columns = (*table).columns;
             let col = g_ptr_array_index(columns, (col_num - 1) as usize) as *mut MdbColumn;
             let mut size: usize = 0;
-            let kkd = mdb_ole_read_full(mdb, col, &mut size);
+            let kkd = GPtr::from_raw(mdb_ole_read_full(mdb, col, &mut size));
             if size != 0 {
-                dump_kkd(mdb, kkd, size);
+                dump_kkd(mdb, kkd.as_ptr(), size);
             } else {
                 println!("No properties.");
             }
-            g_free(kkd);
         }
-
-        g_free(name as *mut c_void);
-        g_free(buf);
-        mdb_free_tabledef(table);
-        mdb_close(mdb);
-        g_free(table_name as *mut c_void);
 
         if found == 0 {
-            let s = CStr::from_ptr(prop_col_name).to_string_lossy();
+            let s = prop_col_name.to_string_lossy();
             println!("Object {} not found in database file!", s);
         }
-
-        g_free(prop_col_name as *mut c_void);
 
         (found == 0) as i32
     }

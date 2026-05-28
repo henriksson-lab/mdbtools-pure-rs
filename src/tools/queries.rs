@@ -5,12 +5,10 @@
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int, c_void};
 
-use crate::libmdb::catalog::*;
 use crate::libmdb::data::*;
 use crate::libmdb::fakeglib::*;
-use crate::libmdb::file::*;
-use crate::libmdb::table::*;
 use crate::mdbtools::*;
+use crate::safe::{Catalog, Db};
 
 const QUERY_BIND_SIZE: usize = 200000;
 
@@ -67,6 +65,10 @@ unsafe fn buf_mut<'a>(p: *mut c_char) -> &'a mut [c_char] {
     std::slice::from_raw_parts_mut(p, QUERY_BIND_SIZE)
 }
 
+fn bind_buffer(size: usize) -> Box<[c_char]> {
+    vec![0; size].into_boxed_slice()
+}
+
 /// `mdb-queries [options] <file> [query name]`
 ///
 /// Original GOption flags (mdb-queries.c):
@@ -107,15 +109,9 @@ pub struct Args {
 
 pub fn run(args: Args) -> i32 {
     unsafe {
-        let mdb: *mut MdbHandle;
-        let mut entry: *mut MdbCatalogEntry = std::ptr::null_mut();
-        let mut sys_queries: *mut MdbCatalogEntry = std::ptr::null_mut();
-        let table: *mut MdbTableDef;
         let mut list_only: c_int = if args.list { 1 } else { 0 };
-        let mut found_match: c_int = 0;
         let line_break: c_int = if args.newline { 1 } else { 0 };
-        let query_id: *mut c_char;
-        let mut query_name: *mut c_char = std::ptr::null_mut();
+        let mut query_name_cs: Option<CString> = None;
         let bind_size: usize = QUERY_BIND_SIZE;
 
         // -d delimiter (keep a CString alive for the raw pointer)
@@ -129,22 +125,34 @@ pub fn run(args: Args) -> i32 {
         };
 
         // variables for the msysqueries table
-        let attribute = g_malloc(bind_size) as *mut c_char;
-        let expression = g_malloc(bind_size) as *mut c_char;
-        let flag = g_malloc(bind_size) as *mut c_char;
-        let name1 = g_malloc(bind_size) as *mut c_char;
-        let name2 = g_malloc(bind_size) as *mut c_char;
-        let objectid = g_malloc(bind_size) as *mut c_char;
-        let order = g_malloc(bind_size) as *mut c_char;
+        let mut attribute_buf = bind_buffer(bind_size);
+        let mut expression_buf = bind_buffer(bind_size);
+        let mut flag_buf = bind_buffer(bind_size);
+        let mut name1_buf = bind_buffer(bind_size);
+        let mut name2_buf = bind_buffer(bind_size);
+        let mut objectid_buf = bind_buffer(bind_size);
+        let mut order_buf = bind_buffer(bind_size);
+        let attribute = attribute_buf.as_mut_ptr();
+        let expression = expression_buf.as_mut_ptr();
+        let flag = flag_buf.as_mut_ptr();
+        let name1 = name1_buf.as_mut_ptr();
+        let name2 = name2_buf.as_mut_ptr();
+        let objectid = objectid_buf.as_mut_ptr();
+        let order = order_buf.as_mut_ptr();
 
         //variables for the generation of sql
-        let sql_tables = g_malloc(bind_size) as *mut c_char;
-        let sql_predicate = g_malloc(bind_size) as *mut c_char;
-        let sql_columns = g_malloc(bind_size) as *mut c_char;
-        let sql_where = g_malloc(bind_size) as *mut c_char;
-        let sql_sorting = g_malloc(bind_size) as *mut c_char;
-        // C uses g_malloc (uninitialized); the strcmp(...,"")==0 checks below
-        // require these to start empty. Match the well-defined start state.
+        let mut sql_tables_buf = bind_buffer(bind_size);
+        let mut sql_predicate_buf = bind_buffer(bind_size);
+        let mut sql_columns_buf = bind_buffer(bind_size);
+        let mut sql_where_buf = bind_buffer(bind_size);
+        let mut sql_sorting_buf = bind_buffer(bind_size);
+        let sql_tables = sql_tables_buf.as_mut_ptr();
+        let sql_predicate = sql_predicate_buf.as_mut_ptr();
+        let sql_columns = sql_columns_buf.as_mut_ptr();
+        let sql_where = sql_where_buf.as_mut_ptr();
+        let sql_sorting = sql_sorting_buf.as_mut_ptr();
+        // The strcmp(...,"")==0 checks below require these to start empty.
+        // Match the well-defined start state explicitly.
         *sql_tables.add(0) = 0;
         *sql_predicate.add(0) = 0;
         *sql_columns.add(0) = 0;
@@ -165,8 +173,6 @@ pub fn run(args: Args) -> i32 {
             .map(|q| CString::new(q.as_str()).unwrap());
         let argc: c_int = 1 + file_cs.is_some() as c_int + query_cs.is_some() as c_int;
 
-        let mut error: *mut GError = std::ptr::null_mut();
-
         if args.version {
             if argc > 1 {
                 // help to stderr (clap usage would differ; print a faithful note)
@@ -180,18 +186,7 @@ pub fn run(args: Args) -> i32 {
         if argc == 2 {
             list_only = 1;
         } else if argc == 3 {
-            query_name = g_locale_to_utf8(
-                query_cs.as_ref().unwrap().as_ptr() as *mut c_char,
-                usize::MAX,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                &mut error,
-            );
-            if query_name.is_null() {
-                let msg = CStr::from_ptr((*error).message).to_string_lossy();
-                eprintln!("argument parsing failed: {}", msg);
-                return 1;
-            }
+            query_name_cs = query_cs;
         } else {
             eprint!("Wrong number of arguments.\n\n");
             eprintln!("{}", USAGE_LINE);
@@ -199,229 +194,209 @@ pub fn run(args: Args) -> i32 {
         }
 
         /* open the database */
-        mdb = mdb_open(
-            file_cs.as_ref().unwrap().as_ptr(),
-            MdbFileFlags::MDB_NOFLAGS,
-        );
-        if mdb.is_null() {
-            eprintln!("Couldn't open database.");
-            return 1;
-        }
+        let mut db = match Db::open(args.file.as_ref().unwrap()) {
+            Ok(db) => db,
+            Err(_) => {
+                eprintln!("Couldn't open database.");
+                return 1;
+            }
+        };
+        let mdb = db.as_raw();
 
         mdb_set_bind_size(mdb, bind_size);
 
         /* read the catalog */
-        if mdb_read_catalog(mdb, MDB_ANY).is_null() {
-            eprintln!("File does not appear to be an Access database");
-            return 1;
-        }
+        let catalog = match db.read_catalog(MDB_ANY) {
+            Some(catalog) => catalog,
+            None => {
+                eprintln!("File does not appear to be an Access database");
+                return 1;
+            }
+        };
 
         if list_only != 0 {
-            mdb_list_queries(mdb, line_break, delimiter);
+            list_queries(&catalog, line_break, delimiter);
         } else {
-            /* let's get the entry for the user specified query
-            we also want to get the catalog for the MSysQueries table
-            while we are here */
-            let num_catalog = (*mdb).num_catalog;
-            let catalog = (*mdb).catalog;
-            for i in 0..num_catalog {
-                let temp = g_ptr_array_index(catalog, i as usize) as *mut MdbCatalogEntry;
-                let temp_ref: &MdbCatalogEntry = &*temp;
+            let query_name = query_name_cs.as_ref().unwrap().as_c_str();
+            /* let's get the entry for the user specified query */
+            let query_object_name = catalog
+                .iter()
+                .find(|entry| {
+                    entry.object_type() == MDB_QUERY && (*entry.as_raw()).name() == query_name
+                })
+                .map(|entry| CStr::from_ptr((*entry.as_raw()).object_name.as_ptr()).to_owned());
 
-                if temp_ref.name() == CStr::from_ptr(query_name) {
-                    entry = temp;
-                    found_match = 1;
-                } else if temp_ref.name() == c"MSysQueries" {
-                    sys_queries = temp;
-                }
-            }
+            let Some(query_object_name) = query_object_name else {
+                let qn = query_name.to_string_lossy();
+                eprintln!("Couldn't locate the specified query: {}", qn);
+                return 0;
+            };
 
-            if found_match != 0 {
-                /* Let's get the id for the query */
-                query_id = mdb_get_query_id(mdb, (*entry).object_name.as_mut_ptr());
+            drop(catalog);
 
-                let table_t = mdb_read_table(sys_queries);
-                table = table_t;
+            /* Let's get the id for the query */
+            let Some(query_id) = mdb_get_query_id(&mut db, query_object_name.as_ptr()) else {
+                return 0;
+            };
 
-                if !table.is_null() {
-                    mdb_read_columns(table);
+            let Some(table_owner) = db.read_table("MSysQueries") else {
+                return 0;
+            };
+            let table = table_owner.as_raw();
 
-                    mdb_bind_column_by_name(
-                        table,
-                        c"Attribute".as_ptr() as *mut gchar,
-                        attribute as *mut c_void,
-                        std::ptr::null_mut(),
-                    );
-                    mdb_bind_column_by_name(
-                        table,
-                        c"Expression".as_ptr() as *mut gchar,
-                        expression as *mut c_void,
-                        std::ptr::null_mut(),
-                    );
-                    mdb_bind_column_by_name(
-                        table,
-                        c"Flag".as_ptr() as *mut gchar,
-                        flag as *mut c_void,
-                        std::ptr::null_mut(),
-                    );
-                    mdb_bind_column_by_name(
-                        table,
-                        c"Name1".as_ptr() as *mut gchar,
-                        name1 as *mut c_void,
-                        std::ptr::null_mut(),
-                    );
-                    mdb_bind_column_by_name(
-                        table,
-                        c"Name2".as_ptr() as *mut gchar,
-                        name2 as *mut c_void,
-                        std::ptr::null_mut(),
-                    );
-                    mdb_bind_column_by_name(
-                        table,
-                        c"ObjectId".as_ptr() as *mut gchar,
-                        objectid as *mut c_void,
-                        std::ptr::null_mut(),
-                    );
-                    mdb_bind_column_by_name(
-                        table,
-                        c"Order".as_ptr() as *mut gchar,
-                        order as *mut c_void,
-                        std::ptr::null_mut(),
-                    );
+            mdb_bind_column_by_name(
+                table,
+                c"Attribute".as_ptr() as *mut gchar,
+                attribute as *mut c_void,
+                std::ptr::null_mut(),
+            );
+            mdb_bind_column_by_name(
+                table,
+                c"Expression".as_ptr() as *mut gchar,
+                expression as *mut c_void,
+                std::ptr::null_mut(),
+            );
+            mdb_bind_column_by_name(
+                table,
+                c"Flag".as_ptr() as *mut gchar,
+                flag as *mut c_void,
+                std::ptr::null_mut(),
+            );
+            mdb_bind_column_by_name(
+                table,
+                c"Name1".as_ptr() as *mut gchar,
+                name1 as *mut c_void,
+                std::ptr::null_mut(),
+            );
+            mdb_bind_column_by_name(
+                table,
+                c"Name2".as_ptr() as *mut gchar,
+                name2 as *mut c_void,
+                std::ptr::null_mut(),
+            );
+            mdb_bind_column_by_name(
+                table,
+                c"ObjectId".as_ptr() as *mut gchar,
+                objectid as *mut c_void,
+                std::ptr::null_mut(),
+            );
+            mdb_bind_column_by_name(
+                table,
+                c"Order".as_ptr() as *mut gchar,
+                order as *mut c_void,
+                std::ptr::null_mut(),
+            );
 
-                    mdb_rewind_table(table);
+            mdb_rewind_table(table);
 
-                    while mdb_fetch_row(table) != 0 {
-                        if CStr::from_ptr(query_id) == CStr::from_ptr(objectid) {
-                            flagint = catoi(CStr::from_ptr(flag).to_bytes());
-                            //we have a row for our query
-                            match catoi(CStr::from_ptr(attribute).to_bytes()) {
-                                3 => {
-                                    // predicate
-                                    if flagint & 0x30 != 0 {
-                                        cstrcpy(buf_mut(sql_predicate), b" TOP ");
-                                        cstrcat(
-                                            buf_mut(sql_predicate),
-                                            CStr::from_ptr(name1).to_bytes(),
-                                        );
-                                        if flagint & 0x20 != 0 {
-                                            cstrcat(buf_mut(sql_predicate), b" PERCENT");
-                                        }
-                                    } else if flagint & 0x8 != 0 {
-                                        cstrcpy(buf_mut(sql_predicate), b" DISTINCTROW");
-                                    } else if flagint & 0x2 != 0 {
-                                        cstrcpy(buf_mut(sql_predicate), b" DISTINCT");
-                                    }
+            while mdb_fetch_row(table) != 0 {
+                if query_id.as_c_str() == CStr::from_ptr(objectid) {
+                    flagint = catoi(CStr::from_ptr(flag).to_bytes());
+                    //we have a row for our query
+                    match catoi(CStr::from_ptr(attribute).to_bytes()) {
+                        3 => {
+                            // predicate
+                            if flagint & 0x30 != 0 {
+                                cstrcpy(buf_mut(sql_predicate), b" TOP ");
+                                cstrcat(buf_mut(sql_predicate), CStr::from_ptr(name1).to_bytes());
+                                if flagint & 0x20 != 0 {
+                                    cstrcat(buf_mut(sql_predicate), b" PERCENT");
                                 }
-                                5 => {
-                                    // table name
-                                    if *sql_tables != 0 {
-                                        cstrcat(buf_mut(sql_tables), b",");
-                                    }
-                                    // sprintf("[%s]", name1) at end of sql_tables.
-                                    let name1_bytes = CStr::from_ptr(name1).to_bytes();
-                                    let tables_slice = buf_mut(sql_tables);
-                                    let mut dlen = 0usize;
-                                    while tables_slice[dlen] != 0 {
-                                        dlen += 1;
-                                    }
-                                    tables_slice[dlen] = b'[' as c_char;
-                                    for (i, &b) in name1_bytes.iter().enumerate() {
-                                        tables_slice[dlen + 1 + i] = b as c_char;
-                                    }
-                                    tables_slice[dlen + 1 + name1_bytes.len()] = b']' as c_char;
-                                    tables_slice[dlen + 2 + name1_bytes.len()] = 0;
-                                }
-                                6 => {
-                                    // column name
-                                    let expr_bytes = CStr::from_ptr(expression).to_bytes();
-                                    if *sql_columns == 0 {
-                                        cstrcpy(buf_mut(sql_columns), expr_bytes);
-                                    } else {
-                                        cstrcat(buf_mut(sql_columns), b",");
-                                        cstrcat(buf_mut(sql_columns), expr_bytes);
-                                    }
-                                }
-                                7 => {
-                                    // join/relationship where clause
-                                }
-                                8 => {
-                                    // where clause
-                                    cstrcpy(
-                                        buf_mut(sql_where),
-                                        CStr::from_ptr(expression).to_bytes(),
-                                    );
-                                }
-                                11 => {
-                                    // sorting
-                                    if *sql_sorting == 0 {
-                                        cstrcpy(buf_mut(sql_sorting), b"ORDER BY ");
-                                        cstrcat(
-                                            buf_mut(sql_sorting),
-                                            CStr::from_ptr(expression).to_bytes(),
-                                        );
-                                        if CStr::from_ptr(name1) == c"D" {
-                                            cstrcat(buf_mut(sql_sorting), b" DESCENDING");
-                                        }
-                                    }
-                                }
-                                _ => {}
+                            } else if flagint & 0x8 != 0 {
+                                cstrcpy(buf_mut(sql_predicate), b" DISTINCTROW");
+                            } else if flagint & 0x2 != 0 {
+                                cstrcpy(buf_mut(sql_predicate), b" DISTINCT");
                             }
                         }
+                        5 => {
+                            // table name
+                            if *sql_tables != 0 {
+                                cstrcat(buf_mut(sql_tables), b",");
+                            }
+                            // sprintf("[%s]", name1) at end of sql_tables.
+                            let name1_bytes = CStr::from_ptr(name1).to_bytes();
+                            let tables_slice = buf_mut(sql_tables);
+                            let mut dlen = 0usize;
+                            while tables_slice[dlen] != 0 {
+                                dlen += 1;
+                            }
+                            tables_slice[dlen] = b'[' as c_char;
+                            for (i, &b) in name1_bytes.iter().enumerate() {
+                                tables_slice[dlen + 1 + i] = b as c_char;
+                            }
+                            tables_slice[dlen + 1 + name1_bytes.len()] = b']' as c_char;
+                            tables_slice[dlen + 2 + name1_bytes.len()] = 0;
+                        }
+                        6 => {
+                            // column name
+                            let expr_bytes = CStr::from_ptr(expression).to_bytes();
+                            if *sql_columns == 0 {
+                                cstrcpy(buf_mut(sql_columns), expr_bytes);
+                            } else {
+                                cstrcat(buf_mut(sql_columns), b",");
+                                cstrcat(buf_mut(sql_columns), expr_bytes);
+                            }
+                        }
+                        7 => {
+                            // join/relationship where clause
+                        }
+                        8 => {
+                            // where clause
+                            cstrcpy(buf_mut(sql_where), CStr::from_ptr(expression).to_bytes());
+                        }
+                        11 => {
+                            // sorting
+                            if *sql_sorting == 0 {
+                                cstrcpy(buf_mut(sql_sorting), b"ORDER BY ");
+                                cstrcat(
+                                    buf_mut(sql_sorting),
+                                    CStr::from_ptr(expression).to_bytes(),
+                                );
+                                if CStr::from_ptr(name1) == c"D" {
+                                    cstrcat(buf_mut(sql_sorting), b" DESCENDING");
+                                }
+                            }
+                        }
+                        _ => {}
                     }
-
-                    /* print out the sql statement */
-                    // Use to_string_lossy on each C buffer for %s emission.
-                    let pred = CStr::from_ptr(sql_predicate).to_string_lossy();
-                    let cols = CStr::from_ptr(sql_columns).to_string_lossy();
-                    let tabs = CStr::from_ptr(sql_tables).to_string_lossy();
-                    let sortv = CStr::from_ptr(sql_sorting).to_string_lossy();
-                    if *sql_where == 0 {
-                        println!("SELECT{} {} FROM {} {}", pred, cols, tabs, sortv);
-                    } else {
-                        let wh = CStr::from_ptr(sql_where).to_string_lossy();
-                        println!(
-                            "SELECT{} {} FROM {} WHERE {} {}",
-                            pred, cols, tabs, wh, sortv
-                        );
-                    }
-
-                    mdb_free_tabledef(table);
                 }
-                g_free(query_id as *mut c_void);
+            }
+
+            /* print out the sql statement */
+            // Use to_string_lossy on each C buffer for %s emission.
+            let pred = CStr::from_ptr(sql_predicate).to_string_lossy();
+            let cols = CStr::from_ptr(sql_columns).to_string_lossy();
+            let tabs = CStr::from_ptr(sql_tables).to_string_lossy();
+            let sortv = CStr::from_ptr(sql_sorting).to_string_lossy();
+            if *sql_where == 0 {
+                println!("SELECT{} {} FROM {} {}", pred, cols, tabs, sortv);
             } else {
-                let qn = CStr::from_ptr(query_name).to_string_lossy();
-                eprintln!("Couldn't locate the specified query: {}", qn);
+                let wh = CStr::from_ptr(sql_where).to_string_lossy();
+                println!(
+                    "SELECT{} {} FROM {} WHERE {} {}",
+                    pred, cols, tabs, wh, sortv
+                );
             }
         }
-
-        mdb_close(mdb);
-        g_free(query_name as *mut c_void);
 
         0
     }
 }
 
 /// void mdb_list_queries(MdbHandle *mdb, int line_break, char *delimiter)
-unsafe fn mdb_list_queries(mdb: *mut MdbHandle, line_break: c_int, delimiter: *mut c_char) {
-    /* loop over each entry in the catalog */
-    let num_catalog = (*mdb).num_catalog;
-    let catalog = (*mdb).catalog;
-    for i in 0..num_catalog {
-        let entry = g_ptr_array_index(catalog, i as usize) as *mut MdbCatalogEntry;
-        let entry_ref: &MdbCatalogEntry = &*entry;
-
-        /* if it's a query */
-        if entry_ref.object_type == MDB_QUERY {
-            let name = entry_ref.name_str();
-            if line_break != 0 {
-                println!("{}", name);
-            } else if !delimiter.is_null() {
-                let d = CStr::from_ptr(delimiter).to_string_lossy();
-                print!("{}{}", name, d);
-            } else {
-                print!("{} ", name);
-            }
+unsafe fn list_queries(catalog: &Catalog<'_>, line_break: c_int, delimiter: *mut c_char) {
+    for entry in catalog
+        .iter()
+        .filter(|entry| entry.object_type() == MDB_QUERY)
+    {
+        let name = entry.name();
+        if line_break != 0 {
+            println!("{}", name);
+        } else if !delimiter.is_null() {
+            let d = CStr::from_ptr(delimiter).to_string_lossy();
+            print!("{}{}", name, d);
+        } else {
+            print!("{} ", name);
         }
     }
     if line_break == 0 {
@@ -430,53 +405,39 @@ unsafe fn mdb_list_queries(mdb: *mut MdbHandle, line_break: c_int, delimiter: *m
 }
 
 /// char * mdb_get_query_id(MdbHandle *mdb, char *query)
-unsafe fn mdb_get_query_id(mdb: *mut MdbHandle, query: *mut c_char) -> *mut c_char {
-    let mut entry: *mut MdbCatalogEntry = std::ptr::null_mut();
-    let table: *mut MdbTableDef;
+unsafe fn mdb_get_query_id(db: &mut Db, query: *const c_char) -> Option<CString> {
+    let mdb = db.as_raw();
     let bind_size = (*mdb).bind_size;
-    let id = g_malloc(bind_size) as *mut c_char;
-    let name = g_malloc(bind_size) as *mut c_char;
+    let mut id_buf = bind_buffer(bind_size);
+    let mut name_buf = bind_buffer(bind_size);
+    let id = id_buf.as_mut_ptr();
+    let name = name_buf.as_mut_ptr();
 
-    /* loop over each entry in the catalog */
-    let num_catalog = (*mdb).num_catalog;
-    let catalog = (*mdb).catalog;
-    for i in 0..num_catalog {
-        entry = g_ptr_array_index(catalog, i as usize) as *mut MdbCatalogEntry;
+    let table_owner = db.read_table("MSysObjects")?;
+    let table = table_owner.as_raw();
 
-        if (*entry).name() == c"MSysObjects" {
+    let mut result = None;
+    mdb_bind_column_by_name(
+        table,
+        c"Id".as_ptr() as *mut gchar,
+        id as *mut c_void,
+        std::ptr::null_mut(),
+    );
+    mdb_bind_column_by_name(
+        table,
+        c"Name".as_ptr() as *mut gchar,
+        name as *mut c_void,
+        std::ptr::null_mut(),
+    );
+
+    mdb_rewind_table(table);
+
+    while mdb_fetch_row(table) != 0 {
+        if CStr::from_ptr(query) == CStr::from_ptr(name) {
+            result = Some(CStr::from_ptr(id).to_owned());
             break;
         }
     }
 
-    table = mdb_read_table(entry);
-
-    if !table.is_null() {
-        mdb_read_columns(table);
-
-        mdb_bind_column_by_name(
-            table,
-            c"Id".as_ptr() as *mut gchar,
-            id as *mut c_void,
-            std::ptr::null_mut(),
-        );
-        mdb_bind_column_by_name(
-            table,
-            c"Name".as_ptr() as *mut gchar,
-            name as *mut c_void,
-            std::ptr::null_mut(),
-        );
-
-        mdb_rewind_table(table);
-
-        while mdb_fetch_row(table) != 0 {
-            if CStr::from_ptr(query) == CStr::from_ptr(name) {
-                break;
-            }
-        }
-        mdb_free_tabledef(table);
-    }
-
-    g_free(name as *mut c_void);
-
-    id
+    result
 }

@@ -21,28 +21,21 @@
 //!
 //! Positionals: `<database> <table> <index>`.
 
-use std::ffi::{CStr, CString};
+use std::ffi::CString;
 use std::os::raw::{c_char, c_int, c_uint};
 
 use crate::libmdb::data::*;
 use crate::libmdb::fakeglib::*;
-use crate::libmdb::file::*;
+use crate::libmdb::file::{mdb_clone_handle, mdb_read_pg};
 use crate::libmdb::index::*;
-use crate::libmdb::table::*;
 use crate::libmdb::write::*;
 use crate::mdbtools::*;
+use crate::safe::Db;
 
 // `extern char idx_to_text[];` in the C source references the table defined in
 // the library's index module. Unused by the body but kept for fidelity.
 #[allow(unused_imports)]
 use crate::libmdb::index::idx_to_text;
-
-/// Print a NUL-terminated C string to stderr as raw bytes (matches C %s behavior).
-fn eprint_cstr(s: &CStr) {
-    use std::io::Write;
-    let stderr = std::io::stderr();
-    let _ = stderr.lock().write_all(s.to_bytes());
-}
 
 #[derive(clap::Args, Debug)]
 pub struct Args {
@@ -56,22 +49,21 @@ pub struct Args {
 
 pub fn run(args: Args) -> i32 {
     unsafe {
-        let db = CString::new(args.database).unwrap();
-        let tbl = CString::new(args.table).unwrap();
         let idxname = CString::new(args.index).unwrap();
 
         let mut idx: *mut MdbIndex;
 
-        let mdb = mdb_open(db.as_ptr() as *mut c_char, MdbFileFlags::MDB_NOFLAGS);
-        if mdb.is_null() {
-            eprintln!("Unable to open database.");
-            std::process::exit(1);
-        }
+        let mut db = match Db::open(&args.database) {
+            Ok(db) => db,
+            Err(_) => {
+                eprintln!("Unable to open database.");
+                std::process::exit(1);
+            }
+        };
+        let mdb = db.as_raw();
 
-        let table = mdb_read_table_by_name(mdb, tbl.as_ptr() as *mut c_char, MDB_TABLE);
-
-        if !table.is_null() {
-            mdb_read_columns(table);
+        if let Some(table_owner) = db.read_table(&args.table) {
+            let table = table_owner.as_raw();
             mdb_read_indices(table);
             let num_idxs = (*table).num_idxs;
             let indices = (*table).indices;
@@ -81,15 +73,11 @@ pub fn run(args: Args) -> i32 {
                     walk_index(mdb, idx);
                 }
             }
-            mdb_free_tabledef(table);
         } else {
             // C: fprintf(stderr, "No table named %s found.\n", argv[2]);
-            eprint!("No table named ");
-            eprint_cstr(tbl.as_c_str());
-            eprintln!(" found.");
+            eprintln!("No table named {} found.", args.table);
         }
 
-        mdb_close(mdb);
         0
     }
 }
@@ -177,18 +165,10 @@ pub unsafe fn check_row(mdb: *mut MdbHandle, idx: *mut MdbIndex, pg: guint32, ro
 pub unsafe fn walk_index(mdb: *mut MdbHandle, idx: *mut MdbIndex) {
     let mut pg: guint32 = 0;
     let mut row: guint16 = 0;
-    let mdbidx: *mut MdbHandle;
     let mut chain: MdbIndexChain = std::mem::zeroed();
 
     // #if 0 ... (disabled sarg setup in the original) ... #endif
 
-    // memset(chain, 0, sizeof chain) — already zero from std::mem::zeroed above,
-    // but mirror the explicit C clear via write_bytes for parity.
-    std::ptr::write_bytes(
-        &mut chain as *mut MdbIndexChain as *mut u8,
-        0,
-        std::mem::size_of::<MdbIndexChain>(),
-    );
     // C: printf("name %s\n", idx->name);
     //    printf("root page %lu\n", (unsigned long)idx->first_pg);
     let idx_ref: &MdbIndex = &*idx;
@@ -205,7 +185,8 @@ pub unsafe fn walk_index(mdb: *mut MdbHandle, idx: *mut MdbIndex) {
     println!("root page {}", first_pg as std::os::raw::c_ulong);
     /* clone the handle to search the index, and use the original to read
      * the data */
-    mdbidx = mdb_clone_handle(mdb);
+    let idx_db = Db::from_raw(mdb_clone_handle(mdb));
+    let mdbidx = idx_db.as_raw();
     mdb_read_pg(mdbidx, first_pg as std::os::raw::c_ulong);
     //printf("page type %02x %s\n", mdbidx->pg_buf[0], page_name(mdbidx->pg_buf[0]));
     while mdb_index_find_next(mdbidx, idx, &mut chain, &mut pg, &mut row) != 0 {
@@ -216,5 +197,4 @@ pub unsafe fn walk_index(mdb: *mut MdbHandle, idx: *mut MdbIndex) {
         );
         check_row(mdb, idx, pg, row as c_int);
     }
-    mdb_close(mdbidx);
 }

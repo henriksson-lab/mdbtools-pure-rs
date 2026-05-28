@@ -9,10 +9,9 @@ use std::os::raw::{c_char, c_int, c_void};
 
 use crate::libmdb::data::*;
 use crate::libmdb::dump::*;
-use crate::libmdb::file::*;
 use crate::libmdb::sargs::*;
-use crate::libmdb::table::*;
 use crate::mdbtools::*;
+use crate::safe::Db;
 
 /// strcpy(dst, src): copy src bytes plus NUL terminator into dst.
 fn cstr_cpy(dst: &mut [c_char], src: &[u8]) {
@@ -75,52 +74,36 @@ pub struct Args {
 
 /// int main(int argc, char **argv)
 pub fn run(args: Args) -> i32 {
+    let Some((table_name, column_name)) = args.table_column.split_once('.') else {
+        // C: fprintf(stderr, "Usage: %s <file> <table.column> [sarg]\n", argv[0]);
+        eprintln!("Usage: prole <file> <table.column> [sarg]");
+        std::process::exit(1);
+    };
+
+    let mut db = match Db::open(&args.database) {
+        Ok(db) => db,
+        Err(_) => return 1,
+    };
+    let Some(table) = db.read_table(table_name) else {
+        return 0;
+    };
+
+    let colname = CString::new(column_name).unwrap();
+    // sargs is destructively tokenized; own a mutable buffer.
+    let mut sargs_owned: Option<Vec<u8>> = args.sargs.as_ref().map(|s| {
+        let mut v = s.as_bytes().to_vec();
+        v.push(0);
+        v
+    });
+    let sargname: *mut c_char = match sargs_owned.as_mut() {
+        Some(v) => v.as_mut_ptr() as *mut c_char,
+        None => std::ptr::null_mut(),
+    };
+
     unsafe {
-        let c_database = CString::new(args.database.as_str()).unwrap();
-        // table.column is modified in place by the C code (the dot is replaced
-        // with NUL), so keep it in an owned mutable buffer.
-        let mut c_tabcol: Vec<u8> = args.table_column.as_bytes().to_vec();
-        c_tabcol.push(0);
-        // sargs is destructively tokenized; own a mutable buffer.
-        let mut c_sargs_owned: Option<Vec<u8>> = args.sargs.as_ref().map(|s| {
-            let mut v = s.as_bytes().to_vec();
-            v.push(0);
-            v
-        });
-
-        let mdb = mdb_open(
-            c_database.as_ptr() as *mut c_char,
-            MdbFileFlags::MDB_NOFLAGS,
-        );
-        let dot_off = c_tabcol.iter().position(|&b| b == b'.');
-        let sargname: *mut c_char = match c_sargs_owned.as_mut() {
-            Some(v) => v.as_mut_ptr() as *mut c_char,
-            None => std::ptr::null_mut(),
-        };
-
-        let dot_off = match dot_off {
-            Some(o) => o,
-            None => {
-                // C: fprintf(stderr, "Usage: %s <file> <table.column> [sarg]\n", argv[0]);
-                eprintln!("Usage: prole <file> <table.column> [sarg]");
-                std::process::exit(1);
-            }
-        };
-        let tabname = c_tabcol.as_mut_ptr() as *mut c_char;
-        c_tabcol[dot_off] = 0;
-        let colname = tabname.add(dot_off + 1);
-
-        let table = mdb_read_table_by_name(mdb, tabname, MDB_TABLE);
-
-        if !table.is_null() {
-            mdb_read_columns(table);
-            dump_ole(table, colname, sargname);
-            mdb_free_tabledef(table);
-        }
-
-        mdb_close(mdb);
-        0
+        dump_ole(table.as_raw(), colname.as_ptr() as *mut c_char, sargname);
     }
+    0
 }
 
 /// void dump_ole(MdbTableDef *table, char *colname, char *sargname)

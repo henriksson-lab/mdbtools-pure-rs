@@ -30,9 +30,11 @@ pub mod libmdb;
 pub mod mdbprivate;
 pub mod mdbtools;
 pub mod odbc;
+/// Lifetime-checked safe Rust wrapper API.
 pub mod safe;
 pub mod sql;
-pub mod tools; // clap-based CLI subcommand implementations (one module per tool) // lifetime-checked safe Rust wrapper API
+/// clap-based CLI subcommand implementations, one module per tool.
+pub mod tools;
 
 // Re-export the core types and the glib shim at the crate root so that both the
 // library modules and the standalone tool binaries can `use mdbtools::*`.

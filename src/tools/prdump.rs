@@ -20,13 +20,10 @@
 //! are parsed lenient C-style (`sscanf("%d")` semantics) to match the original
 //! byte-for-byte.
 
-use std::ffi::CString;
 use std::io::Write;
-use std::os::raw::{c_char, c_int};
+use std::os::raw::c_int;
 
-use crate::libmdb::catalog::*;
-use crate::libmdb::file::*;
-use crate::mdbtools::*;
+use crate::safe::Db;
 
 /// `sscanf(s, "%d", &out)` semantics: skip leading whitespace, accept optional
 /// `+`/`-`, then read decimal digits. Returns the parsed value (0 if no digits
@@ -71,37 +68,33 @@ pub struct Args {
 }
 
 pub fn run(args: Args) -> i32 {
-    unsafe {
-        let db = CString::new(args.database).unwrap();
+    let page = c_sscanf_int(args.page.as_bytes());
+    let start = c_sscanf_int(args.start.as_bytes());
+    let stop = c_sscanf_int(args.stop.as_bytes());
 
-        let page = c_sscanf_int(args.page.as_bytes());
-        let start = c_sscanf_int(args.start.as_bytes());
-        let stop = c_sscanf_int(args.stop.as_bytes());
+    let mut db = match Db::open(&args.database) {
+        Ok(db) => db,
+        Err(_) => return 1,
+    };
+    let page_buf = match db.read_page(page as u64) {
+        Ok(buf) => buf,
+        Err(_) => return 1,
+    };
 
-        let mdb = mdb_open(db.as_ptr() as *mut c_char, MdbFileFlags::MDB_NOFLAGS);
-
-        mdb_read_catalog(mdb, MDB_TABLE);
-
-        mdb_read_pg(mdb, page as std::os::raw::c_ulong);
-
-        // C: fprintf(stderr, "%4x %4x %c\n", j, byte, byte)
-        //   `%4x` -> lowercase hex, right-justified, width 4, space-padded
-        //   `%c`  -> raw byte as a character (printed regardless of printability)
-        let stderr = std::io::stderr();
-        let mut stderr = stderr.lock();
-        let mdb_ref: &MdbHandle = &*mdb;
-        for j in start..stop {
-            let byte = mdb_ref.pg_buf[j as usize] as c_int;
-            // C `%4x` treats its argument as unsigned (twos-complement on
-            // negative ints) and right-justifies into a 4-wide field.
-            // C `%c` emits the raw byte verbatim regardless of printability.
-            let _ = write!(stderr, "{:>4x} {:>4x} ", j as u32, byte as u32);
-            let _ = stderr.write_all(&[byte as u8]);
-            let _ = stderr.write_all(b"\n");
-        }
-
-        mdb_close(mdb);
-
-        0
+    // C: fprintf(stderr, "%4x %4x %c\n", j, byte, byte)
+    //   `%4x` -> lowercase hex, right-justified, width 4, space-padded
+    //   `%c`  -> raw byte as a character (printed regardless of printability)
+    let stderr = std::io::stderr();
+    let mut stderr = stderr.lock();
+    for j in start..stop {
+        let byte = page_buf[j as usize] as c_int;
+        // C `%4x` treats its argument as unsigned (twos-complement on
+        // negative ints) and right-justifies into a 4-wide field.
+        // C `%c` emits the raw byte verbatim regardless of printability.
+        let _ = write!(stderr, "{:>4x} {:>4x} ", j as u32, byte as u32);
+        let _ = stderr.write_all(&[byte as u8]);
+        let _ = stderr.write_all(b"\n");
     }
+
+    0
 }

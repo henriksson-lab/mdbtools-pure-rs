@@ -529,8 +529,6 @@ pub fn run(args: Args) -> i32 {
         NOEXEC = 0;
 
         let mut line: c_int = 0;
-        let mut mybuf: *mut c_char;
-        let mut bufsz: usize;
         let sql: *mut MdbSQL;
         // Input source: None = interactive (use readline). Some = file/stdin lines.
         let mut in_lines: Option<Box<dyn LineSource>> = None;
@@ -616,9 +614,8 @@ pub fn run(args: Args) -> i32 {
         }
 
         /* give the buffer an initial size */
-        bufsz = 4096;
-        mybuf = g_malloc(bufsz) as *mut c_char;
-        *mybuf.add(0) = b'\0' as c_char;
+        let mut bufsz = 4096;
+        let mut mybuf = vec![0 as c_char; bufsz];
 
         // For interactive mode we need a persistent BufReader over stdin.
         let mut interactive_stdin = BufReader::new(std::io::stdin());
@@ -643,7 +640,9 @@ pub fn run(args: Args) -> i32 {
                         // Backwards compatibility with older MDBTools
                         // Files read from the command line had an
                         // implicit "go" at the end
-                        if in_from_colon_r == 0 && CStr::from_ptr(mybuf).to_bytes().len() != 0 {
+                        if in_from_colon_r == 0
+                            && CStr::from_ptr(mybuf.as_ptr()).to_bytes().len() != 0
+                        {
                             s_buf = b"go".to_vec();
                         } else if in_from_colon_r != 0 {
                             line = 0;
@@ -686,11 +685,11 @@ pub fn run(args: Args) -> i32 {
                 line = 0;
             } else if s_cstr == c"go" {
                 line = 0;
-                run_query(out_sink.as_writer(), sql, mybuf, delimiter);
-                *mybuf.add(0) = b'\0' as c_char;
+                run_query(out_sink.as_writer(), sql, mybuf.as_mut_ptr(), delimiter);
+                mybuf[0] = b'\0' as c_char;
             } else if s_cstr == c"reset" {
                 line = 0;
-                *mybuf.add(0) = b'\0' as c_char;
+                mybuf[0] = b'\0' as c_char;
             } else if cstr_eq_n(s_bytes_nul, b":r\0", 2) {
                 let mut fname = s.add(2);
                 if in_lines.is_some() {
@@ -707,35 +706,34 @@ pub fn run(args: Args) -> i32 {
                         }
                         Err(_) => {
                             eprintln!("Unable to open file {}", fname_str);
-                            *mybuf.add(0) = 0;
+                            mybuf[0] = 0;
                         }
                     }
                 }
             } else {
                 let s_len = CStr::from_ptr(s).to_bytes().len();
-                while CStr::from_ptr(mybuf).to_bytes().len() + s_len > bufsz {
+                while CStr::from_ptr(mybuf.as_ptr()).to_bytes().len() + s_len > bufsz {
                     bufsz *= 2;
-                    mybuf = g_realloc(mybuf as *mut c_void, bufsz) as *mut c_char;
+                    mybuf.resize(bufsz, 0);
                 }
                 let s_bytes = CStr::from_ptr(s).to_bytes().to_vec();
-                let mybuf_slice = std::slice::from_raw_parts_mut(mybuf, bufsz);
-                cstrcat(mybuf_slice, &s_bytes);
+                cstrcat(&mut mybuf, &s_bytes);
                 /* preserve line numbering for the parser */
-                cstrcat(mybuf_slice, b"\n");
+                cstrcat(&mut mybuf, b"\n");
 
                 // find_sql_terminator on the buffer (NUL-terminated).
-                let mybuf_full = std::slice::from_raw_parts(mybuf as *const u8, bufsz);
+                let mybuf_full =
+                    std::slice::from_raw_parts(mybuf.as_ptr() as *const u8, mybuf.len());
                 if let Some(off) = find_sql_terminator(mybuf_full) {
-                    *mybuf.add(off) = b'\0' as c_char;
+                    mybuf[off] = b'\0' as c_char;
                     line = 0;
-                    run_query(out_sink.as_writer(), sql, mybuf, delimiter);
-                    *mybuf.add(0) = b'\0' as c_char;
+                    run_query(out_sink.as_writer(), sql, mybuf.as_mut_ptr(), delimiter);
+                    mybuf[0] = b'\0' as c_char;
                 }
             }
         }
         mdb_sql_exit(sql);
 
-        g_free(mybuf as *mut c_void);
         // Drop the in_lines source if any (closes the underlying file).
         drop(in_lines);
         // Flush output sink.
