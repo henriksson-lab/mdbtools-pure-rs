@@ -59,15 +59,12 @@ pub fn run(args: Args) -> i32 {
         }
 
         // C requires argc == 3 (program + file + table).
-        let (file, table_arg) = match (args.file, args.table) {
-            (Some(f), Some(t)) => (f, t),
-            _ => {
-                libc::fputs(
-                    b"Wrong number of arguments.\n\n\0".as_ptr() as *const c_char,
-                    stderr_file(),
-                );
-                return 1;
-            }
+        let (Some(file), Some(table_arg)) = (args.file, args.table) else {
+            libc::fputs(
+                b"Wrong number of arguments.\n\n\0".as_ptr() as *const c_char,
+                stderr_file(),
+            );
+            return 1;
         };
 
         let file_c = std::ffi::CString::new(file).unwrap();
@@ -103,8 +100,7 @@ pub fn run(args: Args) -> i32 {
         }
 
         let mut found = 0;
-        let mut i: c_uint = 0;
-        while i < (*mdb).num_catalog {
+        for i in 0..(*mdb).num_catalog {
             let entry =
                 g_ptr_array_index((*mdb).catalog, i as usize) as *mut MdbCatalogEntry;
             if (*entry).object_type == MDB_TABLE
@@ -119,7 +115,6 @@ pub fn run(args: Args) -> i32 {
                 found = 1;
                 break;
             }
-            i += 1;
         }
 
         // check was found:

@@ -4,7 +4,7 @@
 //! C usage: `prtable <file> <table>`.
 
 use std::ffi::CString;
-use std::os::raw::{c_char, c_int, c_uint};
+use std::os::raw::{c_char, c_int};
 
 use crate::mdbtools::*;
 use crate::libmdb::fakeglib::*;
@@ -39,7 +39,7 @@ pub fn run(args: Args) -> i32 {
             None => {
                 libc::fprintf(
                     stderr_file(),
-                    b"Usage: %s <file> <table>\n\0".as_ptr() as *const c_char,
+                    c"Usage: %s <file> <table>\n".as_ptr(),
                     argv0.as_ptr(),
                 );
                 std::process::exit(1);
@@ -49,32 +49,26 @@ pub fn run(args: Args) -> i32 {
         let c_database = CString::new(args.database.as_str()).unwrap();
         let c_table = CString::new(table.as_str()).unwrap();
 
-        let mut i: c_uint;
-        let mdb: *mut MdbHandle;
-        let mut entry: *mut MdbCatalogEntry;
         let mut found = 0;
 
-        mdb = mdb_open(c_database.as_ptr() as *mut c_char, MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(c_database.as_ptr() as *mut c_char, MdbFileFlags::MDB_NOFLAGS);
 
         mdb_read_catalog(mdb, MDB_TABLE);
 
-        let mut ii: c_uint = 0;
-        while ii < (*mdb).num_catalog {
-            i = ii;
-            entry = g_ptr_array_index((*mdb).catalog, i as usize) as *mut MdbCatalogEntry;
+        for i in 0..(*mdb).num_catalog {
+            let entry = g_ptr_array_index((*mdb).catalog, i as usize) as *mut MdbCatalogEntry;
             if (*entry).object_type == MDB_TABLE
                 && libc::strcmp((*entry).object_name.as_ptr(), c_table.as_ptr()) == 0
             {
                 mdb_table_dump(entry);
                 found += 1;
             }
-            ii += 1;
         }
 
         if found == 0 {
             libc::fprintf(
                 stderr_file(),
-                b"No table named %s found.\n\0".as_ptr() as *const c_char,
+                c"No table named %s found.\n".as_ptr(),
                 c_table.as_ptr(),
             );
         }

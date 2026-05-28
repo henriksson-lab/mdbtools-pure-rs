@@ -138,16 +138,13 @@ unsafe fn latin1_to_utf8_without_iconv(in_ptr: *const c_char, len_in: usize, des
 
 /// static size_t unicode2ascii_locale(mdb_locale_t locale, const char *in_ptr, size_t len_in, char *dest, size_t dlen)
 unsafe fn unicode2ascii_locale(locale: mdb_locale_t, in_ptr: *const c_char, len_in: usize, dest: *mut c_char, dlen: usize) -> usize {
-    let mut i: usize;
     let count: usize;
     let len_out: usize = dlen - 1;
     let w = libc::malloc((len_in / 2 + 1) * std::mem::size_of::<libc::wchar_t>()) as *mut libc::wchar_t;
 
-    i = 0;
-    while i < len_in / 2 {
+    for i in 0..len_in / 2 {
         *w.add(i) = (*(in_ptr.add(2 * i)) as std::os::raw::c_uchar) as libc::wchar_t
             + (((*(in_ptr.add(2 * i + 1)) as std::os::raw::c_uchar) as libc::wchar_t) << 8);
-        i += 1;
     }
     *w.add(len_in / 2) = b'\0' as libc::wchar_t;
 
@@ -195,13 +192,13 @@ unsafe fn decompressed_to_utf8_without_iconv(mdb: *mut MdbHandle, in_ptr: *const
 /// dlen is the available size of the destination buffer.
 /// Returns the length of the converted string, not including the terminator.
 pub unsafe fn mdb_unicode2ascii(mdb: *mut MdbHandle, src: *const c_char, slen: usize, dest: *mut c_char, mut dlen: usize) -> c_int {
-    let mut tmp: *mut c_char = std::ptr::null_mut();
-    let len_in: usize;
-    let in_ptr: *const c_char;
-
     if src.is_null() || dest.is_null() || dlen == 0 {
         return 0;
     }
+
+    let mut tmp: *mut c_char = std::ptr::null_mut();
+    let len_in: usize;
+    let in_ptr: *const c_char;
 
     /* Uncompress 'Unicode Compressed' string into tmp */
     if !IS_JET3(mdb)

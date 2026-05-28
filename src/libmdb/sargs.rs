@@ -18,16 +18,19 @@ unsafe fn stderr_file() -> *mut libc::FILE {
 /// `#define mdb_is_relational_op(x)` from mdbtools.h
 #[inline]
 fn mdb_is_relational_op(x: c_int) -> bool {
-    x == MDB_EQUAL
-        || x == MDB_GT
-        || x == MDB_LT
-        || x == MDB_GTEQ
-        || x == MDB_LTEQ
-        || x == MDB_NEQ
-        || x == MDB_LIKE
-        || x == MDB_ILIKE
-        || x == MDB_ISNULL
-        || x == MDB_NOTNULL
+    matches!(
+        x,
+        MDB_EQUAL
+            | MDB_GT
+            | MDB_LT
+            | MDB_GTEQ
+            | MDB_LTEQ
+            | MDB_NEQ
+            | MDB_LIKE
+            | MDB_ILIKE
+            | MDB_ISNULL
+            | MDB_NOTNULL
+    )
 }
 
 /// void mdb_sql_walk_tree(MdbSargNode *node, MdbSargTreeFunc func, gpointer data)
@@ -45,55 +48,29 @@ pub unsafe fn mdb_sql_walk_tree(node: *mut MdbSargNode, func: MdbSargTreeFunc, d
 
 /// int mdb_test_string(MdbSargNode *node, char *s)
 pub unsafe fn mdb_test_string(node: *mut MdbSargNode, s: *mut c_char) -> c_int {
-    let rc: c_int;
-
     if (*node).op == MDB_LIKE {
         return mdb_like_cmp(s, (*node).value.s.as_mut_ptr());
     }
     if (*node).op == MDB_ILIKE {
         return mdb_ilike_cmp(s, (*node).value.s.as_mut_ptr());
     }
-    rc = libc::strcoll((*node).value.s.as_ptr(), s);
+    let rc = libc::strcoll((*node).value.s.as_ptr(), s);
     match (*node).op {
-        MDB_EQUAL => {
-            if rc == 0 {
-                return 1;
-            }
-        }
-        MDB_GT => {
-            if rc < 0 {
-                return 1;
-            }
-        }
-        MDB_LT => {
-            if rc > 0 {
-                return 1;
-            }
-        }
-        MDB_GTEQ => {
-            if rc <= 0 {
-                return 1;
-            }
-        }
-        MDB_LTEQ => {
-            if rc >= 0 {
-                return 1;
-            }
-        }
-        MDB_NEQ => {
-            if rc != 0 {
-                return 1;
-            }
-        }
+        MDB_EQUAL => (rc == 0) as c_int,
+        MDB_GT => (rc < 0) as c_int,
+        MDB_LT => (rc > 0) as c_int,
+        MDB_GTEQ => (rc <= 0) as c_int,
+        MDB_LTEQ => (rc >= 0) as c_int,
+        MDB_NEQ => (rc != 0) as c_int,
         _ => {
             libc::fprintf(
                 stderr_file(),
                 b"Calling mdb_test_sarg on unknown operator.  Add code to mdb_test_string() for operator %d\n\0".as_ptr() as *const c_char,
                 (*node).op,
             );
+            0
         }
     }
-    0
 }
 
 /// int mdb_test_int(MdbSargNode *node, gint32 i)
@@ -104,46 +81,22 @@ pub unsafe fn mdb_test_int(node: *mut MdbSargNode, i: gint32) -> c_int {
         (*node).value.d as gint32
     };
     match (*node).op {
-        MDB_EQUAL => {
-            //fprintf(stderr, "comparing %ld and %ld\n", i, node->value.i);
-            if val == i {
-                return 1;
-            }
-        }
-        MDB_GT => {
-            if val < i {
-                return 1;
-            }
-        }
-        MDB_LT => {
-            if val > i {
-                return 1;
-            }
-        }
-        MDB_GTEQ => {
-            if val <= i {
-                return 1;
-            }
-        }
-        MDB_LTEQ => {
-            if val >= i {
-                return 1;
-            }
-        }
-        MDB_NEQ => {
-            if val != i {
-                return 1;
-            }
-        }
+        //fprintf(stderr, "comparing %ld and %ld\n", i, node->value.i);
+        MDB_EQUAL => (val == i) as c_int,
+        MDB_GT => (val < i) as c_int,
+        MDB_LT => (val > i) as c_int,
+        MDB_GTEQ => (val <= i) as c_int,
+        MDB_LTEQ => (val >= i) as c_int,
+        MDB_NEQ => (val != i) as c_int,
         _ => {
             libc::fprintf(
                 stderr_file(),
                 b"Calling mdb_test_sarg on unknown operator.  Add code to mdb_test_int() for operator %d\n\0".as_ptr() as *const c_char,
                 (*node).op,
             );
+            0
         }
     }
-    0
 }
 
 /// static double poor_mans_trunc(double x)
@@ -164,36 +117,23 @@ unsafe fn poor_mans_trunc(mut x: c_double) -> c_double {
 
 /// int mdb_test_double(int op, double vd, double d)
 pub unsafe fn mdb_test_double(op: c_int, vd: c_double, d: c_double) -> c_int {
-    let mut ret: c_int = 0;
     match op {
-        MDB_EQUAL => {
-            //fprintf(stderr, "comparing %lf and %lf\n", d, node->value.d);
-            ret = (vd == d) as c_int;
-        }
-        MDB_GT => {
-            ret = (vd < d) as c_int;
-        }
-        MDB_LT => {
-            ret = (vd > d) as c_int;
-        }
-        MDB_GTEQ => {
-            ret = (vd <= d) as c_int;
-        }
-        MDB_LTEQ => {
-            ret = (vd >= d) as c_int;
-        }
-        MDB_NEQ => {
-            ret = (vd != d) as c_int;
-        }
+        //fprintf(stderr, "comparing %lf and %lf\n", d, node->value.d);
+        MDB_EQUAL => (vd == d) as c_int,
+        MDB_GT => (vd < d) as c_int,
+        MDB_LT => (vd > d) as c_int,
+        MDB_GTEQ => (vd <= d) as c_int,
+        MDB_LTEQ => (vd >= d) as c_int,
+        MDB_NEQ => (vd != d) as c_int,
         _ => {
             libc::fprintf(
                 stderr_file(),
                 b"Calling mdb_test_sarg on unknown operator.  Add code to mdb_test_double() for operator %d\n\0".as_ptr() as *const c_char,
                 op,
             );
+            0
         }
     }
-    ret
 }
 
 /// int mdb_find_indexable_sargs(MdbSargNode *node, gpointer data)
@@ -314,29 +254,22 @@ pub unsafe fn mdb_test_sarg(mdb: *mut MdbHandle, col: *mut MdbColumn, node: *mut
 
 /// int mdb_find_field(int col_num, MdbField *fields, int num_fields)
 pub unsafe fn mdb_find_field(col_num: c_int, fields: *mut MdbField, num_fields: c_int) -> c_int {
-    let mut i: c_int = 0;
-    while i < num_fields {
-        if (*fields.add(i as usize)).colnum == col_num {
-            return i;
-        }
-        i += 1;
+    let fields = std::slice::from_raw_parts(fields, num_fields as usize);
+    match fields.iter().position(|f| f.colnum == col_num) {
+        Some(i) => i as c_int,
+        None => -1,
     }
-    -1
 }
 
 /// int mdb_test_sarg_node(MdbHandle *mdb, MdbSargNode *node, MdbField *fields, int num_fields)
 pub unsafe fn mdb_test_sarg_node(mdb: *mut MdbHandle, node: *mut MdbSargNode, fields: *mut MdbField, num_fields: c_int) -> c_int {
-    let elem: c_int;
-    let col: *mut MdbColumn;
-    let rc: c_int;
-
     if mdb_is_relational_op((*node).op) {
-        col = (*node).col;
+        let col = (*node).col;
         /* for const = const expressions */
         if col.is_null() {
             return (*node).value.i;
         }
-        elem = mdb_find_field((*col).col_num, fields, num_fields);
+        let elem = mdb_find_field((*col).col_num, fields, num_fields);
         if mdb_test_sarg(mdb, col, node, fields.add(elem as usize)) == 0 {
             return 0;
         }
@@ -344,7 +277,7 @@ pub unsafe fn mdb_test_sarg_node(mdb: *mut MdbHandle, node: *mut MdbSargNode, fi
         /* logical op */
         match (*node).op {
             MDB_NOT => {
-                rc = mdb_test_sarg_node(mdb, (*node).left, fields, num_fields);
+                let rc = mdb_test_sarg_node(mdb, (*node).left, fields, num_fields);
                 return (rc == 0) as c_int;
             }
             MDB_AND => {
@@ -367,11 +300,10 @@ pub unsafe fn mdb_test_sarg_node(mdb: *mut MdbHandle, node: *mut MdbSargNode, fi
 
 /// int mdb_test_sargs(MdbTableDef *table, MdbField *fields, int num_fields)
 pub unsafe fn mdb_test_sargs(table: *mut MdbTableDef, fields: *mut MdbField, num_fields: c_int) -> c_int {
-    let node: *mut MdbSargNode;
     let entry: *mut MdbCatalogEntry = (*table).entry;
     let mdb: *mut MdbHandle = (*entry).mdb;
 
-    node = (*table).sarg_tree;
+    let node: *mut MdbSargNode = (*table).sarg_tree;
 
     /* there may not be a sarg tree */
     if node.is_null() {
@@ -383,11 +315,10 @@ pub unsafe fn mdb_test_sargs(table: *mut MdbTableDef, fields: *mut MdbField, num
 
 /// int mdb_add_sarg(MdbColumn *col, MdbSarg *in_sarg)
 pub unsafe fn mdb_add_sarg(col: *mut MdbColumn, in_sarg: *mut MdbSarg) -> c_int {
-    let sarg: *mut MdbSarg;
     if (*col).sargs.is_null() {
         (*col).sargs = g_ptr_array_new();
     }
-    sarg = g_memdup(in_sarg as *const c_void, std::mem::size_of::<MdbSarg>()) as *mut MdbSarg;
+    let sarg = g_memdup(in_sarg as *const c_void, std::mem::size_of::<MdbSarg>()) as *mut MdbSarg;
     g_ptr_array_add((*col).sargs, sarg as *mut c_void);
     (*col).num_sargs += 1;
 
@@ -396,15 +327,11 @@ pub unsafe fn mdb_add_sarg(col: *mut MdbColumn, in_sarg: *mut MdbSarg) -> c_int 
 
 /// int mdb_add_sarg_by_name(MdbTableDef *table, char *colname, MdbSarg *in_sarg)
 pub unsafe fn mdb_add_sarg_by_name(table: *mut MdbTableDef, colname: *mut c_char, in_sarg: *mut MdbSarg) -> c_int {
-    let mut col: *mut MdbColumn;
-    let mut i: std::os::raw::c_uint = 0;
-
-    while i < (*table).num_cols {
-        col = g_ptr_array_index((*table).columns, i as usize) as *mut MdbColumn;
+    for i in 0..(*table).num_cols {
+        let col = g_ptr_array_index((*table).columns, i as usize) as *mut MdbColumn;
         if libc::strcasecmp((*col).name.as_ptr(), colname) == 0 {
             return mdb_add_sarg(col, in_sarg);
         }
-        i += 1;
     }
     /* else didn't find the column return 0! */
     0

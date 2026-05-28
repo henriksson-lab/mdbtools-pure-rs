@@ -338,8 +338,7 @@ pub unsafe fn unittest_main(_argc: c_int, _argv: *mut *mut c_char) -> c_int {
                 numCols as c_int,
             );
 
-            i = 1;
-            while i <= numCols as c_int {
+            for i in 1..=numCols as c_int {
                 let mut colType: SQLLEN = 0;
                 let mut nameLen: SQLSMALLINT = 0;
                 let mut colName: [SQLCHAR; 128] = [0; 128];
@@ -393,7 +392,6 @@ pub unsafe fn unittest_main(_argc: c_int, _argv: *mut *mut c_char) -> c_int {
                 } else {
                     libc::printf(c"\n".as_ptr());
                 }
-                i += 1;
             }
             libc::printf(c"Column type mapping test passed.\n".as_ptr());
         } else {

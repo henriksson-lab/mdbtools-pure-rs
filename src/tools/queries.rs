@@ -76,11 +76,9 @@ pub struct Args {
 
 pub fn run(args: Args) -> i32 {
     unsafe {
-        let mut i: u32;
         let mut mdb: *mut MdbHandle;
         let mut entry: *mut MdbCatalogEntry = std::ptr::null_mut();
         let mut sys_queries: *mut MdbCatalogEntry = std::ptr::null_mut();
-        let mut temp: *mut MdbCatalogEntry;
         let mut table: *mut MdbTableDef;
         let mut list_only: c_int = if args.list { 1 } else { 0 };
         let mut found_match: c_int = 0;
@@ -121,18 +119,11 @@ pub fn run(args: Args) -> i32 {
         let mut flagint: c_int;
         let _ = (name2, order);
 
-        // Reconstruct C-style argv so the original argc-based logic is faithful.
-        let mut argv_strings: Vec<CString> = vec![CString::new("mdb-queries").unwrap()];
-        if let Some(f) = &args.file {
-            argv_strings.push(CString::new(f.as_str()).unwrap());
-        }
-        if let Some(q) = &args.query_name {
-            argv_strings.push(CString::new(q.as_str()).unwrap());
-        }
-        let mut argv_vec: Vec<*mut c_char> = argv_strings.iter().map(|a| a.as_ptr() as *mut c_char).collect();
-        argv_vec.push(std::ptr::null_mut());
-        let argc: c_int = argv_strings.len() as c_int;
-        let argv: *mut *mut c_char = argv_vec.as_mut_ptr();
+        // The original counts argc (program name + positionals). With clap the
+        // program name is dropped, so argc == 1 + number of positionals present.
+        let file_cs = args.file.as_ref().map(|f| CString::new(f.as_str()).unwrap());
+        let query_cs = args.query_name.as_ref().map(|q| CString::new(q.as_str()).unwrap());
+        let argc: c_int = 1 + file_cs.is_some() as c_int + query_cs.is_some() as c_int;
 
         let mut error: *mut GError = std::ptr::null_mut();
 
@@ -149,7 +140,7 @@ pub fn run(args: Args) -> i32 {
         if argc == 2 {
             list_only = 1;
         } else if argc == 3 {
-            query_name = g_locale_to_utf8(*argv.add(2), usize::MAX, std::ptr::null_mut(), std::ptr::null_mut(), &mut error);
+            query_name = g_locale_to_utf8(query_cs.as_ref().unwrap().as_ptr() as *mut c_char, usize::MAX, std::ptr::null_mut(), std::ptr::null_mut(), &mut error);
             if query_name.is_null() {
                 libc::fprintf(stderr_file(), c"argument parsing failed: %s\n".as_ptr(), (*error).message);
                 return 1;
@@ -161,7 +152,7 @@ pub fn run(args: Args) -> i32 {
         }
 
         /* open the database */
-        mdb = mdb_open(*argv.add(1), MdbFileFlags::MDB_NOFLAGS);
+        mdb = mdb_open(file_cs.as_ref().unwrap().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
         if mdb.is_null() {
             libc::fprintf(stderr_file(), c"Couldn't open database.\n".as_ptr());
             return 1;
@@ -181,17 +172,15 @@ pub fn run(args: Args) -> i32 {
             /* let's get the entry for the user specified query
                we also want to get the catalog for the MSysQueries table
                while we are here */
-            i = 0;
-            while i < (*mdb).num_catalog {
-                temp = g_ptr_array_index((*mdb).catalog, i as usize) as *mut MdbCatalogEntry;
+            for i in 0..(*mdb).num_catalog {
+                let temp = g_ptr_array_index((*mdb).catalog, i as usize) as *mut MdbCatalogEntry;
 
                 if libc::strcmp((*temp).object_name.as_ptr(), query_name) == 0 {
-                    entry = g_ptr_array_index((*mdb).catalog, i as usize) as *mut MdbCatalogEntry;
+                    entry = temp;
                     found_match = 1;
                 } else if libc::strcmp((*temp).object_name.as_ptr(), c"MSysQueries".as_ptr()) == 0 {
-                    sys_queries = g_ptr_array_index((*mdb).catalog, i as usize) as *mut MdbCatalogEntry;
+                    sys_queries = temp;
                 }
-                i += 1;
             }
 
             if found_match != 0 {
@@ -294,13 +283,9 @@ pub fn run(args: Args) -> i32 {
 
 /// void mdb_list_queries(MdbHandle *mdb, int line_break, char *delimiter)
 unsafe fn mdb_list_queries(mdb: *mut MdbHandle, line_break: c_int, delimiter: *mut c_char) {
-    let mut i: u32;
-    let mut entry: *mut MdbCatalogEntry;
-
     /* loop over each entry in the catalog */
-    i = 0;
-    while i < (*mdb).num_catalog {
-        entry = g_ptr_array_index((*mdb).catalog, i as usize) as *mut MdbCatalogEntry;
+    for i in 0..(*mdb).num_catalog {
+        let entry = g_ptr_array_index((*mdb).catalog, i as usize) as *mut MdbCatalogEntry;
 
         /* if it's a query */
         if (*entry).object_type == MDB_QUERY {
@@ -312,7 +297,6 @@ unsafe fn mdb_list_queries(mdb: *mut MdbHandle, line_break: c_int, delimiter: *m
                 libc::fprintf(stdout_file(), c"%s ".as_ptr(), (*entry).object_name.as_ptr());
             }
         }
-        i += 1;
     }
     if line_break == 0 {
         libc::fprintf(stdout_file(), c"\n".as_ptr());
@@ -321,21 +305,18 @@ unsafe fn mdb_list_queries(mdb: *mut MdbHandle, line_break: c_int, delimiter: *m
 
 /// char * mdb_get_query_id(MdbHandle *mdb, char *query)
 unsafe fn mdb_get_query_id(mdb: *mut MdbHandle, query: *mut c_char) -> *mut c_char {
-    let mut i: u32;
     let mut entry: *mut MdbCatalogEntry = std::ptr::null_mut();
     let table: *mut MdbTableDef;
     let id = libc::malloc((*mdb).bind_size) as *mut c_char;
     let name = libc::malloc((*mdb).bind_size) as *mut c_char;
 
     /* loop over each entry in the catalog */
-    i = 0;
-    while i < (*mdb).num_catalog {
+    for i in 0..(*mdb).num_catalog {
         entry = g_ptr_array_index((*mdb).catalog, i as usize) as *mut MdbCatalogEntry;
 
         if libc::strcmp((*entry).object_name.as_ptr(), c"MSysObjects".as_ptr()) == 0 {
             break;
         }
-        i += 1;
     }
 
     table = mdb_read_table(entry);

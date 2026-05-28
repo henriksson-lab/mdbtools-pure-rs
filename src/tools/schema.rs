@@ -122,15 +122,12 @@ pub fn run(args: Args) -> i32 {
         }
 
         // C requires 2 <= argc <= 3 (program + file [+ backend]).
-        let file = match args.file {
-            Some(ref f) => f.clone(),
-            None => {
-                libc::fputs(
-                    b"Wrong number of arguments.\n\n\0".as_ptr() as *const c_char,
-                    stderr_file(),
-                );
-                std::process::exit(1);
-            }
+        let Some(file) = args.file else {
+            libc::fputs(
+                b"Wrong number of arguments.\n\n\0".as_ptr() as *const c_char,
+                stderr_file(),
+            );
+            std::process::exit(1);
         };
 
         // Resolve each boolean option: default from MDB_SHEXP_DEFAULT, then a
@@ -164,8 +161,8 @@ pub fn run(args: Args) -> i32 {
             std::process::exit(1);
         }
 
-        if let Some(ref backend) = args.backend {
-            let backend_c = std::ffi::CString::new(backend.clone()).unwrap();
+        if let Some(backend) = args.backend.as_deref() {
+            let backend_c = std::ffi::CString::new(backend).unwrap();
             if mdb_set_default_backend(mdb, backend_c.as_ptr()) == 0 {
                 libc::fprintf(stderr_file(), b"Invalid backend type\n\0".as_ptr() as *const c_char);
                 std::process::exit(1);
@@ -182,26 +179,18 @@ pub fn run(args: Args) -> i32 {
         }
 
         let mut export_options: guint32 = 0;
-        if opt_drop_table {
-            export_options |= MDB_SHEXP_DROPTABLE as guint32;
-        }
-        if opt_not_null {
-            export_options |= MDB_SHEXP_CST_NOTNULL as guint32;
-        }
-        if opt_def_values {
-            export_options |= MDB_SHEXP_DEFVALUES as guint32;
-        }
-        if opt_not_empty {
-            export_options |= MDB_SHEXP_CST_NOTEMPTY as guint32;
-        }
-        if opt_comments {
-            export_options |= MDB_SHEXP_COMMENTS as guint32;
-        }
-        if opt_indexes {
-            export_options |= MDB_SHEXP_INDEXES as guint32;
-        }
-        if opt_relations {
-            export_options |= MDB_SHEXP_RELATIONS as guint32;
+        for (enabled, bit) in [
+            (opt_drop_table, MDB_SHEXP_DROPTABLE),
+            (opt_not_null, MDB_SHEXP_CST_NOTNULL),
+            (opt_def_values, MDB_SHEXP_DEFVALUES),
+            (opt_not_empty, MDB_SHEXP_CST_NOTEMPTY),
+            (opt_comments, MDB_SHEXP_COMMENTS),
+            (opt_indexes, MDB_SHEXP_INDEXES),
+            (opt_relations, MDB_SHEXP_RELATIONS),
+        ] {
+            if enabled {
+                export_options |= bit as guint32;
+            }
         }
 
         // tabname / namespace as nul-terminated C strings (or NULL).

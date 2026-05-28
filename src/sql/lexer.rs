@@ -99,15 +99,15 @@ fn to_lower(b: u8) -> u8 {
 #[inline]
 fn is_name_start(b: u8) -> bool {
     let c = to_lower(b);
-    (c >= b'a' && c <= b'z') || (b >= 0xa0)
+    c.is_ascii_lowercase() || (b >= 0xa0)
 }
 
 /// flex `[a-z0-9_#@\xa0-\xff]` (case-folded) for subsequent NAME chars.
 #[inline]
 fn is_name_char(b: u8) -> bool {
     let c = to_lower(b);
-    (c >= b'a' && c <= b'z')
-        || (b >= b'0' && b <= b'9')
+    c.is_ascii_lowercase()
+        || b.is_ascii_digit()
         || b == b'_'
         || b == b'#'
         || b == b'@'
@@ -119,8 +119,8 @@ fn is_name_char(b: u8) -> bool {
 #[inline]
 fn is_path_char(b: u8) -> bool {
     let c = to_lower(b);
-    (c >= b'a' && c <= b'z')
-        || (b >= b'0' && b <= b'9')
+    c.is_ascii_lowercase()
+        || b.is_ascii_digit()
         || b == b'.'
         || b == b'-'
         || b == b'_'
@@ -163,12 +163,9 @@ impl Lexer {
         if rem.len() < kw.len() {
             return false;
         }
-        for (i, &k) in kw.iter().enumerate() {
-            if to_lower(rem[i]) != to_lower(k) {
-                return false;
-            }
-        }
-        true
+        rem.iter()
+            .zip(kw.iter())
+            .all(|(&r, &k)| to_lower(r) == to_lower(k))
     }
 
     /// The scanner entry point.  Mirrors flex `yylex`: returns the next token
@@ -239,12 +236,11 @@ impl Lexer {
 
         // bracketed NAME:  \[[^\]]+\]
         if !rem.is_empty() && rem[0] == b'[' {
-            let mut i = 1;
-            while i < rem.len() && rem[i] != b']' {
-                i += 1;
-            }
-            if i > 1 && i < rem.len() && rem[i] == b']' {
-                best = best.max(i + 1);
+            if let Some(off) = rem[1..].iter().position(|&b| b == b']') {
+                let i = 1 + off;
+                if i > 1 {
+                    best = best.max(i + 1);
+                }
             }
         }
 
@@ -371,15 +367,14 @@ impl Lexer {
 
         // bracketed NAME:  \[[^\]]+\]   ->  g_strndup(yytext+1, yyleng-2)
         if rem[0] == b'[' {
-            let mut i = 1;
-            while i < rem.len() && rem[i] != b']' {
-                i += 1;
-            }
-            if i > 1 && i < rem.len() && rem[i] == b']' {
-                let len = i + 1;
-                yylval.name = g_strndup(rem.as_ptr().add(1) as *const c_char, len - 2);
-                self.pos += len;
-                return Some(NAME);
+            if let Some(off) = rem[1..].iter().position(|&b| b == b']') {
+                let i = 1 + off;
+                if i > 1 {
+                    let len = i + 1;
+                    yylval.name = g_strndup(rem.as_ptr().add(1) as *const c_char, len - 2);
+                    self.pos += len;
+                    return Some(NAME);
+                }
             }
         }
 

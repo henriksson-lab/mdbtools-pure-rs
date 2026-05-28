@@ -1130,9 +1130,6 @@ pub unsafe fn SQLColumns(
     let mut fields: [MdbField; 18] = std::mem::zeroed();
     let mut row_buffer: [c_uchar; MDB_PGSIZE] = std::mem::zeroed();
     let mut row_size: c_int;
-    let mut i: c_uint;
-    let mut j: c_uint;
-    let mut k: c_uint;
     let mut entry: *mut MdbCatalogEntry;
     let mut table: *mut MdbTableDef;
     let mut col: *mut MdbColumn;
@@ -1172,12 +1169,10 @@ pub unsafe fn SQLColumns(
     mdb_sql_add_temp_col(sql, ttable, 17, c"IS_NULLABLE".as_ptr() as *mut c_char, MDB_TEXT, 254, 0);
     mdb_temp_columns_end(ttable);
 
-    i = 0;
-    while i < (*mdb).num_catalog {
+    for i in 0..(*mdb).num_catalog {
         entry = g_ptr_array_index((*mdb).catalog, i as usize) as *mut MdbCatalogEntry;
         /* TODO: Do more advanced matching */
         if (*entry).object_type != MDB_TABLE || g_ascii_strcasecmp(szTableName as *mut c_char, (*entry).object_name.as_ptr()) != 0 {
-            i += 1;
             continue;
         }
         table = mdb_read_table(entry);
@@ -1189,8 +1184,7 @@ pub unsafe fn SQLColumns(
             LogStatementError(stmt, c"Could not read columns of table '%s'".as_ptr(), &[szTableName as *const c_void]);
             return SQL_ERROR;
         }
-        j = 0;
-        while j < (*table).num_cols {
+        for j in 0..(*table).num_cols {
             col = g_ptr_array_index((*table).columns, j as usize) as *mut MdbColumn;
 
             ts2 = mdb_ascii2unicode(mdb, (*table).name.as_ptr(), 0, t2.as_mut_ptr() as *mut c_char, std::mem::size_of_val(&t2)) as c_uint;
@@ -1203,10 +1197,8 @@ pub unsafe fn SQLColumns(
             ordinal = (j + 1) as SQLINTEGER;
 
             /* Set all fields to NULL */
-            k = 0;
-            while k < 18 {
+            for k in 0..18 {
                 FILL_FIELD(&mut fields[k as usize], std::ptr::null_mut(), 0);
-                k += 1;
             }
 
             FILL_FIELD(&mut fields[2], t2.as_mut_ptr() as *mut c_void, ts2 as c_int);
@@ -1220,10 +1212,8 @@ pub unsafe fn SQLColumns(
             row_size = mdb_pack_row(ttable, row_buffer.as_mut_ptr(), 18, fields.as_mut_ptr());
             mdb_add_row_to_pg(ttable, row_buffer.as_mut_ptr(), row_size);
             (*ttable).num_rows += 1;
-            j += 1;
         }
         mdb_free_tabledef(table);
-        i += 1;
     }
     (*sql).cur_table = ttable;
 
@@ -1878,7 +1868,6 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
     let mut t4: [c_uchar; MDB_BIND_SIZE] = std::mem::zeroed();
     let mut t5: [c_uchar; MDB_BIND_SIZE] = std::mem::zeroed();
     let mut t12: [c_uchar; MDB_BIND_SIZE] = std::mem::zeroed();
-    let mut i: c_int;
     let mut fields: [MdbField; NUM_TYPE_INFO_COLS] = std::mem::zeroed();
 
     TRACE!("SQLGetTypeInfo");
@@ -1905,11 +1894,9 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
     mdb_sql_add_temp_col(sql, ttable, 18, c"INTERVAL_PRECISION".as_ptr() as *mut c_char, MDB_INT, 0, 1);
     mdb_temp_columns_end(ttable);
 
-    i = 0;
-    while (i as usize) < MAX_TYPE_INFO {
-        let ti = &mut type_info[i as usize];
+    for i in 0..MAX_TYPE_INFO {
+        let ti = &mut type_info[i];
         if fSqlType != 0 && (fSqlType != ti.data_type) {
-            i += 1;
             continue;
         }
 
@@ -1942,7 +1929,6 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         row_size = mdb_pack_row(ttable, row_buffer.as_mut_ptr(), NUM_TYPE_INFO_COLS as c_uint, fields.as_mut_ptr());
         mdb_add_row_to_pg(ttable, row_buffer.as_mut_ptr(), row_size);
         (*ttable).num_rows += 1;
-        i += 1;
     }
     (*sql).cur_table = ttable;
 
@@ -2035,8 +2021,6 @@ pub unsafe fn SQLTables(
     let mut entry: *mut MdbCatalogEntry;
     let mut row_buffer: [c_uchar; MDB_PGSIZE] = std::mem::zeroed();
     let table_types: [*const c_char; 3] = [c"TABLE".as_ptr(), c"SYSTEM TABLE".as_ptr(), c"VIEW".as_ptr()];
-    let mut i: c_uint;
-    let mut j: c_uint;
     let mut row_size: c_uint;
     let mut ttype: c_uint;
     let mut ts2: c_uint;
@@ -2057,8 +2041,7 @@ pub unsafe fn SQLTables(
     mdb_temp_columns_end(ttable);
 
     /* TODO: Sort the return list by TYPE, CAT, SCHEM, NAME */
-    i = 0;
-    while i < (*mdb).num_catalog {
+    for i in 0..(*mdb).num_catalog {
         entry = g_ptr_array_index((*mdb).catalog, i as usize) as *mut MdbCatalogEntry;
 
         if mdb_is_user_table(entry) != 0 {
@@ -2068,15 +2051,12 @@ pub unsafe fn SQLTables(
         } else if (*entry).object_type == MDB_QUERY {
             ttype = 2;
         } else {
-            i += 1;
             continue;
         }
 
         /* Set all fields to NULL */
-        j = 0;
-        while j < 5 {
+        for j in 0..5 {
             FILL_FIELD(&mut fields[j as usize], std::ptr::null_mut(), 0);
-            j += 1;
         }
 
         ts2 = mdb_ascii2unicode(mdb, (*entry).object_name.as_ptr(), 0, t2.as_mut_ptr() as *mut c_char, std::mem::size_of_val(&t2)) as c_uint;
@@ -2088,7 +2068,6 @@ pub unsafe fn SQLTables(
         row_size = mdb_pack_row(ttable, row_buffer.as_mut_ptr(), 5, fields.as_mut_ptr()) as c_uint;
         mdb_add_row_to_pg(ttable, row_buffer.as_mut_ptr(), row_size as c_int);
         (*ttable).num_rows += 1;
-        i += 1;
     }
     (*sql).cur_table = ttable;
 

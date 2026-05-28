@@ -220,32 +220,24 @@ unsafe fn run_query(
 
 /// void print_value(FILE *out, char *v, int sz, int first)
 unsafe fn print_value(out: *mut libc_FILE, v: *mut c_char, sz: c_int, first: c_int) {
-    let mut i: c_int;
-    let vlen: c_int;
-
     if first != 0 {
         libc::fputc(b'|' as c_int, out);
     }
-    vlen = strlen_utf(v);
+    let vlen = strlen_utf(v);
     libc::fputs(v, out);
-    i = vlen;
-    while i < sz {
+    for _ in vlen..sz {
         libc::fputc(b' ' as c_int, out);
-        i += 1;
     }
     libc::fputc(b'|' as c_int, out);
 }
 
 /// static void print_break(FILE *out, int sz, int first)
 unsafe fn print_break(out: *mut libc_FILE, sz: c_int, first: c_int) {
-    let mut i: c_int;
     if first != 0 {
         libc::fputc(b'+' as c_int, out);
     }
-    i = 0;
-    while i < sz {
+    for _ in 0..sz {
         libc::fputc(b'-' as c_int, out);
-        i += 1;
     }
     libc::fputc(b'+' as c_int, out);
 }
@@ -264,32 +256,24 @@ unsafe fn print_rows_retrieved(out: *mut libc_FILE, row_count: c_ulong) {
 
 /// void dump_results(FILE *out, MdbSQL *sql, char *delimiter)
 unsafe fn dump_results(out: *mut libc_FILE, sql: *mut MdbSQL, delimiter: *mut c_char) {
-    let mut j: u32;
-    let mut sqlcol: *mut MdbSQLColumn;
+    let delim = if !delimiter.is_null() { delimiter } else { c"\t".as_ptr() as *mut c_char };
+    let last = (*sql).num_columns - 1;
 
     if HEADERS != 0 {
-        j = 0;
-        while j < (*sql).num_columns - 1 {
-            sqlcol = g_ptr_array_index((*sql).columns, j as usize) as *mut MdbSQLColumn;
-            libc::fprintf(out, c"%s%s".as_ptr(), (*sqlcol).name, if !delimiter.is_null() { delimiter } else { c"\t".as_ptr() as *mut c_char });
-            j += 1;
+        for j in 0..last {
+            let sqlcol = g_ptr_array_index((*sql).columns, j as usize) as *mut MdbSQLColumn;
+            libc::fprintf(out, c"%s%s".as_ptr(), (*sqlcol).name, delim);
         }
-        sqlcol = g_ptr_array_index((*sql).columns, ((*sql).num_columns - 1) as usize) as *mut MdbSQLColumn;
+        let sqlcol = g_ptr_array_index((*sql).columns, last as usize) as *mut MdbSQLColumn;
         libc::fprintf(out, c"%s".as_ptr(), (*sqlcol).name);
         libc::fprintf(out, c"\n".as_ptr());
         libc::fflush(out);
     }
     while mdb_sql_fetch_row(sql, (*sql).cur_table) != 0 {
-        j = 0;
-        while j < (*sql).num_columns - 1 {
-            sqlcol = g_ptr_array_index((*sql).columns, j as usize) as *mut MdbSQLColumn;
-            let _ = sqlcol;
-            libc::fprintf(out, c"%s%s".as_ptr(), g_ptr_array_index((*sql).bound_values, j as usize) as *mut c_char, if !delimiter.is_null() { delimiter } else { c"\t".as_ptr() as *mut c_char });
-            j += 1;
+        for j in 0..last {
+            libc::fprintf(out, c"%s%s".as_ptr(), g_ptr_array_index((*sql).bound_values, j as usize) as *mut c_char, delim);
         }
-        sqlcol = g_ptr_array_index((*sql).columns, ((*sql).num_columns - 1) as usize) as *mut MdbSQLColumn;
-        let _ = sqlcol;
-        libc::fprintf(out, c"%s".as_ptr(), g_ptr_array_index((*sql).bound_values, ((*sql).num_columns - 1) as usize) as *mut c_char);
+        libc::fprintf(out, c"%s".as_ptr(), g_ptr_array_index((*sql).bound_values, last as usize) as *mut c_char);
         libc::fprintf(out, c"\n".as_ptr());
         libc::fflush(out);
     }
@@ -300,59 +284,48 @@ unsafe fn dump_results(out: *mut libc_FILE, sql: *mut MdbSQL, delimiter: *mut c_
 
 /// void dump_results_pp(FILE *out, MdbSQL *sql)
 unsafe fn dump_results_pp(out: *mut libc_FILE, sql: *mut MdbSQL) {
-    let mut j: u32;
-    let mut sqlcol: *mut MdbSQLColumn;
+    let num_columns = (*sql).num_columns;
 
     /* print header */
     if HEADERS != 0 {
-        j = 0;
-        while j < (*sql).num_columns {
-            sqlcol = g_ptr_array_index((*sql).columns, j as usize) as *mut MdbSQLColumn;
+        for j in 0..num_columns {
+            let sqlcol = g_ptr_array_index((*sql).columns, j as usize) as *mut MdbSQLColumn;
             if libc::strlen((*sqlcol).name) > (*sqlcol).disp_size as usize {
                 (*sqlcol).disp_size = libc::strlen((*sqlcol).name) as c_int;
             }
             print_break(out, (*sqlcol).disp_size, (j == 0) as c_int);
-            j += 1;
         }
         libc::fprintf(out, c"\n".as_ptr());
         libc::fflush(out);
-        j = 0;
-        while j < (*sql).num_columns {
-            sqlcol = g_ptr_array_index((*sql).columns, j as usize) as *mut MdbSQLColumn;
+        for j in 0..num_columns {
+            let sqlcol = g_ptr_array_index((*sql).columns, j as usize) as *mut MdbSQLColumn;
             print_value(out, (*sqlcol).name, (*sqlcol).disp_size, (j == 0) as c_int);
-            j += 1;
         }
         libc::fprintf(out, c"\n".as_ptr());
         libc::fflush(out);
     }
 
-    j = 0;
-    while j < (*sql).num_columns {
-        sqlcol = g_ptr_array_index((*sql).columns, j as usize) as *mut MdbSQLColumn;
+    for j in 0..num_columns {
+        let sqlcol = g_ptr_array_index((*sql).columns, j as usize) as *mut MdbSQLColumn;
         print_break(out, (*sqlcol).disp_size, (j == 0) as c_int);
-        j += 1;
     }
     libc::fprintf(out, c"\n".as_ptr());
     libc::fflush(out);
 
     /* print each row */
     while mdb_sql_fetch_row(sql, (*sql).cur_table) != 0 {
-        j = 0;
-        while j < (*sql).num_columns {
-            sqlcol = g_ptr_array_index((*sql).columns, j as usize) as *mut MdbSQLColumn;
+        for j in 0..num_columns {
+            let sqlcol = g_ptr_array_index((*sql).columns, j as usize) as *mut MdbSQLColumn;
             print_value(out, g_ptr_array_index((*sql).bound_values, j as usize) as *mut c_char, (*sqlcol).disp_size, (j == 0) as c_int);
-            j += 1;
         }
         libc::fprintf(out, c"\n".as_ptr());
         libc::fflush(out);
     }
 
     /* footer */
-    j = 0;
-    while j < (*sql).num_columns {
-        sqlcol = g_ptr_array_index((*sql).columns, j as usize) as *mut MdbSQLColumn;
+    for j in 0..num_columns {
+        let sqlcol = g_ptr_array_index((*sql).columns, j as usize) as *mut MdbSQLColumn;
         print_break(out, (*sqlcol).disp_size, (j == 0) as c_int);
-        j += 1;
     }
     libc::fprintf(out, c"\n".as_ptr());
     libc::fflush(out);
@@ -422,15 +395,10 @@ pub fn run(args: Args) -> i32 {
             None => std::ptr::null_mut(),
         };
 
-        // Reconstruct C-style argv so the original argc-based logic is faithful.
-        let mut argv_strings: Vec<CString> = vec![CString::new("mdb-sql").unwrap()];
-        if let Some(f) = &args.file {
-            argv_strings.push(CString::new(f.as_str()).unwrap());
-        }
-        let mut argv_vec: Vec<*mut c_char> = argv_strings.iter().map(|a| a.as_ptr() as *mut c_char).collect();
-        argv_vec.push(std::ptr::null_mut());
-        let argc: c_int = argv_strings.len() as c_int;
-        let argv: *mut *mut c_char = argv_vec.as_mut_ptr();
+        // The original counts argc (program name + optional file). With clap the
+        // program name is dropped, so argc == 1 + (file present as i32).
+        let file_cs = args.file.as_ref().map(|f| CString::new(f.as_str()).unwrap());
+        let argc: c_int = file_cs.is_some() as c_int + 1;
 
         if args.version {
             if argc > 1 {
@@ -474,7 +442,7 @@ pub fn run(args: Args) -> i32 {
         /* initialize the SQL engine */
         sql = mdb_sql_init();
         if argc == 2 {
-            mdb_sql_open(sql, *argv.add(1));
+            mdb_sql_open(sql, file_cs.as_ref().unwrap().as_ptr() as *mut c_char);
         }
 
         /* give the buffer an initial size */

@@ -6,7 +6,7 @@
 //! Ported from `mdbtools/src/util/mdb-array.c` (orphaned reference:
 //! `src/util/mdb-array.rs`). Positionals: `<database> <table>`.
 
-use std::os::raw::{c_char, c_uint, c_void};
+use std::os::raw::{c_char, c_void};
 
 use crate::libmdb::data::*;
 use crate::libmdb::fakeglib::*;
@@ -50,25 +50,25 @@ pub fn run(args: Args) -> i32 {
         /* doesn't handle tables > 256 columns.  Can that happen? */
         let mut bound_values: [*mut c_char; 256] = [std::ptr::null_mut(); 256];
         // char delimiter [] = ", ";
-        let delimiter = b", \0".as_ptr() as *const c_char;
+        let delimiter = c", ".as_ptr();
         let quote_text: c_char = 1;
         let mut count: std::os::raw::c_int = 0;
-        let mut started: std::os::raw::c_int;
+        let mut started: bool;
 
         libc::fputs(
-            b"mdb-array is deprecated and will disappear in a future version of mdbtools.\n\0"
-                .as_ptr() as *const c_char,
+            c"mdb-array is deprecated and will disappear in a future version of mdbtools.\n"
+                .as_ptr(),
             stderr_file(),
         );
         libc::fputs(
-            b"Please drop us a line if you have any use of it.\n\0".as_ptr() as *const c_char,
+            c"Please drop us a line if you have any use of it.\n".as_ptr(),
             stderr_file(),
         );
         libc::fputs(
-            b"See https://github.com/mdbtools/mdbtools/issues/197\n\0".as_ptr() as *const c_char,
+            c"See https://github.com/mdbtools/mdbtools/issues/197\n".as_ptr(),
             stderr_file(),
         );
-        libc::fputs(b"\n\0".as_ptr() as *const c_char, stderr_file());
+        libc::fputs(c"\n".as_ptr(), stderr_file());
 
         mdb = mdb_open(database.as_ptr(), MdbFileFlags::MDB_NOFLAGS);
         if mdb.is_null() {
@@ -80,87 +80,76 @@ pub fn run(args: Args) -> i32 {
             mdb_read_columns(table);
             mdb_rewind_table(table);
 
-            let mut jj: c_uint = 0;
-            while jj < (*table).num_cols {
-                let j = jj;
-                bound_values[j as usize] = libc::malloc(MDB_BIND_SIZE) as *mut c_char;
-                *bound_values[j as usize].add(0) = b'\0' as c_char;
+            for j in 0..(*table).num_cols {
+                let buf = libc::malloc(MDB_BIND_SIZE) as *mut c_char;
+                bound_values[j as usize] = buf;
+                *buf = b'\0' as c_char;
                 mdb_bind_column(
                     table,
                     (j + 1) as std::os::raw::c_int,
-                    bound_values[j as usize] as *mut c_void,
+                    buf as *mut c_void,
                     std::ptr::null_mut(),
                 );
-                jj += 1;
             }
 
-            libc::fprintf(stdout_file(), b"/******************************************************************/\n\0".as_ptr() as *const c_char);
-            libc::fprintf(stdout_file(), b"/* THIS IS AN AUTOMATICALLY GENERATED FILE.  DO NOT EDIT IT!!!!!! */\n\0".as_ptr() as *const c_char);
-            libc::fprintf(stdout_file(), b"/******************************************************************/\n\0".as_ptr() as *const c_char);
-            libc::fprintf(stdout_file(), b"\n\0".as_ptr() as *const c_char);
-            libc::fprintf(stdout_file(), b"#include <stdio.h>\n\0".as_ptr() as *const c_char);
-            libc::fprintf(stdout_file(), b"#include \"types.h\"\n\0".as_ptr() as *const c_char);
-            libc::fprintf(stdout_file(), b"#include \"dump.h\"\n\0".as_ptr() as *const c_char);
-            libc::fprintf(stdout_file(), b"\n\0".as_ptr() as *const c_char);
+            libc::fprintf(stdout_file(), c"/******************************************************************/\n".as_ptr());
+            libc::fprintf(stdout_file(), c"/* THIS IS AN AUTOMATICALLY GENERATED FILE.  DO NOT EDIT IT!!!!!! */\n".as_ptr());
+            libc::fprintf(stdout_file(), c"/******************************************************************/\n".as_ptr());
+            libc::fprintf(stdout_file(), c"\n".as_ptr());
+            libc::fprintf(stdout_file(), c"#include <stdio.h>\n".as_ptr());
+            libc::fprintf(stdout_file(), c"#include \"types.h\"\n".as_ptr());
+            libc::fprintf(stdout_file(), c"#include \"dump.h\"\n".as_ptr());
+            libc::fprintf(stdout_file(), c"\n".as_ptr());
             libc::fprintf(
                 stdout_file(),
-                b"const %s %s_array [] = {\n\0".as_ptr() as *const c_char,
+                c"const %s %s_array [] = {\n".as_ptr(),
                 table_name.as_ptr(),
                 table_name.as_ptr(),
             );
 
             count = 0;
-            started = 0;
+            started = false;
             while mdb_fetch_row(table) != 0 {
-                if started != 0 {
-                    libc::fprintf(stdout_file(), b",\n\0".as_ptr() as *const c_char);
+                if started {
+                    libc::fprintf(stdout_file(), c",\n".as_ptr());
                 }
-                started = 1;
+                started = true;
                 libc::fprintf(
                     stdout_file(),
-                    b"{\t\t\t\t/* %6d */\n\t\0".as_ptr() as *const c_char,
+                    c"{\t\t\t\t/* %6d */\n\t".as_ptr(),
                     count,
                 );
-                let mut jj2: c_uint = 0;
-                while jj2 < (*table).num_cols {
-                    let jc = jj2;
-                    libc::fprintf(stdout_file(), b"\t\0".as_ptr() as *const c_char);
+                for jc in 0..(*table).num_cols {
+                    libc::fprintf(stdout_file(), c"\t".as_ptr());
                     col = g_ptr_array_index((*table).columns, jc as usize) as *mut MdbColumn;
                     if quote_text != 0
                         && ((*col).col_type == MDB_TEXT || (*col).col_type == MDB_MEMO)
                     {
                         libc::fprintf(
                             stdout_file(),
-                            b"\"%s\"\0".as_ptr() as *const c_char,
+                            c"\"%s\"".as_ptr(),
                             bound_values[jc as usize],
                         );
                     } else {
                         libc::fprintf(
                             stdout_file(),
-                            b"%s\0".as_ptr() as *const c_char,
+                            c"%s".as_ptr(),
                             bound_values[jc as usize],
                         );
                     }
                     if jc != (*table).num_cols - 1 {
-                        libc::fprintf(
-                            stdout_file(),
-                            b"%s\n\0".as_ptr() as *const c_char,
-                            delimiter,
-                        );
+                        libc::fprintf(stdout_file(), c"%s\n".as_ptr(), delimiter);
                     } else {
-                        libc::fprintf(stdout_file(), b"\n\0".as_ptr() as *const c_char);
+                        libc::fprintf(stdout_file(), c"\n".as_ptr());
                     }
-                    jj2 += 1;
                 }
-                libc::fprintf(stdout_file(), b"}\0".as_ptr() as *const c_char);
+                libc::fprintf(stdout_file(), c"}".as_ptr());
                 count += 1;
             }
-            libc::fprintf(stdout_file(), b"\n};\n\n\0".as_ptr() as *const c_char);
+            libc::fprintf(stdout_file(), c"\n};\n\n".as_ptr());
 
-            let mut jj3: c_uint = 0;
-            while jj3 < (*table).num_cols {
+            for jj3 in 0..(*table).num_cols {
                 libc::free(bound_values[jj3 as usize] as *mut c_void);
-                jj3 += 1;
             }
             mdb_free_tabledef(table);
         }
@@ -169,7 +158,7 @@ pub fn run(args: Args) -> i32 {
 
         libc::fprintf(
             stdout_file(),
-            b"const int %s_array_length = %d;\n\0".as_ptr() as *const c_char,
+            c"const int %s_array_length = %d;\n".as_ptr(),
             table_name.as_ptr(),
             count,
         );

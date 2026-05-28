@@ -71,7 +71,6 @@ pub struct Args {
 
 pub fn run(args: Args) -> i32 {
     unsafe {
-        let mut i: c_int;
         let row: c_int;
         let mdb: *mut MdbHandle;
         let table: *mut MdbTableDef;
@@ -86,15 +85,11 @@ pub fn run(args: Args) -> i32 {
         let delimiter_cs = CString::new(args.delimiter.as_deref().unwrap_or(",")).unwrap();
         let delimiter: *mut c_char = delimiter_cs.as_ptr() as *mut c_char;
 
-        // Reconstruct C-style argv so the original argc-based logic is faithful.
-        let mut argv_strings: Vec<CString> = vec![CString::new("mdb-import").unwrap()];
-        for a in &args.rest {
-            argv_strings.push(CString::new(a.as_str()).unwrap());
-        }
-        let mut argv_vec: Vec<*mut c_char> = argv_strings.iter().map(|a| a.as_ptr() as *mut c_char).collect();
-        argv_vec.push(std::ptr::null_mut());
-        let argc: c_int = argv_strings.len() as c_int;
-        let argv: *mut *mut c_char = argv_vec.as_mut_ptr();
+        // The original counts argc (program name + positionals). With clap the
+        // program name is dropped, so argc == 1 + number of positionals.
+        let positionals: Vec<CString> =
+            args.rest.iter().map(|a| CString::new(a.as_str()).unwrap()).collect();
+        let argc: c_int = positionals.len() as c_int + 1;
 
         if args.version {
             if argc > 1 {
@@ -110,14 +105,14 @@ pub fn run(args: Args) -> i32 {
             return 1;
         }
 
-        mdb = mdb_open(*argv.add(1), MdbFileFlags::MDB_WRITABLE);
+        mdb = mdb_open(positionals[0].as_ptr(), MdbFileFlags::MDB_WRITABLE);
         if mdb.is_null() {
             return 1;
         }
 
-        table = mdb_read_table_by_name(mdb, *argv.add(2), MDB_TABLE);
+        table = mdb_read_table_by_name(mdb, positionals[1].as_ptr() as *mut c_char, MDB_TABLE);
         if table.is_null() {
-            libc::fprintf(stderr_file(), c"Table %s not found in database\n".as_ptr(), *argv.add(2));
+            libc::fprintf(stderr_file(), c"Table %s not found in database\n".as_ptr(), positionals[1].as_ptr());
             return 1;
         }
         mdb_read_columns(table);
@@ -127,18 +122,16 @@ pub fn run(args: Args) -> i32 {
         /*
          * open the CSV file and read any header rows
          */
-        r#in = libc::fopen(*argv.add(3), c"r".as_ptr());
+        r#in = libc::fopen(positionals[2].as_ptr(), c"r".as_ptr());
         if r#in.is_null() {
-            libc::fprintf(stderr_file(), c"Can not open file %s\n".as_ptr(), *argv.add(3));
+            libc::fprintf(stderr_file(), c"Can not open file %s\n".as_ptr(), positionals[2].as_ptr());
             return 1;
         }
-        i = 0;
-        while i < header_rows {
+        for i in 0..header_rows {
             if libc::fgets(line.as_mut_ptr(), std::mem::size_of_val(&line) as c_int, r#in).is_null() {
                 libc::fprintf(stderr_file(), c"Error while reading header column #%d. Check -H parameter.\n".as_ptr(), i);
                 return 1;
             }
-            i += 1;
         }
 
         row = 1;

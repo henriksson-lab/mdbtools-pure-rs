@@ -30,7 +30,6 @@ pub fn run(args: Args) -> i32 {
         let argv2 = args.page.map(|p| std::ffi::CString::new(p).unwrap());
 
         let mut i: libc::c_ulong = 0;
-        let mut j: libc::c_uint;
         let mut data: [libc::c_uchar; 17] = [0; 17];
         let mut length: usize;
         let mut pg: c_int = 0;
@@ -56,17 +55,15 @@ pub fn run(args: Args) -> i32 {
         if let Some(arg2) = argv2.as_ref() {
             let arg2 = arg2.as_ptr();
             if libc::strncmp(arg2, c"0x".as_ptr(), 2) == 0 {
-                i = 2;
-                while i < libc::strlen(arg2) as libc::c_ulong {
+                for idx in 2..libc::strlen(arg2) {
                     pg *= 16;
-                    let ch = *arg2.add(i as usize);
+                    let ch = *arg2.add(idx);
                     libc::printf(c"char %c\n".as_ptr(), ch as c_int);
                     pg += if ch > b'9' as c_char {
                         (ch - b'a' as c_char + 10) as c_int
                     } else {
                         (ch - b'0' as c_char) as c_int
                     };
-                    i += 1;
                 }
             } else {
                 pg = libc::atol(arg2) as c_int;
@@ -111,24 +108,19 @@ pub fn run(args: Args) -> i32 {
             libc::fprintf(stdout, c"%s  ".as_ptr(), addr.as_ptr());
             i += length as libc::c_ulong;
 
-            j = 0;
-            while (j as usize) < length {
-                libc::fprintf(stdout, c"%02x ".as_ptr(), data[j as usize] as c_int);
-                j += 1;
+            for &byte in &data[..length] {
+                libc::fprintf(stdout, c"%02x ".as_ptr(), byte as c_int);
             }
 
             libc::fprintf(stdout, c"  |".as_ptr());
 
-            j = 0;
-            while (j as usize) < length {
-                let ch = data[j as usize];
-                let out = if libc::isprint(ch as c_int) != 0 {
-                    ch as c_int
+            for &byte in &data[..length] {
+                let out = if libc::isprint(byte as c_int) != 0 {
+                    byte as c_int
                 } else {
                     b'.' as c_int
                 };
                 libc::fprintf(stdout, c"%c".as_ptr(), out);
-                j += 1;
             }
             libc::fprintf(stdout, c"|\n".as_ptr());
         }

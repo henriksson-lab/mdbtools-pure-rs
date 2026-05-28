@@ -210,10 +210,7 @@ pub unsafe fn g_strfreev(dir: *mut *mut c_char) {
 pub unsafe fn g_strconcat(first: *const c_char, varargs: &[*const c_char]) -> *mut c_char {
     let mut len = libc::strlen(first);
 
-    for &arg in varargs {
-        if arg.is_null() {
-            break;
-        }
+    for &arg in varargs.iter().take_while(|a| !a.is_null()) {
         len += libc::strlen(arg);
     }
 
@@ -221,10 +218,7 @@ pub unsafe fn g_strconcat(first: *const c_char, varargs: &[*const c_char]) -> *m
 
     let mut pos = libc::strcpy(ret, first).add(libc::strlen(first));
 
-    for &arg in varargs {
-        if arg.is_null() {
-            break;
-        }
+    for &arg in varargs.iter().take_while(|a| !a.is_null()) {
         pos = libc::strcpy(pos, arg).add(libc::strlen(arg));
     }
 
@@ -279,13 +273,11 @@ pub unsafe fn g_strdelimit(string: *mut gchar, mut delimiters: *const gchar, new
         delimiters = DELIMS.as_ptr() as *const gchar;
     }
     let n = libc::strlen(delimiters);
+    let delims = std::slice::from_raw_parts(delimiters, n);
     let mut p = string;
     while *p != 0 {
-        for i in 0..n {
-            if *p == *delimiters.add(i) {
-                *p = new_delimiter;
-                break;
-            }
+        if delims.contains(&*p) {
+            *p = new_delimiter;
         }
         p = p.add(1);
     }
@@ -343,13 +335,13 @@ pub unsafe fn g_unichar_to_utf8(u: gunichar, dst: *mut gchar) -> gint {
         d = d.add(1);
         *d = (0x80 | ((u & 0x0FC0) >> 6)) as gchar;
         d = d.add(1);
-        *d = (0x80 | ((u & 0x003F) >> 0)) as gchar;
+        *d = (0x80 | (u & 0x003F)) as gchar;
         return 3;
     }
     if u >= 0x0080 {
         *d = (0xC0 | ((u & 0x07C0) >> 6)) as gchar;
         d = d.add(1);
-        *d = (0x80 | ((u & 0x003F) >> 0)) as gchar;
+        *d = (0x80 | (u & 0x003F)) as gchar;
         return 2;
     }
     *d = (u & 0x7F) as gchar;
@@ -451,9 +443,10 @@ pub unsafe fn g_string_free(string: *mut GString, free_segment: gboolean) -> *mu
     libc::free(string as *mut c_void);
     if free_segment != 0 {
         libc::free(data as *mut c_void);
-        return std::ptr::null_mut();
+        std::ptr::null_mut()
+    } else {
+        data
     }
-    data
 }
 
 /* ------------------------------------------------------------------ */
@@ -503,7 +496,7 @@ pub unsafe fn g_hash_table_remove(table: *mut GHashTable, key: *const c_void) ->
         let node = g_ptr_array_index(array, i as usize) as *mut MyNode;
         if found != 0 {
             *(*array).pdata.add((i - 1) as usize) = *(*array).pdata.add(i as usize);
-        } else if found == 0 && ((*table).compare.unwrap())(key, (*node).key as *const c_void) != 0 {
+        } else if ((*table).compare.unwrap())(key, (*node).key as *const c_void) != 0 {
             found = 1;
         }
     }
@@ -587,7 +580,7 @@ pub unsafe fn g_ptr_array_remove(array: *mut GPtrArray, data: gpointer) -> gbool
     for i in 0..(*array).len {
         if found != 0 {
             *(*array).pdata.add((i - 1) as usize) = *(*array).pdata.add(i as usize);
-        } else if found == 0 && *(*array).pdata.add(i as usize) == data {
+        } else if *(*array).pdata.add(i as usize) == data {
             found = 1;
         }
     }
@@ -832,34 +825,40 @@ pub unsafe fn g_option_context_parse(
                 }
             }
         }
-        if (*entry).arg == GOptionArg::G_OPTION_ARG_NONE {
-            *((*entry).arg_data as *mut c_int) = ((*entry).flags & G_OPTION_FLAG_REVERSE == 0) as c_int;
-        } else if (*entry).arg == GOptionArg::G_OPTION_ARG_INT {
-            let mut endptr: *mut c_char = std::ptr::null_mut();
-            *((*entry).arg_data as *mut c_int) = libc::strtol(optarg, &mut endptr, 10) as c_int;
-            if *endptr != 0 {
-                *error = libc::malloc(std::mem::size_of::<GError>()) as *mut GError;
-                (**error).message = libc::malloc(100) as *mut c_char;
-                libc::snprintf(
-                    (**error).message,
-                    100,
-                    b"Argument to --%s must be an integer\0".as_ptr() as *const c_char,
-                    (*entry).long_name,
-                );
-                libc::free(short_opts as *mut c_void);
-                libc::free(long_opts as *mut c_void);
-                return FALSE;
+        match (*entry).arg {
+            GOptionArg::G_OPTION_ARG_NONE => {
+                *((*entry).arg_data as *mut c_int) = ((*entry).flags & G_OPTION_FLAG_REVERSE == 0) as c_int;
             }
-        } else if (*entry).arg == GOptionArg::G_OPTION_ARG_FILENAME {
-            *((*entry).arg_data as *mut *mut c_char) = libc::strdup(optarg);
-        } else if (*entry).arg == GOptionArg::G_OPTION_ARG_STRING {
-            let result = g_locale_to_utf8(optarg, usize::MAX, std::ptr::null_mut(), std::ptr::null_mut(), error);
-            if result.is_null() {
-                libc::free(short_opts as *mut c_void);
-                libc::free(long_opts as *mut c_void);
-                return FALSE;
+            GOptionArg::G_OPTION_ARG_INT => {
+                let mut endptr: *mut c_char = std::ptr::null_mut();
+                *((*entry).arg_data as *mut c_int) = libc::strtol(optarg, &mut endptr, 10) as c_int;
+                if *endptr != 0 {
+                    *error = libc::malloc(std::mem::size_of::<GError>()) as *mut GError;
+                    (**error).message = libc::malloc(100) as *mut c_char;
+                    libc::snprintf(
+                        (**error).message,
+                        100,
+                        b"Argument to --%s must be an integer\0".as_ptr() as *const c_char,
+                        (*entry).long_name,
+                    );
+                    libc::free(short_opts as *mut c_void);
+                    libc::free(long_opts as *mut c_void);
+                    return FALSE;
+                }
             }
-            *((*entry).arg_data as *mut *mut c_char) = result;
+            GOptionArg::G_OPTION_ARG_FILENAME => {
+                *((*entry).arg_data as *mut *mut c_char) = libc::strdup(optarg);
+            }
+            GOptionArg::G_OPTION_ARG_STRING => {
+                let result = g_locale_to_utf8(optarg, usize::MAX, std::ptr::null_mut(), std::ptr::null_mut(), error);
+                if result.is_null() {
+                    libc::free(short_opts as *mut c_void);
+                    libc::free(long_opts as *mut c_void);
+                    return FALSE;
+                }
+                *((*entry).arg_data as *mut *mut c_char) = result;
+            }
+            GOptionArg::G_OPTION_ARG_CALLBACK => {}
         }
     }
     *argc -= optind - 1;

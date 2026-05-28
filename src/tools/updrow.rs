@@ -56,35 +56,27 @@ pub fn run(args: Args) -> i32 {
         c_sargs.push(0);
         let c_updstr_src = CString::new(args.updstr.as_str()).unwrap();
 
-        let mdb: *mut MdbHandle;
-        let table: *mut MdbTableDef;
-        let colname: *mut c_char;
-        let tabname: *mut c_char;
-        let colval: *mut c_char;
-        let colnum: c_int;
-        let sargname: *mut c_char;
-        let updstr: *mut c_char;
         let mut data: [c_char; 255] = [0; 255];
         let mut len: c_int = 0;
 
-        mdb = mdb_open(c_database.as_ptr() as *mut c_char, MdbFileFlags::MDB_WRITABLE);
-        tabname = c_table.as_ptr() as *mut c_char;
-        sargname = c_sargs.as_mut_ptr() as *mut c_char;
-        updstr = g_strdup(c_updstr_src.as_ptr());
+        let mdb = mdb_open(c_database.as_ptr() as *mut c_char, MdbFileFlags::MDB_WRITABLE);
+        let tabname = c_table.as_ptr() as *mut c_char;
+        let sargname = c_sargs.as_mut_ptr() as *mut c_char;
+        let updstr = g_strdup(c_updstr_src.as_ptr());
 
-        table = mdb_read_table_by_name(mdb, tabname, MDB_TABLE);
+        let table = mdb_read_table_by_name(mdb, tabname, MDB_TABLE);
 
         if !table.is_null() {
             mdb_read_columns(table);
             mdb_read_indices(table);
-            libc::printf(b"updstr %s\n\0".as_ptr() as *const c_char, updstr);
-            colname = libc::strtok(updstr, b"=\0".as_ptr() as *const c_char);
-            colval = libc::strtok(std::ptr::null_mut(), b"=\0".as_ptr() as *const c_char);
-            colnum = mdb_bind_column_by_name(table, colname, data.as_mut_ptr() as *mut c_void, &mut len);
-            libc::printf(b"column %d\n\0".as_ptr() as *const c_char, colnum);
+            libc::printf(c"updstr %s\n".as_ptr(), updstr);
+            let colname = libc::strtok(updstr, c"=".as_ptr());
+            let colval = libc::strtok(std::ptr::null_mut(), c"=".as_ptr());
+            let colnum = mdb_bind_column_by_name(table, colname, data.as_mut_ptr() as *mut c_void, &mut len);
+            libc::printf(c"column %d\n".as_ptr(), colnum);
             read_to_row(table, sargname);
             libc::printf(
-                b"current value of %s is %s, changing to %s\n\0".as_ptr() as *const c_char,
+                c"current value of %s is %s, changing to %s\n".as_ptr(),
                 colname,
                 data.as_ptr(),
                 colval,
@@ -105,29 +97,21 @@ unsafe fn read_to_row(table: *mut MdbTableDef, sargname: *mut c_char) {
     let sargcol: *mut c_char;
     let sargop: *mut c_char;
     let sargval: *mut c_char;
-    let mut i: c_uint;
     let mut col: *mut MdbColumn;
 
     if !sargname.is_null() {
-        sargcol = libc::strtok(sargname, b" \0".as_ptr() as *const c_char);
-        i = 0;
-        while i < (*table).num_cols {
+        sargcol = libc::strtok(sargname, c" ".as_ptr());
+        for i in 0..(*table).num_cols {
             col = g_ptr_array_index((*table).columns, i as usize) as *mut MdbColumn;
             if libc::strcasecmp((*col).name.as_ptr(), sargcol) == 0 {
                 SARG.col = col;
                 break;
             }
-            i += 1;
         }
 
-        sargop = libc::strtok(std::ptr::null_mut(), b" \0".as_ptr() as *const c_char);
-        sargval = libc::strtok(std::ptr::null_mut(), b" \0".as_ptr() as *const c_char);
-        libc::printf(
-            b"col %s op %s val %s\n\0".as_ptr() as *const c_char,
-            sargcol,
-            sargop,
-            sargval,
-        );
+        sargop = libc::strtok(std::ptr::null_mut(), c" ".as_ptr());
+        sargval = libc::strtok(std::ptr::null_mut(), c" ".as_ptr());
+        libc::printf(c"col %s op %s val %s\n".as_ptr(), sargcol, sargop, sargval);
         SARG.op = MDB_EQUAL; /* only support = for now, sorry */
         SARG.value.i = libc::atoi(sargval);
         (*table).sarg_tree = std::ptr::addr_of_mut!(SARG);
@@ -136,12 +120,11 @@ unsafe fn read_to_row(table: *mut MdbTableDef, sargname: *mut c_char) {
     }
 
     mdb_rewind_table(table);
-    while mdb_fetch_row(table) != 0 {
+    if mdb_fetch_row(table) != 0 {
         libc::printf(
-            b"row found at page %d row %d\n\0".as_ptr() as *const c_char,
+            c"row found at page %d row %d\n".as_ptr(),
             (*table).cur_phys_pg,
             (*table).cur_row,
         );
-        return;
     }
 }

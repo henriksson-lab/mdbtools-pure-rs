@@ -56,7 +56,7 @@ pub fn run(args: Args) -> i32 {
         /*
          * trim the end of a type 0 map
          */
-        if *map_buf.add(0) == 0 {
+        if *map_buf == 0 {
             while *map_buf.add(map_sz) == 0xff {
                 map_sz -= 1;
             }

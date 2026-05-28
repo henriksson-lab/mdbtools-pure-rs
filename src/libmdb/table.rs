@@ -563,20 +563,12 @@ pub unsafe fn mdb_table_dump(entry: *mut MdbCatalogEntry) {
 
 /// int mdb_is_user_table(MdbCatalogEntry *entry)
 pub unsafe fn mdb_is_user_table(entry: *mut MdbCatalogEntry) -> c_int {
-    if (*entry).object_type == MDB_TABLE && ((*entry).flags & 0x80000002u32 as c_int) == 0 {
-        1
-    } else {
-        0
-    }
+    ((*entry).object_type == MDB_TABLE && ((*entry).flags & 0x80000002u32 as c_int) == 0) as c_int
 }
 
 /// int mdb_is_system_table(MdbCatalogEntry *entry)
 pub unsafe fn mdb_is_system_table(entry: *mut MdbCatalogEntry) -> c_int {
-    if (*entry).object_type == MDB_TABLE && ((*entry).flags & 0x80000002u32 as c_int) != 0 {
-        1
-    } else {
-        0
-    }
+    ((*entry).object_type == MDB_TABLE && ((*entry).flags & 0x80000002u32 as c_int) != 0) as c_int
 }
 
 /// const char *mdb_table_get_prop(const MdbTableDef *table, const gchar *key)

@@ -77,8 +77,8 @@ pub fn run(args: Args) -> i32 {
         }
 
         // CStrings for argv[1..]. argv[1]=file, argv[2]=object name, argv[3]=propcol.
-        let argv1 = std::ffi::CString::new(args.args[0].clone()).unwrap();
-        let argv2 = std::ffi::CString::new(args.args[1].clone()).unwrap();
+        let argv1 = std::ffi::CString::new(args.args[0].as_str()).unwrap();
+        let argv2 = std::ffi::CString::new(args.args[1].as_str()).unwrap();
 
         let table_name: *mut c_char = g_locale_to_utf8(
             argv2.as_ptr(),
@@ -91,7 +91,7 @@ pub fn run(args: Args) -> i32 {
         if argc < 4 {
             prop_col_name = g_strdup(b"LvProp\0".as_ptr() as *const c_char);
         } else {
-            let argv3 = std::ffi::CString::new(args.args[2].clone()).unwrap();
+            let argv3 = std::ffi::CString::new(args.args[2].as_str()).unwrap();
             prop_col_name = g_locale_to_utf8(
                 argv3.as_ptr(),
                 usize::MAX,
@@ -191,10 +191,8 @@ unsafe fn dump_kkd(mdb: *mut MdbHandle, kkd: *mut c_void, len: usize) {
     if aprops.is_null() {
         return;
     }
-    let mut i: guint = 0;
-    while i < (*aprops).len {
+    for i in 0..(*aprops).len {
         let props = g_ptr_array_index(aprops, i as usize) as *mut MdbProperties;
         mdb_dump_props(props, stdout_file(), 1);
-        i += 1;
     }
 }

@@ -176,6 +176,9 @@ pub unsafe fn mdb_crack_row(table: *mut MdbTableDef, row_start: c_int, row_size:
     let row_cols: c_uint;
     let nullmask: *mut c_uchar;
     let bitmask_sz: c_uint;
+    // Local scratch buffer for variable column offsets. Owned by this Vec so it
+    // is freed automatically on every exit path (was libc::malloc/free in C).
+    let mut var_col_offsets_buf: Vec<c_uint> = Vec::new();
     let mut var_col_offsets: *mut c_uint = std::ptr::null_mut();
     let mut fixed_cols_found: c_uint;
     let row_fixed_cols: c_uint;
@@ -209,18 +212,17 @@ pub unsafe fn mdb_crack_row(table: *mut MdbTableDef, row_start: c_int, row_size:
         } else {
             mdb_get_int16(pg_buf, (row_end - bitmask_sz - 1) as c_int) as c_uint
         };
-        var_col_offsets = libc::malloc(((row_var_cols + 1) as usize) * std::mem::size_of::<c_int>()) as *mut c_uint;
-        let success: c_int;
-        if is_jet3(mdb) {
-            success = mdb_crack_row3(mdb, row_start as c_uint, row_end, bitmask_sz,
-                    row_var_cols, var_col_offsets);
+        var_col_offsets_buf = vec![0; (row_var_cols + 1) as usize];
+        var_col_offsets = var_col_offsets_buf.as_mut_ptr();
+        let success = if is_jet3(mdb) {
+            mdb_crack_row3(mdb, row_start as c_uint, row_end, bitmask_sz,
+                    row_var_cols, var_col_offsets)
         } else {
-            success = mdb_crack_row4(mdb, row_start as c_uint, row_end, bitmask_sz,
-                    row_var_cols, var_col_offsets);
-        }
+            mdb_crack_row4(mdb, row_start as c_uint, row_end, bitmask_sz,
+                    row_var_cols, var_col_offsets)
+        };
         if success == 0 {
             eprintln!("warning: Invalid page buffer detected in mdb_crack_row.");
-            libc::free(var_col_offsets as *mut c_void);
             return -1;
         }
     }
@@ -276,12 +278,11 @@ pub unsafe fn mdb_crack_row(table: *mut MdbTableDef, row_start: c_int, row_size:
         if (*fields.add(i as usize)).start.wrapping_add((*fields.add(i as usize)).siz) as usize > row_start as usize + row_size {
             eprintln!("warning: Invalid data location detected in mdb_crack_row. Table:{} Column:{}",
                 std::ffi::CStr::from_ptr((*table).name.as_ptr()).to_string_lossy(), i);
-            libc::free(var_col_offsets as *mut c_void);
             return -1;
         }
     }
 
-    libc::free(var_col_offsets as *mut c_void);
+    drop(var_col_offsets_buf);
     row_cols as c_int
 }
 
@@ -385,7 +386,6 @@ unsafe fn mdb_pack_row4(table: *mut MdbTableDef, row_buffer: *mut c_uchar, num_f
 unsafe fn mdb_pack_row3(table: *mut MdbTableDef, row_buffer: *mut c_uchar, num_fields: c_uint, fields: *mut MdbField) -> c_int {
     let mut pos: c_uint = 0;
     let mut var_cols: c_uint = 0;
-    let offset_high: *mut c_uchar;
 
     *row_buffer.add(pos as usize) = num_fields as c_uchar;
     pos += 1;
@@ -421,7 +421,10 @@ unsafe fn mdb_pack_row3(table: *mut MdbTableDef, row_buffer: *mut c_uchar, num_f
         }
     }
 
-    offset_high = libc::malloc((var_cols + 1) as usize) as *mut c_uchar;
+    // Local scratch buffer for the high bytes of variable-column offsets,
+    // owned by this Vec (was libc::malloc/free in C).
+    let mut offset_high_buf: Vec<c_uchar> = vec![0; (var_cols + 1) as usize];
+    let offset_high: *mut c_uchar = offset_high_buf.as_mut_ptr();
     *offset_high.add(0) = ((pos >> 8) & 0xff) as c_uchar;
     let mut j: c_uint = 1;
 
@@ -453,7 +456,7 @@ unsafe fn mdb_pack_row3(table: *mut MdbTableDef, row_buffer: *mut c_uchar, num_f
             pos += 1;
         }
     }
-    libc::free(offset_high as *mut c_void);
+    drop(offset_high_buf);
 
     *row_buffer.add(pos as usize) = var_cols as c_uchar;
     pos += 1;

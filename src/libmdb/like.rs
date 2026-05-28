@@ -1,6 +1,6 @@
 //! Translation of `src/libmdb/like.c`
 
-use std::os::raw::{c_char, c_int, c_uint, c_void};
+use std::os::raw::{c_char, c_int, c_void};
 use crate::libmdb::options::*;
 use crate::libmdb::fakeglib::*;
 use crate::mdbtools::MDB_DEBUG_LIKE;
@@ -13,9 +13,6 @@ use crate::mdbtools::MDB_DEBUG_LIKE;
 ///
 /// Returns: 1 if the string matches, 0 if the string does not match.
 pub unsafe fn mdb_like_cmp(s: *mut c_char, r: *mut c_char) -> c_int {
-    let mut i: c_uint;
-    let ret: c_int;
-
     mdb_debug(
         MDB_DEBUG_LIKE,
         b"comparing %s and %s\0".as_ptr() as *mut c_char,
@@ -31,43 +28,40 @@ pub unsafe fn mdb_like_cmp(s: *mut c_char, r: *mut c_char) -> c_int {
             /* skip any number of characters */
             /* the strlen(s)+1 is important so the next call can */
             /* if there are trailing characters */
-            i = 0;
-            while (i as usize) < libc::strlen(s) + 1 {
-                if mdb_like_cmp(s.add(i as usize), r.add(1)) != 0 {
+            for i in 0..libc::strlen(s) + 1 {
+                if mdb_like_cmp(s.add(i), r.add(1)) != 0 {
                     return 1;
                 }
-                i += 1;
             }
             0
         }
         _ => {
-            i = 0;
-            while (i as usize) < libc::strlen(r) {
-                if *r.add(i as usize) as u8 == b'_' || *r.add(i as usize) as u8 == b'%' {
-                    break;
-                }
-                i += 1;
-            }
-            if libc::strncmp(s, r, i as usize) != 0 {
+            let rlen = libc::strlen(r);
+            let rslice = std::slice::from_raw_parts(r as *const u8, rlen);
+            let i = rslice
+                .iter()
+                .position(|&c| c == b'_' || c == b'%')
+                .unwrap_or(rlen);
+            if libc::strncmp(s, r, i) != 0 {
                 0
             } else {
                 mdb_debug(
                     MDB_DEBUG_LIKE,
                     b"at pos %d comparing %s and %s\0".as_ptr() as *mut c_char,
                     &[
-                        i as usize as *const c_void,
-                        s.add(i as usize) as *const c_void,
-                        r.add(i as usize) as *const c_void,
+                        i as *const c_void,
+                        s.add(i) as *const c_void,
+                        r.add(i) as *const c_void,
                     ],
                 );
-                ret = mdb_like_cmp(s.add(i as usize), r.add(i as usize));
+                let ret = mdb_like_cmp(s.add(i), r.add(i));
                 mdb_debug(
                     MDB_DEBUG_LIKE,
                     b"returning %d (%s and %s)\0".as_ptr() as *mut c_char,
                     &[
                         ret as usize as *const c_void,
-                        s.add(i as usize) as *const c_void,
-                        r.add(i as usize) as *const c_void,
+                        s.add(i) as *const c_void,
+                        r.add(i) as *const c_void,
                     ],
                 );
                 ret

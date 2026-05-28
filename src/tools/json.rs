@@ -53,6 +53,14 @@ fn is_binary_type(x: c_int) -> bool {
     x == MDB_OLE || x == MDB_BINARY || x == MDB_REPID
 }
 
+/// Allocate a C string (via g_strdup) from a Rust String option; null if None.
+unsafe fn opt_to_cstr(opt: &Option<String>) -> *mut c_char {
+    match opt {
+        Some(s) => g_strdup(CString::new(s.as_str()).unwrap().as_ptr()),
+        None => std::ptr::null_mut(),
+    }
+}
+
 unsafe fn g_malloc(size: usize) -> *mut c_void {
     libc::malloc(size)
 }
@@ -208,26 +216,21 @@ unsafe fn print_col(
     col_name: *mut c_char,
     col_val: *mut gchar,
     col_type: c_int,
-    mut bin_len: c_int,
+    bin_len: c_int,
 ) {
     print_quoted_value(outfile, col_name, -1);
     libc::fputs(separator_char, outfile);
-    if is_quote_type(col_type) {
-        if is_binary_type(col_type) {
-            print_binary_value(outfile, col_val, bin_len);
-            bin_len = -1;
-            let _ = bin_len;
-        } else {
-            print_quoted_value(outfile, col_val, bin_len);
-        }
-    } else {
+    if !is_quote_type(col_type) {
         libc::fputs(col_val, outfile);
+    } else if is_binary_type(col_type) {
+        print_binary_value(outfile, col_val, bin_len);
+    } else {
+        print_quoted_value(outfile, col_val, bin_len);
     }
 }
 
 pub fn run(args: Args) -> i32 {
     unsafe {
-        let mut i: u32;
         let mdb: *mut MdbHandle;
         let table: *mut MdbTableDef;
         let mut col: *mut MdbColumn;
@@ -235,20 +238,14 @@ pub fn run(args: Args) -> i32 {
         let bound_lens: *mut c_int;
         let outfile: *mut libc_FILE = stdout_file();
 
-        let date_fmt: *mut c_char = match &args.datetime_format {
-            Some(s) => g_strdup(CString::new(s.as_str()).unwrap().as_ptr()),
-            None => std::ptr::null_mut(),
-        };
-        let shortdate_fmt: *mut c_char = match &args.date_format {
-            Some(s) => g_strdup(CString::new(s.as_str()).unwrap().as_ptr()),
-            None => std::ptr::null_mut(),
-        };
+        let date_fmt: *mut c_char = opt_to_cstr(&args.datetime_format);
+        let shortdate_fmt: *mut c_char = opt_to_cstr(&args.date_format);
         let mut value: *mut c_char;
         let mut length: usize;
         let table_name: *mut c_char;
 
         // --no-unprintable sets the module-level drop_nonascii flag.
-        drop_nonascii = if args.no_unprintable { 1 } else { 0 };
+        drop_nonascii = args.no_unprintable as c_int;
 
         let db_path = CString::new(args.database.as_str()).unwrap();
         let table_arg = CString::new(args.table.as_str()).unwrap();
@@ -290,8 +287,7 @@ pub fn run(args: Args) -> i32 {
 
         bound_values = g_malloc((*table).num_cols as usize * std::mem::size_of::<*mut c_char>()) as *mut *mut c_char;
         bound_lens = g_malloc((*table).num_cols as usize * std::mem::size_of::<c_int>()) as *mut c_int;
-        i = 0;
-        while i < (*table).num_cols {
+        for i in 0..(*table).num_cols {
             *bound_values.add(i as usize) = g_malloc0(EXPORT_BIND_SIZE) as *mut c_char;
             let ret = mdb_bind_column(table, i as c_int + 1, *bound_values.add(i as usize) as *mut c_void, bound_lens.add(i as usize));
             if ret == -1 {
@@ -299,14 +295,12 @@ pub fn run(args: Args) -> i32 {
                 mdb_close(mdb);
                 return 1;
             }
-            i += 1;
         }
 
         while mdb_fetch_row(table) != 0 {
             libc::fputs(row_start, outfile);
             let mut add_delimiter: c_int = 0;
-            i = 0;
-            while i < (*table).num_cols {
+            for i in 0..(*table).num_cols {
                 col = g_ptr_array_index((*table).columns, i as usize) as *mut MdbColumn;
                 if *bound_lens.add(i as usize) != 0 {
                     if add_delimiter != 0 {
@@ -327,16 +321,13 @@ pub fn run(args: Args) -> i32 {
                         libc::free(value as *mut c_void);
                     }
                 }
-                i += 1;
             }
             libc::fputs(row_end, outfile);
         }
 
         /* free the memory used to bind */
-        i = 0;
-        while i < (*table).num_cols {
+        for i in 0..(*table).num_cols {
             g_free(*bound_values.add(i as usize) as *mut c_void);
-            i += 1;
         }
         g_free(bound_values as *mut c_void);
         g_free(bound_lens as *mut c_void);

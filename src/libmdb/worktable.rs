@@ -41,11 +41,8 @@ pub unsafe fn mdb_fill_temp_field(field: *mut MdbField, value: *mut c_void, siz:
 
 /// MdbTableDef *mdb_create_temp_table(MdbHandle *mdb, char *name)
 pub unsafe fn mdb_create_temp_table(mdb: *mut MdbHandle, name: *mut c_char) -> *mut MdbTableDef {
-    let entry: *mut MdbCatalogEntry;
-    let table: *mut MdbTableDef;
-
     /* dummy up a catalog entry */
-    entry = libc::calloc(1, std::mem::size_of::<MdbCatalogEntry>()) as *mut MdbCatalogEntry;
+    let entry = libc::calloc(1, std::mem::size_of::<MdbCatalogEntry>()) as *mut MdbCatalogEntry;
     (*entry).mdb = mdb;
     (*entry).object_type = MDB_TABLE;
     (*entry).table_pg = 0;
@@ -56,7 +53,7 @@ pub unsafe fn mdb_create_temp_table(mdb: *mut MdbHandle, name: *mut c_char) -> *
         name,
     );
 
-    table = mdb_alloc_tabledef(entry);
+    let table = mdb_alloc_tabledef(entry);
     (*table).columns = g_ptr_array_new();
     (*table).is_temp_table = 1;
     (*table).temp_table_pages = g_ptr_array_new();
@@ -83,17 +80,13 @@ pub unsafe fn mdb_temp_table_add_col(table: *mut MdbTableDef, col: *mut MdbColum
 ///
 /// Should be called after setting up all temp table columns
 pub unsafe fn mdb_temp_columns_end(table: *mut MdbTableDef) {
-    let mut col: *mut MdbColumn;
-    let mut i: c_uint;
     let mut start: c_uint = 0;
 
-    i = 0;
-    while i < (*table).num_cols {
-        col = g_ptr_array_index((*table).columns, i as usize) as *mut MdbColumn;
+    for i in 0..(*table).num_cols {
+        let col = g_ptr_array_index((*table).columns, i as usize) as *mut MdbColumn;
         if (*col).is_fixed != 0 {
             (*col).fixed_offset = start as c_int;
             start += (*col).col_size as c_uint;
         }
-        i += 1;
     }
 }

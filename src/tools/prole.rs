@@ -44,32 +44,26 @@ pub fn run(args: Args) -> i32 {
         let c_sargs: Option<CString> =
             args.sargs.as_ref().map(|s| CString::new(s.as_str()).unwrap());
 
-        let mdb: *mut MdbHandle;
-        let table: *mut MdbTableDef;
-        let dot: *mut c_char;
-        let colname: *mut c_char;
-        let tabname: *mut c_char;
-        let mut sargname: *mut c_char = std::ptr::null_mut();
-
-        mdb = mdb_open(c_database.as_ptr() as *mut c_char, MdbFileFlags::MDB_NOFLAGS);
-        dot = libc::strchr(c_tabcol.as_mut_ptr() as *mut c_char, '.' as c_int);
-        if let Some(ref s) = c_sargs {
-            sargname = s.as_ptr() as *mut c_char;
-        }
+        let mdb = mdb_open(c_database.as_ptr() as *mut c_char, MdbFileFlags::MDB_NOFLAGS);
+        let dot = libc::strchr(c_tabcol.as_mut_ptr() as *mut c_char, '.' as c_int);
+        let sargname = match &c_sargs {
+            Some(s) => s.as_ptr() as *mut c_char,
+            None => std::ptr::null_mut(),
+        };
 
         if dot.is_null() {
             libc::fprintf(
                 stderr_file(),
-                b"Usage: %s <file> <table.column> [sarg]\n\0".as_ptr() as *const c_char,
+                c"Usage: %s <file> <table.column> [sarg]\n".as_ptr(),
                 argv0.as_ptr(),
             );
             std::process::exit(1);
         }
-        tabname = c_tabcol.as_mut_ptr() as *mut c_char;
+        let tabname = c_tabcol.as_mut_ptr() as *mut c_char;
         *dot = b'\0' as c_char;
-        colname = dot.add(1);
+        let colname = dot.add(1);
 
-        table = mdb_read_table_by_name(mdb, tabname, MDB_TABLE);
+        let table = mdb_read_table_by_name(mdb, tabname, MDB_TABLE);
 
         if !table.is_null() {
             mdb_read_columns(table);
@@ -87,22 +81,14 @@ unsafe fn dump_ole(table: *mut MdbTableDef, colname: *mut c_char, sargname: *mut
     let mut ole_data: [c_char; 200000] = [0; 200000];
     let mut len: c_int = 0;
     let mut sarg: MdbSarg = std::mem::zeroed();
-    let sargcol: *mut c_char;
-    let sargop: *mut c_char;
-    let sargval: *mut c_char;
 
     mdb_bind_column_by_name(table, colname, ole_data.as_mut_ptr() as *mut c_void, &mut len);
 
     if !sargname.is_null() {
-        sargcol = libc::strtok(sargname, b" \0".as_ptr() as *const c_char);
-        sargop = libc::strtok(std::ptr::null_mut(), b" \0".as_ptr() as *const c_char);
-        sargval = libc::strtok(std::ptr::null_mut(), b" \0".as_ptr() as *const c_char);
-        libc::printf(
-            b"col %s op %s val %s\n\0".as_ptr() as *const c_char,
-            sargcol,
-            sargop,
-            sargval,
-        );
+        let sargcol = libc::strtok(sargname, c" ".as_ptr());
+        let sargop = libc::strtok(std::ptr::null_mut(), c" ".as_ptr());
+        let sargval = libc::strtok(std::ptr::null_mut(), c" ".as_ptr());
+        libc::printf(c"col %s op %s val %s\n".as_ptr(), sargcol, sargop, sargval);
         sarg.op = MDB_EQUAL; /* only support = for now, sorry */
         libc::strcpy(sarg.value.s.as_mut_ptr(), sargval);
         mdb_add_sarg_by_name(table, sargcol, &mut sarg);
@@ -111,6 +97,6 @@ unsafe fn dump_ole(table: *mut MdbTableDef, colname: *mut c_char, sargname: *mut
     mdb_rewind_table(table);
     while mdb_fetch_row(table) != 0 {
         mdb_buffer_dump(ole_data.as_ptr() as *const c_void, 0, len as usize);
-        libc::printf(b"---\n\0".as_ptr() as *const c_char);
+        libc::printf(c"---\n".as_ptr());
     }
 }

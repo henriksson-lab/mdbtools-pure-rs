@@ -13,31 +13,24 @@ pub struct RC4_KEY {
 
 /// static void RC4_set_key(RC4_KEY *key, int key_data_len, unsigned char *key_data_ptr)
 unsafe fn RC4_set_key(key: *mut RC4_KEY, key_data_len: c_int, key_data_ptr: *mut c_uchar) {
-    let mut index1: c_uchar;
-    let mut index2: c_uchar;
-    let state: *mut c_uchar = &mut (*key).state[0];
+    let mut index1: c_uchar = 0;
+    let mut index2: c_uchar = 0;
+    let key_data = std::slice::from_raw_parts(key_data_ptr, key_data_len as usize);
+    let state = &mut (*key).state;
 
-    let mut counter: i16 = 0;
-    while counter < 256 {
-        *state.add(counter as usize) = counter as c_uchar;
-        counter += 1;
+    for (counter, s) in state.iter_mut().enumerate() {
+        *s = counter as c_uchar;
     }
     (*key).x = 0;
     (*key).y = 0;
-    index1 = 0;
-    index2 = 0;
-    counter = 0;
-    while counter < 256 {
-        index2 = ((*key_data_ptr.add(index1 as usize) as c_int
-            + *state.add(counter as usize) as c_int
+    for counter in 0..256usize {
+        index2 = ((key_data[index1 as usize] as c_int
+            + state[counter] as c_int
             + index2 as c_int)
             % 256) as c_uchar;
         // swap_byte(&state[counter], &state[index2])
-        let t = *state.add(counter as usize);
-        *state.add(counter as usize) = *state.add(index2 as usize);
-        *state.add(index2 as usize) = t;
+        state.swap(counter, index2 as usize);
         index1 = ((index1 as c_int + 1) % key_data_len) as c_uchar;
-        counter += 1;
     }
 }
 
@@ -47,22 +40,18 @@ unsafe fn RC4_set_key(key: *mut RC4_KEY, key_data_len: c_int, key_data_ptr: *mut
 /// note also: encryption and decryption use same routine
 /// implementation supplied by (Adam Back) at <adam at cypherspace dot org>
 unsafe fn RC4(key: *mut RC4_KEY, buffer_len: c_int, buff: *mut c_uchar) {
-    let mut x: c_uchar;
-    let mut y: c_uchar;
-
-    x = (*key).x;
-    y = (*key).y;
-    let state: *mut c_uchar = &mut (*key).state[0];
+    let mut x: c_uchar = (*key).x;
+    let mut y: c_uchar = (*key).y;
+    let state = &mut (*key).state;
+    let buf = std::slice::from_raw_parts_mut(buff, buffer_len as usize);
     let mut counter: i16 = 0;
     while (counter as c_int) < buffer_len {
         x = ((x as c_int + 1) % 256) as c_uchar;
-        y = ((*state.add(x as usize) as c_int + y as c_int) % 256) as c_uchar;
+        y = ((state[x as usize] as c_int + y as c_int) % 256) as c_uchar;
         // swap_byte(&state[x], &state[y])
-        let t = *state.add(x as usize);
-        *state.add(x as usize) = *state.add(y as usize);
-        *state.add(y as usize) = t;
-        let xor_index = ((*state.add(x as usize) as c_int + *state.add(y as usize) as c_int) % 256) as c_uchar;
-        *buff.add(counter as usize) ^= *state.add(xor_index as usize);
+        state.swap(x as usize, y as usize);
+        let xor_index = ((state[x as usize] as c_int + state[y as usize] as c_int) % 256) as c_uchar;
+        buf[counter as usize] ^= state[xor_index as usize];
         counter += 1;
     }
     (*key).x = x;

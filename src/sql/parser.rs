@@ -118,7 +118,7 @@ impl Parser {
     /// query: the five top-level statement forms, dispatched by first token.
     unsafe fn query(&mut self) {
         match self.tok {
-            t if t == SELECT => {
+            SELECT => {
                 self.advance();
                 self.top_clause();
                 if self.error {
@@ -146,7 +146,7 @@ impl Parser {
                 }
                 mdb_sql_select(self.mdb);
             }
-            t if t == CONNECT => {
+            CONNECT => {
                 self.advance();
                 self.expect(TO);
                 if self.error {
@@ -159,11 +159,11 @@ impl Parser {
                 mdb_sql_open(self.mdb, db);
                 libc::free(db as *mut c_void);
             }
-            t if t == DISCONNECT => {
+            DISCONNECT => {
                 self.advance();
                 mdb_sql_close(self.mdb);
             }
-            t if t == DESCRIBE => {
+            DESCRIBE => {
                 self.advance();
                 self.expect(TABLE);
                 if self.error {
@@ -175,7 +175,7 @@ impl Parser {
                 }
                 mdb_sql_describe_table(self.mdb);
             }
-            t if t == LIST => {
+            LIST => {
                 self.advance();
                 self.expect(TABLES);
                 if self.error {
@@ -257,8 +257,8 @@ impl Parser {
         // --- infix OR / AND with precedence climbing ---
         loop {
             let (lbp, is_and) = match self.tok {
-                t if t == OR => (1, false),
-                t if t == AND => (2, true),
+                OR => (1, false),
+                AND => (2, true),
                 _ => break,
             };
             if lbp < min_bp {
@@ -281,7 +281,7 @@ impl Parser {
     /// Handles the prefix `NOT`, parenthesised groups, and a bare `sarg`.
     unsafe fn sarg_prefix(&mut self) {
         match self.tok {
-            t if t == NOT => {
+            NOT => {
                 self.advance();
                 // NOT is %right and binds tighter than AND/OR; parse a full
                 // sarg_list at NOT's level (3) so `NOT a AND b` => (NOT a) AND b.
@@ -291,7 +291,7 @@ impl Parser {
                 }
                 mdb_sql_add_not(self.mdb);
             }
-            t if t == OPENING => {
+            OPENING => {
                 self.advance();
                 self.sarg_list(0);
                 if self.error {
@@ -381,14 +381,14 @@ impl Parser {
     /// operator: EQ|GT|LT|LTEQ|GTEQ|NEQ|LIKE|ILIKE  -> MDB_* code
     unsafe fn operator(&mut self) -> c_int {
         let r = match self.tok {
-            t if t == EQ => MDB_EQUAL,
-            t if t == GT => MDB_GT,
-            t if t == LT => MDB_LT,
-            t if t == LTEQ => MDB_LTEQ,
-            t if t == GTEQ => MDB_GTEQ,
-            t if t == NEQ => MDB_NEQ,
-            t if t == LIKE => MDB_LIKE,
-            t if t == ILIKE => MDB_ILIKE,
+            EQ => MDB_EQUAL,
+            GT => MDB_GT,
+            LT => MDB_LT,
+            LTEQ => MDB_LTEQ,
+            GTEQ => MDB_GTEQ,
+            NEQ => MDB_NEQ,
+            LIKE => MDB_LIKE,
+            ILIKE => MDB_ILIKE,
             _ => {
                 self.fail();
                 return 0;
@@ -418,7 +418,7 @@ impl Parser {
     /// Returns a heap (malloc/g_strdup) string the caller must free.
     unsafe fn constant(&mut self) -> *mut c_char {
         match self.tok {
-            t if t == STRPTIME => {
+            STRPTIME => {
                 self.advance();
                 let c1 = self.constant();
                 if self.error {
@@ -441,12 +441,12 @@ impl Parser {
                 libc::free(c2 as *mut c_void);
                 r
             }
-            t if t == NUMBER => {
+            NUMBER => {
                 let v = self.lval;
                 self.advance();
                 v.name
             }
-            t if t == STRING => {
+            STRING => {
                 let v = self.lval;
                 self.advance();
                 v.name

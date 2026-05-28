@@ -15,9 +15,7 @@ pub unsafe fn mdb_buffer_dump(buf: *const c_void, start: c_long, len: usize) {
     let mut k: c_int = 0;
 
     libc::memset(asc.as_mut_ptr() as *mut c_void, 0, std::mem::size_of_val(&asc));
-    k = 0;
-    let mut j: usize = 0;
-    while j < len {
+    for j in 0..len {
         let c: c_uint = *(buf as *const c_uchar).add(start as usize + j) as c_uint;
         if k == 0 {
             // C: fprintf(stdout, "%04" PRIu64 "x  ", (uint64_t)(start+j));
@@ -38,14 +36,12 @@ pub unsafe fn mdb_buffer_dump(buf: *const c_void, start: c_long, len: usize) {
             libc::memset(asc.as_mut_ptr() as *mut c_void, 0, std::mem::size_of_val(&asc));
             k = 0;
         }
-        j += 1;
     }
     if k < 8 {
         libc::fprintf(stdout_file(), b" \0".as_ptr() as *const c_char);
     }
-    while k < 16 {
+    for _ in k..16 {
         libc::fprintf(stdout_file(), b"   \0".as_ptr() as *const c_char);
-        k += 1;
     }
     libc::fprintf(stdout_file(), b"  %s\n\0".as_ptr() as *const c_char, asc.as_ptr());
 }

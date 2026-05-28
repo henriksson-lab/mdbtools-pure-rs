@@ -63,22 +63,21 @@ pub fn run(args: Args) -> i32 {
 
         mdb_read_catalog(mdb, MDB_TABLE);
 
-        libc::sscanf(page_s.as_ptr(), b"%d\0".as_ptr() as *const c_char, &mut page as *mut c_int);
-        libc::sscanf(start_s.as_ptr(), b"%d\0".as_ptr() as *const c_char, &mut start as *mut c_int);
-        libc::sscanf(stop_s.as_ptr(), b"%d\0".as_ptr() as *const c_char, &mut stop as *mut c_int);
+        libc::sscanf(page_s.as_ptr(), c"%d".as_ptr(), &mut page as *mut c_int);
+        libc::sscanf(start_s.as_ptr(), c"%d".as_ptr(), &mut start as *mut c_int);
+        libc::sscanf(stop_s.as_ptr(), c"%d".as_ptr(), &mut stop as *mut c_int);
 
         mdb_read_pg(mdb, page as std::os::raw::c_ulong);
 
-        let mut j = start;
-        while j < stop {
+        for j in start..stop {
+            let byte = (*mdb).pg_buf[j as usize] as c_int;
             libc::fprintf(
                 stderr_file(),
-                b"%4x %4x %c\n\0".as_ptr() as *const c_char,
+                c"%4x %4x %c\n".as_ptr(),
                 j,
-                (*mdb).pg_buf[j as usize] as c_int,
-                (*mdb).pg_buf[j as usize] as c_int,
+                byte,
+                byte,
             );
-            j += 1;
         }
 
         mdb_close(mdb);

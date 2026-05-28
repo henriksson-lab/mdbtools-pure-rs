@@ -14,9 +14,9 @@ use crate::libmdb::table::*;
 use crate::libmdb::data::*;
 use crate::libmdb::sargs::*;
 
-const TABLE_NAME: &[u8] = b"Orders\0";
-const MDB_FILE: &[u8] = b"Northwind.mdb\0";
-const DELIMETER: &[u8] = b"\t\0";
+const TABLE_NAME: &std::ffi::CStr = c"Orders";
+const MDB_FILE: &std::ffi::CStr = c"Northwind.mdb";
+const DELIMETER: &std::ffi::CStr = c"\t";
 
 unsafe fn stderr_file() -> *mut libc::FILE {
     extern "C" {
@@ -45,7 +45,7 @@ pub fn run(_args: Args) -> i32 {
         let mdb: *mut MdbHandle;
         let table: *mut MdbTableDef;
 
-        mdb = mdb_open(MDB_FILE.as_ptr() as *const c_char as *mut c_char, MdbFileFlags::MDB_NOFLAGS);
+        mdb = mdb_open(MDB_FILE.as_ptr() as *mut c_char, MdbFileFlags::MDB_NOFLAGS);
         if mdb.is_null() {
             std::process::exit(1);
         }
@@ -64,90 +64,73 @@ pub fn run(_args: Args) -> i32 {
 
 /// void print_table(MdbTableDef *table)
 unsafe fn print_table(table: *mut MdbTableDef) {
-    let mut j: c_uint;
     /* doesn't handle tables > 256 columns.  Can that happen? */
     let mut bound_values: [*mut c_char; 256] = [std::ptr::null_mut(); 256];
     let mut col: *mut MdbColumn;
     let mut sarg: MdbSarg = std::mem::zeroed();
-    let mut ret: c_int;
 
     mdb_read_columns(table);
 
     sarg.op = MDB_EQUAL;
     // sarg.value.i = 11070;
-    libc::strcpy(
-        sarg.value.s.as_mut_ptr(),
-        b"Reggiani Caseifici\0".as_ptr() as *const c_char,
-    );
-    mdb_add_sarg_by_name(table, b"ShipName\0".as_ptr() as *mut c_char, &mut sarg);
+    libc::strcpy(sarg.value.s.as_mut_ptr(), c"Reggiani Caseifici".as_ptr());
+    mdb_add_sarg_by_name(table, c"ShipName".as_ptr() as *mut c_char, &mut sarg);
 
     mdb_rewind_table(table);
 
-    j = 0;
-    while j < (*table).num_cols {
-        bound_values[j as usize] = libc::malloc(MDB_BIND_SIZE) as *mut c_char;
-        *bound_values[j as usize].add(0) = b'\0' as c_char;
-        ret = mdb_bind_column(
+    // Bind a malloc'd buffer per column. The pointer is handed to and retained
+    // by mdb_bind_column across the fetch loop (FFI-owned during fetch), so it
+    // stays a libc malloc/free pair rather than a Vec.
+    for j in 0..(*table).num_cols {
+        let buf = libc::malloc(MDB_BIND_SIZE) as *mut c_char;
+        bound_values[j as usize] = buf;
+        *buf = b'\0' as c_char;
+        let ret = mdb_bind_column(
             table,
             (j + 1) as c_int,
-            bound_values[j as usize] as *mut c_void,
+            buf as *mut c_void,
             std::ptr::null_mut(),
         );
         if ret == -1 {
             libc::fprintf(
                 stderr_file(),
-                b"Failed to bind column %d\n\0".as_ptr() as *const c_char,
+                c"Failed to bind column %d\n".as_ptr(),
                 (j + 1) as c_int,
             );
             std::process::exit(1);
         }
-        j += 1;
     }
 
     /* print header */
     col = g_ptr_array_index((*table).columns, 0) as *mut MdbColumn;
-    libc::fprintf(
-        stdout_file(),
-        b"%s\0".as_ptr() as *const c_char,
-        (*col).name.as_ptr(),
-    );
-    j = 1;
-    while j < (*table).num_cols {
+    libc::fprintf(stdout_file(), c"%s".as_ptr(), (*col).name.as_ptr());
+    for j in 1..(*table).num_cols {
         col = g_ptr_array_index((*table).columns, j as usize) as *mut MdbColumn;
         libc::fprintf(
             stdout_file(),
-            b"%s%s\0".as_ptr() as *const c_char,
-            DELIMETER.as_ptr() as *const c_char,
+            c"%s%s".as_ptr(),
+            DELIMETER.as_ptr(),
             (*col).name.as_ptr(),
         );
-        j += 1;
     }
-    libc::fprintf(stdout_file(), b"\n\0".as_ptr() as *const c_char);
+    libc::fprintf(stdout_file(), c"\n".as_ptr());
 
     /* print each row */
     while mdb_fetch_row(table) != 0 {
-        libc::fprintf(
-            stdout_file(),
-            b"%s\0".as_ptr() as *const c_char,
-            bound_values[0],
-        );
-        j = 1;
-        while j < (*table).num_cols {
+        libc::fprintf(stdout_file(), c"%s".as_ptr(), bound_values[0]);
+        for j in 1..(*table).num_cols {
             libc::fprintf(
                 stdout_file(),
-                b"%s%s\0".as_ptr() as *const c_char,
-                DELIMETER.as_ptr() as *const c_char,
+                c"%s%s".as_ptr(),
+                DELIMETER.as_ptr(),
                 bound_values[j as usize],
             );
-            j += 1;
         }
-        libc::fprintf(stdout_file(), b"\n\0".as_ptr() as *const c_char);
+        libc::fprintf(stdout_file(), c"\n".as_ptr());
     }
 
     /* clean up */
-    j = 0;
-    while j < (*table).num_cols {
+    for j in 0..(*table).num_cols {
         libc::free(bound_values[j as usize] as *mut c_void);
-        j += 1;
     }
 }

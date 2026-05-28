@@ -49,24 +49,14 @@ static TYPES: &[TypeStruct] = &[
 
 /// char *valid_types(void) -> "form table macro ... all "
 fn valid_types() -> String {
-    let mut ret = String::new();
-    for t in TYPES {
-        ret.push_str(t.name);
-        ret.push(' ');
-    }
-    ret
+    TYPES.iter().map(|t| format!("{} ", t.name)).collect()
 }
 
 /// int get_obj_type(char *typename, int *ret) -> Some(value) if found.
 fn get_obj_type(typename: &str) -> Option<c_int> {
     let lower = typename.to_lowercase();
-    let mut found = None;
-    for t in TYPES {
-        if t.name == lower {
-            found = Some(t.value);
-        }
-    }
-    found
+    // C loops over the whole table, so the *last* match wins; preserve that.
+    TYPES.iter().filter(|t| t.name == lower).last().map(|t| t.value)
 }
 
 // `mdb-tables` uses `-S`, `-1`, `-d`, `-t`, `-T` (showtype) and a long-only
@@ -117,18 +107,15 @@ pub fn run(args: Args) -> i32 {
         }
 
         // C requires argc == 2 (program + file).
-        let file = match args.file {
-            Some(f) => f,
-            None => {
-                libc::fputs(
-                    b"Wrong number of arguments.\n\n\0".as_ptr() as *const c_char,
-                    stderr_file(),
-                );
-                let vt = valid_types();
-                let vt_c = std::ffi::CString::new(format!("Valid types are: {}\n", vt)).unwrap();
-                libc::fputs(vt_c.as_ptr(), stderr_file());
-                std::process::exit(1);
-            }
+        let Some(file) = args.file else {
+            libc::fputs(
+                b"Wrong number of arguments.\n\n\0".as_ptr() as *const c_char,
+                stderr_file(),
+            );
+            let vt_c =
+                std::ffi::CString::new(format!("Valid types are: {}\n", valid_types())).unwrap();
+            libc::fputs(vt_c.as_ptr(), stderr_file());
+            std::process::exit(1);
         };
 
         // skip_sys defaults to 1; `-S` (REVERSE) clears it.
@@ -137,24 +124,22 @@ pub fn run(args: Args) -> i32 {
         let show_type = args.showtype;
 
         // Resolve object type. `str_objtype` default => MDB_TABLE.
-        let mut objtype = MDB_TABLE;
-        if let Some(ref s) = args.objtype {
-            match get_obj_type(s) {
-                Some(v) => objtype = v,
+        let objtype = match args.objtype.as_deref() {
+            Some(s) => match get_obj_type(s) {
+                Some(v) => v,
                 None => {
                     libc::fprintf(stderr_file(), b"Invalid type name.\n\0".as_ptr() as *const c_char);
                     let vt_c = std::ffi::CString::new(format!("Valid types are: {}\n", valid_types())).unwrap();
                     libc::fputs(vt_c.as_ptr(), stderr_file());
                     std::process::exit(1);
                 }
-            }
-        }
+            },
+            None => MDB_TABLE,
+        };
 
         // delimiter defaults to " " (a non-NULL string).
-        let delimiter_c = match args.delimiter {
-            Some(d) => std::ffi::CString::new(d).unwrap(),
-            None => std::ffi::CString::new(" ").unwrap(),
-        };
+        let delimiter_c =
+            std::ffi::CString::new(args.delimiter.unwrap_or_else(|| " ".to_string())).unwrap();
         let delimiter = delimiter_c.as_ptr();
 
         let file_c = std::ffi::CString::new(file).unwrap();
@@ -176,16 +161,13 @@ pub fn run(args: Args) -> i32 {
         }
 
         /* loop over each entry in the catalog */
-        let mut i: u32 = 0;
-        while i < (*mdb).num_catalog {
+        for i in 0..(*mdb).num_catalog {
             let entry = g_ptr_array_index((*mdb).catalog, i as usize) as *mut MdbCatalogEntry;
 
             if (*entry).object_type != objtype && objtype != MDB_ANY {
-                i += 1;
                 continue;
             }
             if skip_sys && mdb_is_system_table(entry) != 0 {
-                i += 1;
                 continue;
             }
 
@@ -204,7 +186,6 @@ pub fn run(args: Args) -> i32 {
                     delimiter,
                 );
             }
-            i += 1;
         }
         if !line_break {
             libc::fprintf(stdout_file(), b"\n\0".as_ptr() as *const c_char);

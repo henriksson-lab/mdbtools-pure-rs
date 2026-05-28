@@ -52,15 +52,12 @@ pub fn run(args: Args) -> i32 {
             std::process::exit(args.file.is_some() as i32);
         }
 
-        let file = match args.file {
-            Some(f) => f,
-            None => {
-                libc::fputs(
-                    b"Wrong number of arguments.\n\n\0".as_ptr() as *const c_char,
-                    stderr_file(),
-                );
-                std::process::exit(1);
-            }
+        let Some(file) = args.file else {
+            libc::fputs(
+                b"Wrong number of arguments.\n\n\0".as_ptr() as *const c_char,
+                stderr_file(),
+            );
+            std::process::exit(1);
         };
         let file_c = std::ffi::CString::new(file).unwrap();
 
@@ -74,25 +71,25 @@ pub fn run(args: Args) -> i32 {
             std::process::exit(1);
         }
         match (*(*mdb).f).jet_version as c_int {
-            x if x == MDB_VER_JET3 => {
+            MDB_VER_JET3 => {
                 libc::printf(b"JET3\n\0".as_ptr() as *const c_char);
             }
-            x if x == MDB_VER_JET4 => {
+            MDB_VER_JET4 => {
                 libc::printf(b"JET4\n\0".as_ptr() as *const c_char);
             }
-            x if x == MDB_VER_ACCDB_2007 => {
+            MDB_VER_ACCDB_2007 => {
                 libc::printf(b"ACE12\n\0".as_ptr() as *const c_char);
             }
-            x if x == MDB_VER_ACCDB_2010 => {
+            MDB_VER_ACCDB_2010 => {
                 libc::printf(b"ACE14\n\0".as_ptr() as *const c_char);
             }
-            x if x == MDB_VER_ACCDB_2013 => {
+            MDB_VER_ACCDB_2013 => {
                 libc::printf(b"ACE15\n\0".as_ptr() as *const c_char);
             }
-            x if x == MDB_VER_ACCDB_2016 => {
+            MDB_VER_ACCDB_2016 => {
                 libc::printf(b"ACE16\n\0".as_ptr() as *const c_char);
             }
-            x if x == MDB_VER_ACCDB_2019 => {
+            MDB_VER_ACCDB_2019 => {
                 libc::printf(b"ACE17\n\0".as_ptr() as *const c_char);
             }
             _ => {

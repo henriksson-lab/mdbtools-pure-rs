@@ -210,7 +210,6 @@ unsafe fn opt_to_cstr(opt: &Option<String>) -> *mut c_char {
 
 pub fn run(args: Args) -> i32 {
     unsafe {
-        let mut _i: u32;
         let mdb: *mut MdbHandle;
         let table: *mut MdbTableDef;
         let mut col: *mut MdbColumn;
@@ -224,12 +223,12 @@ pub fn run(args: Args) -> i32 {
         let mut quote_char: *mut c_char = opt_to_cstr(&args.quote);
         let mut escape_char: *mut c_char = opt_to_cstr(&args.escape);
         // header_row defaults to 1; --no-header (REVERSE flag) clears it.
-        let mut header_row: c_int = if args.no_header { 0 } else { 1 };
+        let mut header_row: c_int = !args.no_header as c_int;
         // quote_text defaults to 1; --no-quote (REVERSE flag) clears it.
-        let quote_text: c_int = if args.no_quote { 0 } else { 1 };
-        let boolean_words: c_int = if args.boolean_words { 1 } else { 0 };
+        let quote_text: c_int = !args.no_quote as c_int;
+        let boolean_words: c_int = args.boolean_words as c_int;
         let batch_size: c_int = args.batch_size;
-        let escape_cr_lf: c_int = if args.escape_invisible { 1 } else { 0 };
+        let escape_cr_lf: c_int = args.escape_invisible as c_int;
         let insert_dialect: *mut c_char = opt_to_cstr(&args.insert);
         let shortdate_fmt: *mut c_char = opt_to_cstr(&args.date_format);
         let date_fmt: *mut c_char = opt_to_cstr(&args.datetime_format);
@@ -290,22 +289,17 @@ pub fn run(args: Args) -> i32 {
             null_text = g_strdup(c"".as_ptr());
         }
 
-        if !str_bin_mode.is_null() {
-            if libc::strcmp(str_bin_mode, c"strip".as_ptr()) == 0 {
-                bin_mode = MDB_BINEXPORT_STRIP;
-            } else if libc::strcmp(str_bin_mode, c"raw".as_ptr()) == 0 {
-                bin_mode = MDB_BINEXPORT_RAW;
-            } else if libc::strcmp(str_bin_mode, c"octal".as_ptr()) == 0 {
-                bin_mode = MDB_BINEXPORT_OCTAL;
-            } else if libc::strcmp(str_bin_mode, c"hex".as_ptr()) == 0 {
-                bin_mode = MDB_BINEXPORT_HEXADECIMAL;
-            } else {
+        bin_mode = match args.bin.as_deref() {
+            None => MDB_BINEXPORT_RAW,
+            Some("strip") => MDB_BINEXPORT_STRIP,
+            Some("raw") => MDB_BINEXPORT_RAW,
+            Some("octal") => MDB_BINEXPORT_OCTAL,
+            Some("hex") => MDB_BINEXPORT_HEXADECIMAL,
+            Some(_) => {
                 libc::fputs(c"Invalid binary mode\n".as_ptr(), stderr_file());
                 return 1;
             }
-        } else {
-            bin_mode = MDB_BINEXPORT_RAW;
-        }
+        };
 
         if escape_cr_lf != 0 {
             export_flags |= MDB_EXPORT_ESCAPE_CONTROL_CHARS;
@@ -350,25 +344,21 @@ pub fn run(args: Args) -> i32 {
 
         bound_values = g_malloc((*table).num_cols as usize * std::mem::size_of::<*mut c_char>()) as *mut *mut c_char;
         bound_lens = g_malloc((*table).num_cols as usize * std::mem::size_of::<c_int>()) as *mut c_int;
-        _i = 0;
-        while _i < (*table).num_cols {
+        for _i in 0..(*table).num_cols {
             *bound_values.add(_i as usize) = g_malloc0(EXPORT_BIND_SIZE) as *mut c_char;
             let r = mdb_bind_column(table, _i as c_int + 1, *bound_values.add(_i as usize) as *mut c_void, bound_lens.add(_i as usize));
             if r == -1 {
                 libc::fprintf(stderr_file(), c"Failed to bind column %d\n".as_ptr(), _i as c_int + 1);
                 return 1;
             }
-            _i += 1;
         }
         if header_row != 0 {
-            _i = 0;
-            while _i < (*table).num_cols {
+            for _i in 0..(*table).num_cols {
                 col = g_ptr_array_index((*table).columns, _i as usize) as *mut MdbColumn;
                 if _i != 0 {
                     libc::fputs(delimiter, outfile);
                 }
                 libc::fputs((*col).name.as_ptr(), outfile);
-                _i += 1;
             }
             libc::fputs(row_delimiter, outfile);
         }
@@ -383,23 +373,20 @@ pub fn run(args: Args) -> i32 {
                     quoted_name = mdb_normalise_and_replace(mdb, &mut quoted_name);
                     libc::fprintf(outfile, c"INSERT INTO %s (".as_ptr(), quoted_name);
                     libc::free(quoted_name as *mut c_void);
-                    _i = 0;
-                    while _i < (*table).num_cols {
+                    for _i in 0..(*table).num_cols {
                         if _i > 0 { libc::fputs(c", ".as_ptr(), outfile); }
                         col = g_ptr_array_index((*table).columns, _i as usize) as *mut MdbColumn;
                         quoted_name = ((*(*mdb).default_backend).quote_schema_name.unwrap())(std::ptr::null(), (*col).name.as_ptr());
                         quoted_name = mdb_normalise_and_replace(mdb, &mut quoted_name);
                         libc::fputs(quoted_name, outfile);
                         libc::free(quoted_name as *mut c_void);
-                        _i += 1;
                     }
                     libc::fputs(c") VALUES ".as_ptr(), outfile);
                 } else {
                     libc::fputs(c", ".as_ptr(), outfile);
                 }
                 libc::fputs(c"(".as_ptr(), outfile);
-                _i = 0;
-                while _i < (*table).num_cols {
+                for _i in 0..(*table).num_cols {
                     if _i > 0 {
                         libc::fputs(delimiter, outfile);
                     }
@@ -423,7 +410,6 @@ pub fn run(args: Args) -> i32 {
                             libc::free(value as *mut c_void);
                         }
                     }
-                    _i += 1;
                 }
                 libc::fputs(c")".as_ptr(), outfile);
                 if counter % batch_size == batch_size - 1 {
@@ -444,21 +430,18 @@ pub fn run(args: Args) -> i32 {
                     quoted_name = mdb_normalise_and_replace(mdb, &mut quoted_name);
                     libc::fprintf(outfile, c"INSERT INTO %s (".as_ptr(), quoted_name);
                     libc::free(quoted_name as *mut c_void);
-                    _i = 0;
-                    while _i < (*table).num_cols {
+                    for _i in 0..(*table).num_cols {
                         if _i > 0 { libc::fputs(c", ".as_ptr(), outfile); }
                         col = g_ptr_array_index((*table).columns, _i as usize) as *mut MdbColumn;
                         quoted_name = ((*(*mdb).default_backend).quote_schema_name.unwrap())(std::ptr::null(), (*col).name.as_ptr());
                         quoted_name = mdb_normalise_and_replace(mdb, &mut quoted_name);
                         libc::fputs(quoted_name, outfile);
                         libc::free(quoted_name as *mut c_void);
-                        _i += 1;
                     }
                     libc::fputs(c") VALUES (".as_ptr(), outfile);
                 }
 
-                _i = 0;
-                while _i < (*table).num_cols {
+                for _i in 0..(*table).num_cols {
                     if _i > 0 {
                         libc::fputs(delimiter, outfile);
                     }
@@ -482,7 +465,6 @@ pub fn run(args: Args) -> i32 {
                             libc::free(value as *mut c_void);
                         }
                     }
-                    _i += 1;
                 }
                 if !insert_dialect.is_null() { libc::fputs(c");".as_ptr(), outfile); }
                 libc::fputs(row_delimiter, outfile);
@@ -490,10 +472,8 @@ pub fn run(args: Args) -> i32 {
         }
 
         /* free the memory used to bind */
-        _i = 0;
-        while _i < (*table).num_cols {
+        for _i in 0..(*table).num_cols {
             g_free(*bound_values.add(_i as usize) as *mut c_void);
-            _i += 1;
         }
         g_free(bound_values as *mut c_void);
         g_free(bound_lens as *mut c_void);

@@ -39,8 +39,6 @@ pub fn run(args: Args) -> i32 {
     unsafe {
         let file = std::ffi::CString::new(args.file).unwrap();
 
-        let mut j: c_uint;
-        let mut k: c_uint;
         let mut unsupported: c_uint = 0;
         let mdb: *mut MdbHandle;
         let mut entry: *mut MdbCatalogEntry;
@@ -98,12 +96,10 @@ pub fn run(args: Args) -> i32 {
 
         /* loop over each entry in the catalog */
 
-        let mut ii: c_uint = 0;
-        while ii < (*mdb).num_catalog {
+        for ii in 0..(*mdb).num_catalog {
             entry = g_ptr_array_index((*mdb).catalog, ii as usize) as *mut MdbCatalogEntry;
 
             if mdb_is_user_table(entry) == 0 {
-                ii += 1;
                 continue;
             }
 
@@ -151,32 +147,27 @@ pub fn run(args: Args) -> i32 {
 
             /* loop over the columns, dumping the names and types */
 
-            let mut kk: c_uint = 0;
-            while kk < (*table).num_cols {
-                k = kk;
+            for k in 0..(*table).num_cols {
                 col = g_ptr_array_index((*table).columns, k as usize) as *mut MdbColumn;
                 libc::fprintf(cfile, b"\tfprintf (stdout, \"x.\0".as_ptr() as *const c_char);
-                let mut jj: c_uint = 0;
-                while (jj as usize) < libc::strlen((*col).name.as_ptr()) {
-                    j = jj;
+                for &ch in (*col).name.iter().take_while(|&&c| c != 0) {
                     libc::fprintf(
                         cfile,
                         b"%c\0".as_ptr() as *const c_char,
-                        libc::tolower((*col).name[j as usize] as std::os::raw::c_int),
+                        libc::tolower(ch as std::os::raw::c_int),
                     );
-                    jj += 1;
                 }
                 libc::fprintf(cfile, b" = \");\n\0".as_ptr() as *const c_char);
                 match (*col).col_type {
-                    x if x == MDB_INT => {
+                    MDB_INT => {
                         libc::fprintf(typesfile, b"\tint\t\0".as_ptr() as *const c_char);
                         libc::fprintf(cfile, b"\tdump_int (x.\0".as_ptr() as *const c_char);
                     }
-                    x if x == MDB_LONGINT => {
+                    MDB_LONGINT => {
                         libc::fprintf(typesfile, b"\tlong\t\0".as_ptr() as *const c_char);
                         libc::fprintf(cfile, b"\tdump_long (x.\0".as_ptr() as *const c_char);
                     }
-                    x if x == MDB_TEXT || x == MDB_MEMO => {
+                    MDB_TEXT | MDB_MEMO => {
                         libc::fprintf(typesfile, b"\tchar *\t\0".as_ptr() as *const c_char);
                         libc::fprintf(cfile, b"\tdump_string (x.\0".as_ptr() as *const c_char);
                     }
@@ -189,24 +180,13 @@ pub fn run(args: Args) -> i32 {
                         unsupported = 1;
                     }
                 }
-                let mut jj2: c_uint = 0;
-                while (jj2 as usize) < libc::strlen((*col).name.as_ptr()) {
-                    let jc = jj2;
-                    libc::fprintf(
-                        typesfile,
-                        b"%c\0".as_ptr() as *const c_char,
-                        libc::tolower((*col).name[jc as usize] as std::os::raw::c_int),
-                    );
-                    libc::fprintf(
-                        cfile,
-                        b"%c\0".as_ptr() as *const c_char,
-                        libc::tolower((*col).name[jc as usize] as std::os::raw::c_int),
-                    );
-                    jj2 += 1;
+                for &ch in (*col).name.iter().take_while(|&&c| c != 0) {
+                    let lc = libc::tolower(ch as std::os::raw::c_int);
+                    libc::fprintf(typesfile, b"%c\0".as_ptr() as *const c_char, lc);
+                    libc::fprintf(cfile, b"%c\0".as_ptr() as *const c_char, lc);
                 }
                 libc::fprintf(typesfile, b";\n\0".as_ptr() as *const c_char);
                 libc::fprintf(cfile, b");\n\0".as_ptr() as *const c_char);
-                kk += 1;
             }
 
             libc::fprintf(
@@ -218,7 +198,6 @@ pub fn run(args: Args) -> i32 {
             libc::fprintf(cfile, b"}\n\n\0".as_ptr() as *const c_char);
 
             mdb_free_tabledef(table);
-            ii += 1;
         }
 
         libc::fclose(headerfile);

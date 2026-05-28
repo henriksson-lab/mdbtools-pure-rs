@@ -127,22 +127,21 @@ pub fn run(args: Args) -> i32 {
                 libc::fprintf(cfile, c"{\t\t\t\t/* %6d */\n\t".as_ptr(), count);
                 instring = C_FALSE;
                 lastcomma = C_FALSE;
-                i = 0;
-                while i < location {
+                for &ch in &input[..location as usize] {
                     if instring != 0 {
-                        if input[i as usize] == b'\\' as c_char {
+                        if ch == b'\\' as c_char {
                             libc::fprintf(cfile, c"\\\\".as_ptr());
-                        } else if input[i as usize] as c_int == LF {
+                        } else if ch as c_int == LF {
                             libc::fprintf(cfile, c"\\n".as_ptr());
-                        } else if input[i as usize] as c_int != NL {
-                            libc::fprintf(cfile, c"%c".as_ptr(), input[i as usize] as c_int);
+                        } else if ch as c_int != NL {
+                            libc::fprintf(cfile, c"%c".as_ptr(), ch as c_int);
                         }
-                        if input[i as usize] == b'"' as c_char {
+                        if ch == b'"' as c_char {
                             instring = C_FALSE;
                             lastcomma = C_FALSE;
                         }
                     } else {
-                        match input[i as usize] as u8 {
+                        match ch as u8 {
                             b',' => {
                                 if lastcomma != 0 {
                                     libc::fprintf(cfile, c"\"\"".as_ptr());
@@ -151,17 +150,16 @@ pub fn run(args: Args) -> i32 {
                                 lastcomma = C_TRUE;
                             }
                             b'"' => {
-                                libc::fprintf(cfile, c"%c".as_ptr(), input[i as usize] as c_int);
+                                libc::fprintf(cfile, c"%c".as_ptr(), ch as c_int);
                                 lastcomma = C_FALSE;
                                 instring = C_TRUE;
                             }
                             _ => {
-                                libc::fprintf(cfile, c"%c".as_ptr(), input[i as usize] as c_int);
+                                libc::fprintf(cfile, c"%c".as_ptr(), ch as c_int);
                                 lastcomma = C_FALSE;
                             }
                         }
                     }
-                    i += 1;
                 }
                 if lastcomma != 0 {
                     libc::fprintf(cfile, c"\"\"\n".as_ptr());

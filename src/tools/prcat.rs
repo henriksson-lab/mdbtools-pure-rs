@@ -30,23 +30,22 @@ pub struct Args {
 }
 
 pub fn run(args: Args) -> i32 {
+    let db = CString::new(args.database).unwrap();
+    // atoi() (not a strict parse): garbage and missing args both yield 0, so
+    // keep libc::atoi to stay byte-identical to the C tool.
+    let obj_type = match &args.objtype {
+        Some(s) => {
+            let cs = CString::new(s.as_str()).unwrap();
+            unsafe { libc::atoi(cs.as_ptr()) }
+        }
+        None => MDB_TABLE,
+    };
+
     unsafe {
-        let db = CString::new(args.database).unwrap();
-
         let mdb = mdb_open(db.as_ptr() as *mut c_char, MdbFileFlags::MDB_NOFLAGS);
-
-        let obj_type = match &args.objtype {
-            Some(s) => {
-                let cs = CString::new(s.as_str()).unwrap();
-                libc::atoi(cs.as_ptr())
-            }
-            None => MDB_TABLE,
-        };
-
         mdb_dump_catalog(mdb, obj_type);
-
         mdb_close(mdb);
-
-        0
     }
+
+    0
 }
