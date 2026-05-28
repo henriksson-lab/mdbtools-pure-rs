@@ -621,7 +621,7 @@ pub unsafe fn mdb_insert_row(table: *mut MdbTableDef, num_fields: c_int, fields:
     let mut row_buffer: [c_uchar; 4096] = [0; 4096];
     let entry: *mut MdbCatalogEntry = (*table).entry;
     let mdb: *mut MdbHandle = (*entry).mdb;
-    let fmt: *mut MdbFormatConstants = (*mdb).fmt;
+    let fmt: *const MdbFormatConstants = (*mdb).fmt;
     let pgnum: gint32;
     let rownum: guint16;
 
@@ -665,7 +665,7 @@ pub unsafe fn mdb_add_row_to_pg(table: *mut MdbTableDef, row_buffer: *mut c_ucha
     let mut row_size: usize = 0;
     let entry: *mut MdbCatalogEntry = (*table).entry;
     let mdb: *mut MdbHandle = (*entry).mdb;
-    let fmt: *mut MdbFormatConstants = (*mdb).fmt;
+    let fmt: *const MdbFormatConstants = (*mdb).fmt;
 
     if (*table).is_temp_table != 0 {
         let pages: *mut GPtrArray = (*table).temp_table_pages;

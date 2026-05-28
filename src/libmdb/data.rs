@@ -541,7 +541,7 @@ pub unsafe fn mdb_rewind_table(table: *mut MdbTableDef) -> c_int {
 /// int mdb_fetch_row(MdbTableDef *table)
 pub unsafe fn mdb_fetch_row(table: *mut MdbTableDef) -> c_int {
     let mdb: *mut MdbHandle = (*(*table).entry).mdb;
-    let fmt: *mut MdbFormatConstants = (*mdb).fmt;
+    let fmt: *const MdbFormatConstants = (*mdb).fmt;
     let mut rows: c_uint;
     let mut rc: c_int;
     let mut pg: guint32 = 0;

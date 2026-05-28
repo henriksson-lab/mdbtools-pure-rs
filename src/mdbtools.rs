@@ -176,34 +176,32 @@ pub type NormaliseCaseFunc = Option<unsafe extern "C" fn(*const gchar) -> *mut g
 /* ------------------------------------------------------------------ */
 /* structs                                                             */
 /* ------------------------------------------------------------------ */
-#[repr(C)]
 pub struct MdbBackendType {
-    pub name: *mut c_char,
+    pub name: Option<&'static std::ffi::CStr>,
     pub needs_precision: std::os::raw::c_uchar,
     pub needs_scale: std::os::raw::c_uchar,
     pub needs_byte_length: std::os::raw::c_uchar,
     pub needs_char_length: std::os::raw::c_uchar,
 }
 
-#[repr(C)]
 pub struct MdbBackend {
     pub capabilities: guint32, /* see MDB_SHEXP_* */
-    pub types_table: *const MdbBackendType,
-    pub type_shortdate: *const MdbBackendType,
-    pub type_autonum: *const MdbBackendType,
-    pub short_now: *const c_char,
-    pub long_now: *const c_char,
-    pub date_fmt: *const c_char,
-    pub shortdate_fmt: *const c_char,
-    pub charset_statement: *const c_char,
-    pub drop_statement: *const c_char,
-    pub constaint_not_empty_statement: *const c_char,
-    pub column_comment_statement: *const c_char,
-    pub per_column_comment_statement: *const c_char,
-    pub table_comment_statement: *const c_char,
-    pub per_table_comment_statement: *const c_char,
+    pub types_table: &'static [MdbBackendType],
+    pub type_shortdate: Option<&'static MdbBackendType>,
+    pub type_autonum: Option<&'static MdbBackendType>,
+    pub short_now: Option<&'static std::ffi::CStr>,
+    pub long_now: Option<&'static std::ffi::CStr>,
+    pub date_fmt: Option<&'static std::ffi::CStr>,
+    pub shortdate_fmt: Option<&'static std::ffi::CStr>,
+    pub charset_statement: Option<&'static std::ffi::CStr>,
+    pub drop_statement: Option<&'static std::ffi::CStr>,
+    pub constaint_not_empty_statement: Option<&'static std::ffi::CStr>,
+    pub column_comment_statement: Option<&'static std::ffi::CStr>,
+    pub per_column_comment_statement: Option<&'static std::ffi::CStr>,
+    pub table_comment_statement: Option<&'static std::ffi::CStr>,
+    pub per_table_comment_statement: Option<&'static std::ffi::CStr>,
     pub quote_schema_name: QuoteSchemaNameFunc,
-    pub create_table_statement: *const c_char,
+    pub create_table_statement: Option<&'static std::ffi::CStr>,
     pub normalise_case: NormaliseCaseFunc,
 }
 
@@ -263,7 +261,7 @@ pub struct MdbHandle {
     pub cur_pos: std::os::raw::c_uint,
     pub pg_buf: [std::os::raw::c_uchar; MDB_PGSIZE],
     pub alt_pg_buf: [std::os::raw::c_uchar; MDB_PGSIZE],
-    pub fmt: *mut MdbFormatConstants,
+    pub fmt: &'static MdbFormatConstants,
     pub bind_size: usize,
     pub date_fmt: [c_char; 64],
     pub shortdate_fmt: [c_char; 64],

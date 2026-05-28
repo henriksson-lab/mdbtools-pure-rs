@@ -29,7 +29,7 @@ unsafe fn g_memdup2(src: *const c_void, len: usize) -> *mut c_void {
 }
 
 /// MdbFormatConstants MdbJet4Constants = { ... };
-pub static mut MdbJet4Constants: MdbFormatConstants = MdbFormatConstants {
+pub static MdbJet4Constants: MdbFormatConstants = MdbFormatConstants {
     pg_size: 4096,
     row_count_offset: 0x0c,
     tab_num_rows_offset: 16,
@@ -53,7 +53,7 @@ pub static mut MdbJet4Constants: MdbFormatConstants = MdbFormatConstants {
 };
 
 /// MdbFormatConstants MdbJet3Constants = { ... };
-pub static mut MdbJet3Constants: MdbFormatConstants = MdbFormatConstants {
+pub static MdbJet3Constants: MdbFormatConstants = MdbFormatConstants {
     pg_size: 2048,
     row_count_offset: 0x08,
     tab_num_rows_offset: 12,
@@ -167,7 +167,7 @@ unsafe fn mdb_handle_from_stream(stream: *mut MdbStream, flags: MdbFileFlags) ->
     (*mdb).iconv_out = (-1isize) as *mut c_void;
 
     /* need something to bootstrap with, reassign after page 0 is read */
-    (*mdb).fmt = ptr::addr_of_mut!(MdbJet3Constants);
+    (*mdb).fmt = &MdbJet3Constants;
     (*mdb).f = g_malloc0(std::mem::size_of::<MdbFile>()) as *mut MdbFile;
     (*(*mdb).f).refs = 1;
     (*(*mdb).f).stream = stream;
@@ -188,11 +188,11 @@ unsafe fn mdb_handle_from_stream(stream: *mut MdbStream, flags: MdbFileFlags) ->
         mdb_get_byte((*mdb).pg_buf.as_mut_ptr() as *mut c_void, 0x14) as guint32;
     match (*(*mdb).f).jet_version as c_int {
         MDB_VER_JET3 => {
-            (*mdb).fmt = ptr::addr_of_mut!(MdbJet3Constants);
+            (*mdb).fmt = &MdbJet3Constants;
         }
         MDB_VER_JET4 | MDB_VER_ACCDB_2007 | MDB_VER_ACCDB_2010 | MDB_VER_ACCDB_2013
         | MDB_VER_ACCDB_2016 | MDB_VER_ACCDB_2019 => {
-            (*mdb).fmt = ptr::addr_of_mut!(MdbJet4Constants);
+            (*mdb).fmt = &MdbJet4Constants;
         }
         _ => {
             eprintln!("Unknown Jet version: {:x}", (*(*mdb).f).jet_version);

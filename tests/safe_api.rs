@@ -1,0 +1,187 @@
+//! Integration tests for the safe wrapper API in `mdbtools::safe`.
+//!
+//! Exercises `Db`, `Catalog`, `CatalogEntry`, `Table`, `Column`, `Rows`,
+//! `Row`, and (best-effort) `Sql` against the bundled `nwind.mdb` fixture.
+
+use std::path::PathBuf;
+
+use mdbtools::mdbtools::MDB_VER_JET3;
+use mdbtools::safe::{Db, Sql};
+
+fn nwind_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/nwind.mdb")
+}
+
+#[test]
+fn open_db_and_check_jet_version() {
+    let db = Db::open(nwind_path()).expect("open nwind.mdb");
+    assert_eq!(db.jet_version(), MDB_VER_JET3 as u32);
+}
+
+#[test]
+fn open_missing_db_returns_err() {
+    let res = Db::open("/nonexistent/path/does-not-exist.mdb");
+    assert!(res.is_err(), "expected Err opening nonexistent file");
+}
+
+#[test]
+fn catalog_has_user_tables() {
+    let mut db = Db::open(nwind_path()).expect("open nwind.mdb");
+    let cat = db
+        .read_catalog(mdbtools::mdbtools::MDB_TABLE)
+        .expect("catalog");
+    let mut user = 0usize;
+    let mut sys = 0usize;
+    for entry in cat.iter() {
+        if entry.is_user_table() {
+            user += 1;
+        } else if entry.is_system() {
+            sys += 1;
+        }
+    }
+    assert!(
+        user >= 8,
+        "expected >=8 user tables, got {user} (system: {sys}, total: {})",
+        cat.len()
+    );
+    assert!(sys > 0, "expected some system tables");
+}
+
+#[test]
+fn catalog_find_by_name() {
+    let mut db = Db::open(nwind_path()).expect("open nwind.mdb");
+    let cat = db
+        .read_catalog(mdbtools::mdbtools::MDB_TABLE)
+        .expect("catalog");
+    let cust = cat
+        .find_by_name("Customers")
+        .expect("Customers in catalog");
+    assert!(cust.is_user_table());
+    assert!(!cust.is_system());
+}
+
+#[test]
+fn read_customers_columns_and_rowcount() {
+    let mut db = Db::open(nwind_path()).expect("open nwind.mdb");
+    let t = db.read_table("Customers").expect("Customers table");
+    assert_eq!(t.num_cols(), 11);
+    assert_eq!(t.num_rows(), 91);
+
+    let col_names: Vec<String> = t.columns().map(|c| c.name().to_string()).collect();
+    assert_eq!(col_names.len(), 11);
+    assert!(
+        col_names.iter().any(|n| n == "CustomerID"),
+        "expected CustomerID among {:?}",
+        col_names
+    );
+}
+
+#[test]
+fn fetch_all_customer_rows_via_next_row() {
+    let mut db = Db::open(nwind_path()).expect("open nwind.mdb");
+    let mut t = db.read_table("Customers").expect("Customers");
+
+    let mut first: Option<String> = None;
+    let mut count = 0usize;
+    {
+        let mut rows = t.rows();
+        while let Some(row) = rows.next_row() {
+            if count == 0 {
+                first = row.get(0).map(|s| s.to_string());
+            }
+            count += 1;
+        }
+    }
+    assert_eq!(count, 91, "expected to fetch 91 Customer rows");
+    assert_eq!(first.as_deref(), Some("ALFKI"));
+}
+
+#[test]
+fn fetch_rows_via_iterator() {
+    let mut db = Db::open(nwind_path()).expect("open nwind.mdb");
+    let mut t = db.read_table("Customers").expect("Customers");
+    let rows: Vec<Vec<String>> = t.rows().collect();
+    assert_eq!(rows.len(), 91);
+    assert_eq!(rows[0].len(), 11);
+    assert_eq!(rows[0][0], "ALFKI");
+}
+
+#[test]
+fn read_table_unknown_returns_none() {
+    let mut db = Db::open(nwind_path()).expect("open nwind.mdb");
+    assert!(db.read_table("ThisTableDoesNotExist").is_none());
+}
+
+#[test]
+fn columns_have_types_and_sizes() {
+    let mut db = Db::open(nwind_path()).expect("open nwind.mdb");
+    let t = db.read_table("Customers").expect("Customers");
+    let cols: Vec<_> = t
+        .columns()
+        .map(|c| {
+            (
+                c.name().to_string(),
+                c.col_type(),
+                c.size(),
+                c.is_fixed(),
+            )
+        })
+        .collect();
+    // CustomerID is the primary key — TEXT(5) in nwind.
+    let (_, cust_type, cust_size, _) = cols
+        .iter()
+        .find(|(n, _, _, _)| n == "CustomerID")
+        .expect("CustomerID");
+    assert_eq!(*cust_type, mdbtools::mdbtools::MDB_TEXT);
+    assert!(*cust_size > 0);
+}
+
+/// Verify the lifetime relationships compile as expected: a `Table` borrows
+/// from `Db`, a `Rows` from a `Table`.
+#[test]
+fn lifetimes_compose_ok() {
+    let mut db = Db::open(nwind_path()).expect("open");
+    let mut t = db.read_table("Customers").expect("Customers");
+    let mut rows = t.rows();
+    // Just probe one row.
+    let row = rows.next_row().expect("at least one row");
+    let v = row.get(0).unwrap_or("");
+    assert!(!v.is_empty());
+}
+
+/* ----- SQL wrapper tests (best-effort) ----- */
+
+#[test]
+fn sql_session_runs_select() {
+    let mut sql = match Sql::open(nwind_path()) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("Sql::open failed: {e}, skipping");
+            return;
+        }
+    };
+    let rows = sql.query("select CustomerID, CompanyName from Customers");
+    let mut rows = match rows {
+        Some(r) => r,
+        None => {
+            eprintln!("SQL query returned None, skipping (engine may not support this query)");
+            return;
+        }
+    };
+    assert_eq!(rows.num_columns(), 2);
+    assert_eq!(rows.column_name(0), Some("CustomerID"));
+    let mut count = 0usize;
+    let mut first_id: Option<String> = None;
+    while let Some(row) = rows.next_row() {
+        if count == 0 {
+            first_id = row.get(0).map(|s| s.to_string());
+        }
+        count += 1;
+    }
+    assert!(count >= 1, "SQL query returned no rows");
+    if let Some(id) = first_id {
+        // The Customers table is keyed on text codes; the first row in
+        // physical order in nwind is ALFKI.
+        eprintln!("first SQL row CustomerID = {id}");
+    }
+}

@@ -112,7 +112,7 @@ pub static idx_to_text_ling: [c_char; 256] = [
 pub unsafe fn mdb_read_indices(table: *mut MdbTableDef) -> *mut GPtrArray {
     let entry: *mut MdbCatalogEntry = (*table).entry;
     let mdb: *mut MdbHandle = (*entry).mdb;
-    let fmt: *mut MdbFormatConstants = (*mdb).fmt;
+    let fmt: *const MdbFormatConstants = (*mdb).fmt;
     let mut pidx: *mut MdbIndex = std::ptr::null_mut();
     let mut j: std::os::raw::c_uint;
     let mut key_num;

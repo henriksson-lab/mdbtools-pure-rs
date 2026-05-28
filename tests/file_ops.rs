@@ -272,7 +272,7 @@ fn test_clone_handle_independent_and_shared_state() {
         // Cloneable state copied: same jet_version, same fmt pointer (shared
         // static), same file pointer (shared fd), bumped refcount.
         assert_eq!((*(*clone).f).jet_version, (*(*mdb).f).jet_version);
-        assert_eq!((*clone).fmt, (*mdb).fmt, "fmt should be the shared static");
+        assert!(std::ptr::eq((*clone).fmt, (*mdb).fmt), "fmt should be the shared static");
         assert_eq!((*clone).f, (*mdb).f, "clone shares the MdbFile");
         assert_eq!((*(*mdb).f).refs, refs_before + 1, "refcount bumped on clone");
 
