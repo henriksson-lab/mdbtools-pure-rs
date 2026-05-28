@@ -290,6 +290,19 @@ pub struct MdbCatalogEntry {
     pub flags: c_int,
 }
 
+impl Default for MdbCatalogEntry {
+    fn default() -> Self {
+        Self {
+            mdb: std::ptr::null_mut(),
+            object_name: [0; MDB_MAX_OBJ_NAME + 1],
+            object_type: 0,
+            table_pg: 0,
+            props: std::ptr::null_mut(),
+            flags: 0,
+        }
+    }
+}
+
 #[repr(C)]
 pub struct MdbProperties {
     pub name: *mut gchar,
@@ -302,6 +315,12 @@ pub union MdbAny {
     pub i: c_int,
     pub d: f64,
     pub s: [c_char; 256],
+}
+
+impl Default for MdbAny {
+    fn default() -> Self {
+        Self { i: 0 }
+    }
 }
 
 #[repr(C)]
@@ -338,6 +357,38 @@ pub struct MdbColumn {
     pub row_col_num: c_int,
 }
 
+impl Default for MdbColumn {
+    fn default() -> Self {
+        Self {
+            table: std::ptr::null_mut(),
+            name: [0; MDB_MAX_OBJ_NAME + 1],
+            col_type: 0,
+            col_size: 0,
+            bind_ptr: std::ptr::null_mut(),
+            len_ptr: std::ptr::null_mut(),
+            properties: std::ptr::null_mut(),
+            num_sargs: 0,
+            sargs: std::ptr::null_mut(),
+            idx_sarg_cache: std::ptr::null_mut(),
+            is_fixed: 0,
+            query_order: 0,
+            col_num: 0,
+            cur_value_start: 0,
+            cur_value_len: 0,
+            cur_blob_pg_row: 0,
+            chunk_size: 0,
+            col_prec: 0,
+            col_scale: 0,
+            is_long_auto: 0,
+            is_uuid_auto: 0,
+            props: std::ptr::null_mut(),
+            fixed_offset: 0,
+            var_col_num: 0,
+            row_col_num: 0,
+        }
+    }
+}
+
 #[repr(C)]
 pub struct mdbsargtree {
     pub op: c_int,
@@ -347,6 +398,20 @@ pub struct mdbsargtree {
     pub parent: *mut c_void,
     pub left: *mut MdbSargNode,
     pub right: *mut MdbSargNode,
+}
+
+impl Default for mdbsargtree {
+    fn default() -> Self {
+        Self {
+            op: 0,
+            col: std::ptr::null_mut(),
+            val_type: 0,
+            value: MdbAny::default(),
+            parent: std::ptr::null_mut(),
+            left: std::ptr::null_mut(),
+            right: std::ptr::null_mut(),
+        }
+    }
 }
 
 #[repr(C)]
@@ -360,12 +425,37 @@ pub struct MdbIndexPage {
     pub cache_value: [std::os::raw::c_uchar; 256],
 }
 
+impl Default for MdbIndexPage {
+    fn default() -> Self {
+        Self {
+            pg: 0,
+            start_pos: 0,
+            offset: 0,
+            len: 0,
+            rc: 0,
+            idx_starts: [0; 2000],
+            cache_value: [0; 256],
+        }
+    }
+}
+
 #[repr(C)]
 pub struct MdbIndexChain {
     pub cur_depth: c_int,
     pub last_leaf_found: guint32,
     pub clean_up_mode: c_int,
     pub pages: [MdbIndexPage; MDB_MAX_INDEX_DEPTH],
+}
+
+impl Default for MdbIndexChain {
+    fn default() -> Self {
+        Self {
+            cur_depth: 0,
+            last_leaf_found: 0,
+            clean_up_mode: 0,
+            pages: std::array::from_fn(|_| MdbIndexPage::default()),
+        }
+    }
 }
 
 #[repr(C)]
@@ -425,6 +515,7 @@ pub struct MdbColumnProp {
 }
 
 #[repr(C)]
+#[derive(Default)]
 pub struct MdbField {
     pub value: *mut c_void,
     pub siz: c_int,
@@ -436,6 +527,7 @@ pub struct MdbField {
 }
 
 #[repr(C)]
+#[derive(Default)]
 pub struct MdbSarg {
     pub op: c_int,
     pub value: MdbAny,

@@ -17,6 +17,11 @@ fn r_strchr_pos(s: &CStr, ch: u8) -> Option<usize> {
     s.to_bytes().iter().position(|&b| b == ch)
 }
 
+#[inline]
+unsafe fn cstr_len(p: *const c_char) -> usize {
+    CStr::from_ptr(p).to_bytes().len()
+}
+
 /// strncasecmp over byte slices: ASCII case-insensitive prefix compare. Returns
 /// 0 if the first `n` bytes (or until either side has a NUL) compare equal,
 /// else a positive/negative discriminator like libc strncasecmp.
@@ -187,7 +192,7 @@ unsafe extern "C" fn cleanup(key: gpointer, value: gpointer, _user_data: gpointe
 ///
 /// Allocate create a ConnectParams object
 pub unsafe fn NewConnectParams() -> *mut ConnectParams {
-    let params = g_malloc(std::mem::size_of::<ConnectParams>()) as *mut ConnectParams;
+    let params = g_new::<ConnectParams>();
     if params.is_null() {
         return params;
     }
@@ -311,7 +316,7 @@ pub unsafe fn SetConnectString(params: *mut ConnectParams, connectString: *const
         /*
          * remove trailing spaces from name
          */
-        let mut end: c_int = CStr::from_ptr(name).to_bytes().len() as c_int - 1;
+        let mut end: c_int = cstr_len(name) as c_int - 1;
         while end > 0 && (*name.add(end as usize) as u8).is_ascii_whitespace() {
             *name.add(end as usize) = b'\0' as c_char;
             end -= 1;

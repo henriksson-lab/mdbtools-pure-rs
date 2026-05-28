@@ -19,7 +19,7 @@ use crate::libmdb::data::*;
 use crate::libmdb::fakeglib::*;
 use crate::mdbtools::*;
 use crate::safe::Db;
-use crate::tools::util::GPtr;
+use crate::tools::util::{cstr_bytes, write_cstr, GPtr};
 
 const EXPORT_BIND_SIZE: usize = 200000;
 
@@ -125,7 +125,7 @@ fn is_binary_type(x: c_int) -> bool {
 /// Pure-Rust equivalent of `libc::strcmp(p, c"foo".as_ptr()) == 0`.
 /// Returns false if `p` is null.
 unsafe fn cstr_eq(p: *const c_char, expected: &[u8]) -> bool {
-    !p.is_null() && CStr::from_ptr(p).to_bytes() == expected
+    !p.is_null() && cstr_bytes(p) == expected
 }
 
 /// static char *escapes(char *s);
@@ -237,15 +237,6 @@ fn opt_to_cstring(opt: &Option<String>) -> Option<CString> {
 fn cstring_ptr(opt: &Option<CString>) -> *mut c_char {
     opt.as_ref()
         .map_or(std::ptr::null_mut(), |s| s.as_ptr() as *mut c_char)
-}
-
-/// Write a NUL-terminated C string to a Write sink (no trailing newline).
-unsafe fn write_cstr(w: &mut dyn Write, p: *const c_char) {
-    if p.is_null() {
-        return;
-    }
-    let bytes = CStr::from_ptr(p).to_bytes();
-    w.write_all(bytes).ok();
 }
 
 pub fn run(args: Args) -> i32 {

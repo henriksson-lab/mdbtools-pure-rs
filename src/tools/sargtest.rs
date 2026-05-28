@@ -5,31 +5,18 @@
 //! `ShipName` column. We accept optional positionals to preserve the CLI shape,
 //! but (faithfully) ignore them.
 
-use std::ffi::CStr;
 use std::io::Write;
 use std::os::raw::{c_char, c_int, c_void};
 
 use crate::libmdb::data::*;
-use crate::libmdb::fakeglib::g_ptr_array_index;
 use crate::libmdb::sargs::*;
 use crate::mdbtools::*;
 use crate::safe::Db;
+use crate::tools::util::{cstr_copy, write_cstr};
 
 const TABLE_NAME: &std::ffi::CStr = c"Orders";
 const MDB_FILE: &std::ffi::CStr = c"Northwind.mdb";
 const DELIMETER: &[u8] = b"\t";
-
-/// strcpy(dst, src): copy src bytes including the NUL terminator into dst.
-/// `dst` must have at least `src.len() + 1` bytes of capacity.
-fn cstr_cpy(dst: &mut [c_char], src: &[u8]) {
-    let n = src.len();
-    // SAFETY of caller: dst capacity. Inside body we just do slice-ops on
-    // i8/u8 of the same width via byte cast.
-    for (i, &b) in src.iter().enumerate() {
-        dst[i] = b as c_char;
-    }
-    dst[n] = 0;
-}
 
 #[derive(clap::Args, Debug)]
 pub struct Args {
@@ -53,18 +40,19 @@ pub fn run(_args: Args) -> i32 {
             std::process::exit(1);
         };
 
-        print_table(table.as_raw());
+        let column_names: Vec<String> = table.columns().map(|col| col.name().to_owned()).collect();
+        print_table(table.as_raw(), &column_names);
         0
     }
 }
 
 /// void print_table(MdbTableDef *table)
-unsafe fn print_table(table: *mut MdbTableDef) {
-    let mut sarg: MdbSarg = std::mem::zeroed();
+unsafe fn print_table(table: *mut MdbTableDef, column_names: &[String]) {
+    let mut sarg = MdbSarg::default();
 
     sarg.op = MDB_EQUAL;
     // sarg.value.i = 11070;
-    cstr_cpy(&mut sarg.value.s, b"Reggiani Caseifici");
+    cstr_copy(&mut sarg.value.s, b"Reggiani Caseifici");
     mdb_add_sarg_by_name(table, c"ShipName".as_ptr() as *mut c_char, &mut sarg);
 
     mdb_rewind_table(table);
@@ -94,13 +82,10 @@ unsafe fn print_table(table: *mut MdbTableDef) {
     /* print header */
     let stdout = std::io::stdout();
     let mut stdout = stdout.lock();
-    let columns = (*table).columns;
-    let col0 = g_ptr_array_index(columns, 0) as *mut MdbColumn;
-    let _ = stdout.write_all((*col0).name_bytes());
-    for j in 1..num_cols {
-        let col = g_ptr_array_index(columns, j as usize) as *mut MdbColumn;
+    let _ = stdout.write_all(column_names[0].as_bytes());
+    for name in column_names.iter().skip(1) {
         let _ = stdout.write_all(DELIMETER);
-        let _ = stdout.write_all((*col).name_bytes());
+        let _ = stdout.write_all(name.as_bytes());
     }
     let _ = stdout.write_all(b"\n");
     drop(stdout);
@@ -109,12 +94,12 @@ unsafe fn print_table(table: *mut MdbTableDef) {
     while mdb_fetch_row(table) != 0 {
         let stdout = std::io::stdout();
         let mut stdout = stdout.lock();
-        let _ =
-            stdout.write_all(CStr::from_ptr(bound_values[0].as_ptr() as *const c_char).to_bytes());
+        write_cstr(&mut stdout, bound_values[0].as_ptr() as *const c_char);
         for j in 1..num_cols {
             let _ = stdout.write_all(DELIMETER);
-            let _ = stdout.write_all(
-                CStr::from_ptr(bound_values[j as usize].as_ptr() as *const c_char).to_bytes(),
+            write_cstr(
+                &mut stdout,
+                bound_values[j as usize].as_ptr() as *const c_char,
             );
         }
         let _ = stdout.write_all(b"\n");

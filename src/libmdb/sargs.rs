@@ -120,7 +120,7 @@ pub unsafe fn mdb_test_double(op: c_int, vd: c_double, d: c_double) -> c_int {
 
 /// int mdb_find_indexable_sargs(MdbSargNode *node, gpointer data)
 pub unsafe fn mdb_find_indexable_sargs(node: *mut MdbSargNode, _data: gpointer) -> c_int {
-    let mut sarg: MdbSarg = std::mem::zeroed();
+    let mut sarg = MdbSarg::default();
     let node = &*node;
 
     if node.op == MDB_OR || node.op == MDB_NOT {
@@ -336,7 +336,7 @@ pub unsafe fn mdb_add_sarg_by_name(
     let table_ref = &*table;
     let colname_bytes = CStr::from_ptr(colname).to_bytes();
     for i in 0..table_ref.num_cols {
-        let col = g_ptr_array_index(table_ref.columns, i as usize) as *mut MdbColumn;
+        let col = g_ptr_array_item::<MdbColumn>(table_ref.columns, i as usize);
         let col_name_bytes = CStr::from_ptr((*col).name.as_ptr()).to_bytes();
         if col_name_bytes.eq_ignore_ascii_case(colname_bytes) {
             return mdb_add_sarg(col, in_sarg);

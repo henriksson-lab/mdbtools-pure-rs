@@ -107,12 +107,12 @@ pub unsafe fn mdb_free_catalog(mdb: *mut MdbHandle) {
     let mdb = &mut *mdb;
     let catalog = mdb.catalog;
     for i in 0..(*catalog).len {
-        let entry = g_ptr_array_index(catalog, i as usize) as *mut MdbCatalogEntry;
+        let entry = g_ptr_array_item::<MdbCatalogEntry>(catalog, i as usize);
         if !entry.is_null() {
             let entry = &mut *entry;
             if !entry.props.is_null() {
                 for j in 0..(*entry.props).len {
-                    mdb_free_props(g_ptr_array_index(entry.props, j as usize) as *mut MdbProperties);
+                    mdb_free_props(g_ptr_array_item::<MdbProperties>(entry.props, j as usize));
                 }
                 g_ptr_array_free(entry.props, TRUE);
             }
@@ -127,7 +127,7 @@ pub unsafe fn mdb_free_catalog(mdb: *mut MdbHandle) {
 /// GPtrArray *mdb_read_catalog(MdbHandle *mdb, int objtype)
 pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: c_int) -> *mut GPtrArray {
     let mut table: *mut MdbTableDef = ptr::null_mut();
-    let mut msysobj: MdbCatalogEntry = std::mem::zeroed();
+    let mut msysobj = MdbCatalogEntry::default();
     let obj_id: *mut c_char;
     let obj_name: *mut c_char;
     let obj_type: *mut c_char;
@@ -237,7 +237,7 @@ pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: c_int) -> *mut GPtr
             mdb_free_catalog(mdb);
             break 'cleanup;
         }
-        let col_props = g_ptr_array_index((*table).columns, (i - 1) as usize) as *mut MdbColumn;
+        let col_props = g_ptr_array_item::<MdbColumn>((*table).columns, (i - 1) as usize);
 
         mdb_rewind_table(table);
 
@@ -246,8 +246,7 @@ pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: c_int) -> *mut GPtr
             if objtype == MDB_ANY || type_ == objtype {
                 //fprintf(stderr, "obj_id: %10ld objtype: %-3d (0x%04x) obj_name: %s\n",
                 //	(atol(obj_id) & 0x00FFFFFF), type, type, obj_name);
-                let entry =
-                    g_malloc0(std::mem::size_of::<MdbCatalogEntry>()) as *mut MdbCatalogEntry;
+                let entry = g_new0::<MdbCatalogEntry>();
                 {
                     let e = &mut *entry;
                     e.mdb = mdb;
@@ -303,7 +302,7 @@ pub unsafe fn mdb_get_catalogentry_by_name(
 ) -> *mut MdbCatalogEntry {
     let mdb_ref = &*mdb;
     for i in 0..mdb_ref.num_catalog {
-        let entry = g_ptr_array_index(mdb_ref.catalog, i as usize) as *mut MdbCatalogEntry;
+        let entry = g_ptr_array_item::<MdbCatalogEntry>(mdb_ref.catalog, i as usize);
         if ascii_str_eq_ignore_case((*entry).name(), CStr::from_ptr(name)) {
             return entry;
         }
@@ -319,7 +318,7 @@ pub unsafe fn mdb_dump_catalog(mdb: *mut MdbHandle, outfile: &mut dyn Write, obj
     mdb_read_catalog(mdb, obj_type);
     let mdb_ref = &*mdb;
     for i in 0..mdb_ref.num_catalog {
-        let entry = g_ptr_array_index(mdb_ref.catalog, i as usize) as *mut MdbCatalogEntry;
+        let entry = g_ptr_array_item::<MdbCatalogEntry>(mdb_ref.catalog, i as usize);
         let entry = &*entry;
         if obj_type == MDB_ANY || entry.object_type == obj_type {
             let mut type_str = mdb_get_objtype_string(entry.object_type);

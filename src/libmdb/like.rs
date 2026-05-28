@@ -24,6 +24,11 @@ fn r_strncmp_bytes(a: &[u8], b: &[u8], n: usize) -> c_int {
     0
 }
 
+#[inline]
+unsafe fn cstr_bytes<'a>(p: *const c_char) -> &'a [u8] {
+    CStr::from_ptr(p).to_bytes()
+}
+
 /// int mdb_like_cmp(char *s, char *r)
 ///
 /// Tests the string @s to see if it matches the search pattern @r.  In the
@@ -48,7 +53,7 @@ pub unsafe fn mdb_like_cmp(s: *mut c_char, r: *mut c_char) -> c_int {
             /* skip any number of characters */
             /* the strlen(s)+1 is important so the next call can */
             /* if there are trailing characters */
-            let slen = CStr::from_ptr(s).to_bytes().len();
+            let slen = cstr_bytes(s).len();
             for i in 0..slen + 1 {
                 if mdb_like_cmp(s.add(i), r.add(1)) != 0 {
                     return 1;
@@ -57,13 +62,13 @@ pub unsafe fn mdb_like_cmp(s: *mut c_char, r: *mut c_char) -> c_int {
             0
         }
         _ => {
-            let rslice = CStr::from_ptr(r).to_bytes();
+            let rslice = cstr_bytes(r);
             let rlen = rslice.len();
             let i = rslice
                 .iter()
                 .position(|&c| c == b'_' || c == b'%')
                 .unwrap_or(rlen);
-            let sslice = CStr::from_ptr(s).to_bytes();
+            let sslice = cstr_bytes(s);
             if r_strncmp_bytes(sslice, rslice, i) != 0 {
                 0
             } else {

@@ -30,6 +30,11 @@ use crate::mdbtools::*;
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_void};
 
+#[inline]
+unsafe fn cstr_len(p: *const c_char) -> usize {
+    CStr::from_ptr(p).to_bytes().len()
+}
+
 /// `IS_JET3(mdb)` macro: `mdb->f->jet_version == MDB_VER_JET3`.
 #[inline]
 unsafe fn IS_JET3(mdb: &MdbHandle) -> bool {
@@ -537,7 +542,7 @@ pub unsafe fn mdb_ascii2unicode(
         slen
     } else {
         // strlen equivalent for a NUL-terminated source.
-        CStr::from_ptr(src).to_bytes().len()
+        cstr_len(src)
     };
 
     let written = match desc.encoding {

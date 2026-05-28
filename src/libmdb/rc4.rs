@@ -11,6 +11,16 @@ pub struct RC4_KEY {
     pub y: c_uchar,
 }
 
+impl Default for RC4_KEY {
+    fn default() -> Self {
+        Self {
+            state: [0; 256],
+            x: 0,
+            y: 0,
+        }
+    }
+}
+
 /// static void RC4_set_key(RC4_KEY *key, int key_data_len, unsigned char *key_data_ptr)
 unsafe fn RC4_set_key(key: &mut RC4_KEY, key_data_len: c_int, key_data_ptr: *mut c_uchar) {
     let mut index1: c_uchar = 0;
@@ -59,7 +69,7 @@ unsafe fn RC4(key: &mut RC4_KEY, buffer_len: c_int, buff: *mut c_uchar) {
 
 /// void mdbi_rc4(unsigned char *key, guint32 key_len, unsigned char *buf, guint32 buf_len)
 pub unsafe fn mdbi_rc4(key: *mut c_uchar, key_len: guint32, buf: *mut c_uchar, buf_len: guint32) {
-    let mut rc4_key: RC4_KEY = std::mem::zeroed();
+    let mut rc4_key = RC4_KEY::default();
     RC4_set_key(&mut rc4_key, key_len as c_int, key);
     RC4(&mut rc4_key, buf_len as c_int, buf);
 }

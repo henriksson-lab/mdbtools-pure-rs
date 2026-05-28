@@ -12,6 +12,7 @@ use crate::libmdb::fakeglib::*;
 use crate::libmdb::stats::*;
 use crate::mdbtools::*;
 use crate::sql::mdbsql::*;
+use crate::tools::util::{cstr_append, cstr_bytes, cstr_len, g_ptr_array_items, StrtokState};
 
 /// MDB_FULL_VERSION "@PACKAGE@ v@VERSION@"
 const MDB_FULL_VERSION: &str = "mdbtools v1.0.1";
@@ -92,18 +93,6 @@ fn cstr_eq_n(a: &[u8], b: &[u8], n: usize) -> bool {
     true
 }
 
-/// strcat: append `src` bytes (excluding NUL) plus terminator to `dst`.
-fn cstrcat(dst: &mut [c_char], src: &[u8]) {
-    let mut dlen = 0usize;
-    while dst[dlen] != 0 {
-        dlen += 1;
-    }
-    for (i, &b) in src.iter().enumerate() {
-        dst[dlen + i] = b as c_char;
-    }
-    dst[dlen + src.len()] = 0;
-}
-
 /// Find the offset of the trailing `;` (after trimming trailing whitespace)
 /// in a NUL-terminated buffer. Returns None if absent.
 fn find_sql_terminator(s: &[u8]) -> Option<usize> {
@@ -120,48 +109,6 @@ fn find_sql_terminator(s: &[u8]) -> Option<usize> {
         Some(i)
     } else {
         None
-    }
-}
-
-/// State for the hand-rolled `strtok` (C strtok keeps a static pointer).
-/// We model it locally as a struct used by `do_set_cmd`.
-struct StrtokState {
-    next: *mut c_char,
-}
-impl StrtokState {
-    fn new() -> Self {
-        Self {
-            next: std::ptr::null_mut(),
-        }
-    }
-    /// Equivalent to `strtok(s, delim)` for the first call (where `s` is non-null)
-    /// or `strtok(NULL, delim)` for subsequent calls. Destructive: writes NUL
-    /// into the source.
-    unsafe fn next_tok(&mut self, s: Option<*mut c_char>, delim: &[u8]) -> *mut c_char {
-        let mut p: *mut c_char = if let Some(p) = s { p } else { self.next };
-        if p.is_null() {
-            return std::ptr::null_mut();
-        }
-        // Skip leading delimiters.
-        while *p != 0 && delim.contains(&(*p as u8)) {
-            p = p.add(1);
-        }
-        if *p == 0 {
-            self.next = std::ptr::null_mut();
-            return std::ptr::null_mut();
-        }
-        let start = p;
-        // Advance until delim or NUL.
-        while *p != 0 && !delim.contains(&(*p as u8)) {
-            p = p.add(1);
-        }
-        if *p == 0 {
-            self.next = std::ptr::null_mut();
-        } else {
-            *p = 0;
-            self.next = p.add(1);
-        }
-        start
     }
 }
 
@@ -202,13 +149,13 @@ unsafe fn strlen_utf(mut s: *const c_char) -> c_int {
 /// void do_set_cmd(MdbSQL *sql, char *s)
 unsafe fn do_set_cmd(sql: *mut MdbSQL, s: *mut c_char) {
     let mut tok = StrtokState::new();
-    let level1 = tok.next_tok(Some(s), b" \t\n");
+    let level1 = tok.next(Some(s), b" \t\n");
     if level1.is_null() {
         println!("Usage: set [stats|showplan|noexec] [on|off]");
         return;
     }
     if CStr::from_ptr(level1) == c"stats" {
-        let level2 = tok.next_tok(None, b" \t");
+        let level2 = tok.next(None, b" \t");
         if level2.is_null() {
             println!("Usage: set stats [on|off]");
             return;
@@ -227,7 +174,7 @@ unsafe fn do_set_cmd(sql: *mut MdbSQL, s: *mut c_char) {
             println!("Usage: set stats [on|off]");
         }
     } else if CStr::from_ptr(level1) == c"showplan" {
-        let level2 = tok.next_tok(None, b" \t");
+        let level2 = tok.next(None, b" \t");
         if level2.is_null() {
             println!("Usage: set showplan [on|off]");
             return;
@@ -242,7 +189,7 @@ unsafe fn do_set_cmd(sql: *mut MdbSQL, s: *mut c_char) {
             println!("Usage: set showplan [on|off]");
         }
     } else if CStr::from_ptr(level1) == c"noexec" {
-        let level2 = tok.next_tok(None, b" \t");
+        let level2 = tok.next(None, b" \t");
         if level2.is_null() {
             println!("Usage: set noexec [on|off]");
             return;
@@ -306,8 +253,7 @@ unsafe fn print_value(out: &mut dyn Write, v: *mut c_char, sz: c_int, first: c_i
         let _ = out.write_all(b"|");
     }
     let vlen = strlen_utf(v);
-    let vb = CStr::from_ptr(v).to_bytes();
-    let _ = out.write_all(vb);
+    let _ = out.write_all(cstr_bytes(v));
     for _ in vlen..sz {
         let _ = out.write_all(b" ");
     }
@@ -337,39 +283,43 @@ fn print_rows_retrieved(out: &mut dyn Write, row_count: c_ulong) {
     let _ = out.flush();
 }
 
+unsafe fn sql_columns(sql: *mut MdbSQL) -> Vec<*mut MdbSQLColumn> {
+    g_ptr_array_items((*sql).columns, (*sql).num_columns as usize)
+}
+
+unsafe fn sql_bound_values(sql: *mut MdbSQL) -> Vec<*mut c_char> {
+    g_ptr_array_items((*sql).bound_values, (*sql).num_columns as usize)
+}
+
 /// void dump_results(FILE *out, MdbSQL *sql, char *delimiter)
 unsafe fn dump_results(out: &mut dyn Write, sql: *mut MdbSQL, delimiter: *mut c_char) {
     // delim text bytes (default "\t").
     let delim_bytes: Vec<u8> = if !delimiter.is_null() {
-        CStr::from_ptr(delimiter).to_bytes().to_vec()
+        cstr_bytes(delimiter).to_vec()
     } else {
         b"\t".to_vec()
     };
-    let num_columns = (*sql).num_columns;
-    let last = num_columns - 1;
-    let columns = (*sql).columns;
-    let bound_values = (*sql).bound_values;
+    let columns = sql_columns(sql);
     let cur_table = (*sql).cur_table;
 
     if HEADERS != 0 {
-        for j in 0..last {
-            let sqlcol = g_ptr_array_index(columns, j as usize) as *mut MdbSQLColumn;
-            let _ = out.write_all(CStr::from_ptr((*sqlcol).name).to_bytes());
-            let _ = out.write_all(&delim_bytes);
+        for (idx, &sqlcol) in columns.iter().enumerate() {
+            if idx != 0 {
+                let _ = out.write_all(&delim_bytes);
+            }
+            let _ = out.write_all(cstr_bytes((*sqlcol).name));
         }
-        let sqlcol = g_ptr_array_index(columns, last as usize) as *mut MdbSQLColumn;
-        let _ = out.write_all(CStr::from_ptr((*sqlcol).name).to_bytes());
         let _ = out.write_all(b"\n");
         let _ = out.flush();
     }
     while mdb_sql_fetch_row(sql, cur_table) != 0 {
-        for j in 0..last {
-            let v = g_ptr_array_index(bound_values, j as usize) as *mut c_char;
-            let _ = out.write_all(CStr::from_ptr(v).to_bytes());
-            let _ = out.write_all(&delim_bytes);
+        let values = sql_bound_values(sql);
+        for (idx, &v) in values.iter().enumerate() {
+            if idx != 0 {
+                let _ = out.write_all(&delim_bytes);
+            }
+            let _ = out.write_all(cstr_bytes(v));
         }
-        let v = g_ptr_array_index(bound_values, last as usize) as *mut c_char;
-        let _ = out.write_all(CStr::from_ptr(v).to_bytes());
         let _ = out.write_all(b"\n");
         let _ = out.flush();
     }
@@ -380,17 +330,14 @@ unsafe fn dump_results(out: &mut dyn Write, sql: *mut MdbSQL, delimiter: *mut c_
 
 /// void dump_results_pp(FILE *out, MdbSQL *sql)
 unsafe fn dump_results_pp(out: &mut dyn Write, sql: *mut MdbSQL) {
-    let num_columns = (*sql).num_columns;
-    let columns = (*sql).columns;
     let cur_table = (*sql).cur_table;
-    let bound_values = (*sql).bound_values;
+    let columns = sql_columns(sql);
 
     /* print header */
     if HEADERS != 0 {
-        for j in 0..num_columns {
-            let sqlcol = g_ptr_array_index(columns, j as usize) as *mut MdbSQLColumn;
+        for (j, &sqlcol) in columns.iter().enumerate() {
             let sqlcol_ref: &mut MdbSQLColumn = &mut *sqlcol;
-            let name_len = CStr::from_ptr(sqlcol_ref.name).to_bytes().len();
+            let name_len = cstr_len(sqlcol_ref.name);
             if name_len > sqlcol_ref.disp_size as usize {
                 sqlcol_ref.disp_size = name_len as c_int;
             }
@@ -398,8 +345,7 @@ unsafe fn dump_results_pp(out: &mut dyn Write, sql: *mut MdbSQL) {
         }
         let _ = out.write_all(b"\n");
         let _ = out.flush();
-        for j in 0..num_columns {
-            let sqlcol = g_ptr_array_index(columns, j as usize) as *mut MdbSQLColumn;
+        for (j, &sqlcol) in columns.iter().enumerate() {
             let sqlcol_ref: &MdbSQLColumn = &*sqlcol;
             print_value(
                 out,
@@ -412,8 +358,7 @@ unsafe fn dump_results_pp(out: &mut dyn Write, sql: *mut MdbSQL) {
         let _ = out.flush();
     }
 
-    for j in 0..num_columns {
-        let sqlcol = g_ptr_array_index(columns, j as usize) as *mut MdbSQLColumn;
+    for (j, &sqlcol) in columns.iter().enumerate() {
         let sqlcol_ref: &MdbSQLColumn = &*sqlcol;
         print_break(out, sqlcol_ref.disp_size, (j == 0) as c_int);
     }
@@ -422,23 +367,17 @@ unsafe fn dump_results_pp(out: &mut dyn Write, sql: *mut MdbSQL) {
 
     /* print each row */
     while mdb_sql_fetch_row(sql, cur_table) != 0 {
-        for j in 0..num_columns {
-            let sqlcol = g_ptr_array_index(columns, j as usize) as *mut MdbSQLColumn;
+        let values = sql_bound_values(sql);
+        for (j, (&sqlcol, &value)) in columns.iter().zip(values.iter()).enumerate() {
             let sqlcol_ref: &MdbSQLColumn = &*sqlcol;
-            print_value(
-                out,
-                g_ptr_array_index(bound_values, j as usize) as *mut c_char,
-                sqlcol_ref.disp_size,
-                (j == 0) as c_int,
-            );
+            print_value(out, value, sqlcol_ref.disp_size, (j == 0) as c_int);
         }
         let _ = out.write_all(b"\n");
         let _ = out.flush();
     }
 
     /* footer */
-    for j in 0..num_columns {
-        let sqlcol = g_ptr_array_index(columns, j as usize) as *mut MdbSQLColumn;
+    for (j, &sqlcol) in columns.iter().enumerate() {
         let sqlcol_ref: &MdbSQLColumn = &*sqlcol;
         print_break(out, sqlcol_ref.disp_size, (j == 0) as c_int);
     }
@@ -711,15 +650,15 @@ pub fn run(args: Args) -> i32 {
                     }
                 }
             } else {
-                let s_len = CStr::from_ptr(s).to_bytes().len();
-                while CStr::from_ptr(mybuf.as_ptr()).to_bytes().len() + s_len > bufsz {
+                let s_len = cstr_len(s);
+                while cstr_len(mybuf.as_ptr()) + s_len > bufsz {
                     bufsz *= 2;
                     mybuf.resize(bufsz, 0);
                 }
-                let s_bytes = CStr::from_ptr(s).to_bytes().to_vec();
-                cstrcat(&mut mybuf, &s_bytes);
+                let s_bytes = cstr_bytes(s).to_vec();
+                cstr_append(&mut mybuf, &s_bytes);
                 /* preserve line numbering for the parser */
-                cstrcat(&mut mybuf, b"\n");
+                cstr_append(&mut mybuf, b"\n");
 
                 // find_sql_terminator on the buffer (NUL-terminated).
                 let mybuf_full =

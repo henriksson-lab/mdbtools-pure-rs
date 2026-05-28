@@ -12,55 +12,7 @@ use crate::libmdb::dump::*;
 use crate::libmdb::sargs::*;
 use crate::mdbtools::*;
 use crate::safe::Db;
-
-/// strcpy(dst, src): copy src bytes plus NUL terminator into dst.
-fn cstr_cpy(dst: &mut [c_char], src: &[u8]) {
-    for (i, &b) in src.iter().enumerate() {
-        dst[i] = b as c_char;
-    }
-    dst[src.len()] = 0;
-}
-
-/// Slice view of a NUL-terminated C string. Returns "(null)" bytes for null
-/// pointers, matching glibc's printf %s rendering of NULL.
-unsafe fn cstr_slice<'a>(p: *const c_char) -> &'a [u8] {
-    if p.is_null() {
-        return b"(null)";
-    }
-    CStr::from_ptr(p).to_bytes()
-}
-
-/// Hand-rolled destructive strtok: scans `*state` for the first byte equal to
-/// `delim`, replaces it with NUL, and advances `*state` past it. Returns the
-/// start of the token (the previous `*state`), or null when `*state` is null
-/// or already at NUL. Mirrors libc strtok's "state via static" by taking a
-/// caller-owned mutable cursor instead.
-unsafe fn strtok_byte(state: &mut *mut c_char, delim: u8) -> *mut c_char {
-    let mut p = *state;
-    if p.is_null() {
-        return std::ptr::null_mut();
-    }
-    // libc strtok also skips leading delimiters; the original prole.c never
-    // relies on multi-delimiter skipping, but matching its behavior is cheap.
-    while *p as u8 == delim {
-        p = p.add(1);
-    }
-    if *p == 0 {
-        *state = std::ptr::null_mut();
-        return std::ptr::null_mut();
-    }
-    let start = p;
-    while *p != 0 && *p as u8 != delim {
-        p = p.add(1);
-    }
-    if *p == 0 {
-        *state = std::ptr::null_mut();
-    } else {
-        *p = 0;
-        *state = p.add(1);
-    }
-    start
-}
+use crate::tools::util::{cstr_bytes, cstr_bytes_or_null, cstr_copy, strtok_byte};
 
 #[derive(clap::Args, Debug)]
 pub struct Args {
@@ -108,9 +60,9 @@ pub fn run(args: Args) -> i32 {
 
 /// void dump_ole(MdbTableDef *table, char *colname, char *sargname)
 unsafe fn dump_ole(table: *mut MdbTableDef, colname: *mut c_char, sargname: *mut c_char) {
-    let mut ole_data: [c_char; 200000] = [0; 200000];
+    let mut ole_data = vec![0 as c_char; 200000].into_boxed_slice();
     let mut len: c_int = 0;
-    let mut sarg: MdbSarg = std::mem::zeroed();
+    let mut sarg = MdbSarg::default();
 
     mdb_bind_column_by_name(
         table,
@@ -129,17 +81,17 @@ unsafe fn dump_ole(table: *mut MdbTableDef, colname: *mut c_char, sargname: *mut
             let stdout = std::io::stdout();
             let mut stdout = stdout.lock();
             let _ = stdout.write_all(b"col ");
-            let _ = stdout.write_all(cstr_slice(sargcol));
+            let _ = stdout.write_all(cstr_bytes_or_null(sargcol));
             let _ = stdout.write_all(b" op ");
-            let _ = stdout.write_all(cstr_slice(sargop));
+            let _ = stdout.write_all(cstr_bytes_or_null(sargop));
             let _ = stdout.write_all(b" val ");
-            let _ = stdout.write_all(cstr_slice(sargval));
+            let _ = stdout.write_all(cstr_bytes_or_null(sargval));
             let _ = stdout.write_all(b"\n");
         }
 
         sarg.op = MDB_EQUAL; /* only support = for now, sorry */
         if !sargval.is_null() {
-            cstr_cpy(&mut sarg.value.s, CStr::from_ptr(sargval).to_bytes());
+            cstr_copy(&mut sarg.value.s, cstr_bytes(sargval));
         }
         mdb_add_sarg_by_name(table, sargcol, &mut sarg);
     }

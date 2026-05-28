@@ -6,8 +6,7 @@ use std::os::raw::c_int;
 
 /// int ODBCINSTGetProperties(HODBCINSTPROPERTY hLastProperty);
 pub unsafe fn ODBCINSTGetProperties(mut hLastProperty: HODBCINSTPROPERTY) -> c_int {
-    (*hLastProperty).pNext =
-        g_malloc0(std::mem::size_of::<ODBCINSTPROPERTY>()) as *mut ODBCINSTPROPERTY;
+    (*hLastProperty).pNext = g_new0::<ODBCINSTPROPERTY>();
     hLastProperty = (*hLastProperty).pNext;
     // g_malloc0 already zeroes the allocation; mirror the original memset(0)
     // for clarity.

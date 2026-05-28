@@ -16,7 +16,7 @@ use crate::libmdb::data::*;
 use crate::libmdb::fakeglib::*;
 use crate::mdbtools::*;
 use crate::safe::Db;
-use crate::tools::util::GPtr;
+use crate::tools::util::{cstr_bytes, GPtr};
 
 const EXPORT_BIND_SIZE: usize = 200000;
 
@@ -113,61 +113,36 @@ const DELIMITER: &[u8] = b",";
 /// Runtime flag (default 0). Mirrors `static int drop_nonascii` in C.
 static mut DROP_NONASCII: c_int = 0;
 
-/// static void print_quoted_value(FILE *outfile, char* value, int bin_len)
-unsafe fn print_quoted_value<W: Write + ?Sized>(
-    outfile: &mut W,
-    mut value: *const c_char,
-    mut bin_len: c_int,
-) {
+fn print_quoted_bytes<W: Write + ?Sized>(outfile: &mut W, bytes: &[u8]) {
     outfile.write_all(QUOTE_CHAR).ok();
-    let is_binary = bin_len != -1;
-    loop {
-        if is_binary {
-            let cur = bin_len;
-            bin_len -= 1;
-            if cur == 0 {
-                break;
-            }
-        } else if *value == 0 {
-            break;
-        }
-
-        // Compare leading bytes against QUOTE_CHAR / ESCAPE_CHAR (both
-        // historically length-1).
-        let b = *(value as *const u8);
+    for &b in bytes {
         if b == QUOTE_CHAR[0] {
             outfile.write_all(ESCAPE_CHAR).ok();
             outfile.write_all(QUOTE_CHAR).ok();
-            value = value.add(QUOTE_CHAR.len());
         } else if b == ESCAPE_CHAR[0] {
             outfile.write_all(ESCAPE_CHAR).ok();
             outfile.write_all(ESCAPE_CHAR).ok();
-            value = value.add(ESCAPE_CHAR.len());
         } else if b < 0x20 {
-            if DROP_NONASCII != 0 {
+            if unsafe { DROP_NONASCII } != 0 {
                 outfile.write_all(b" ").ok();
-                value = value.add(1);
             } else {
                 write!(outfile, "\\u00{:02x}", b as c_int).ok();
-                value = value.add(1);
             }
         } else {
             outfile.write_all(&[b]).ok();
-            value = value.add(1);
         }
     }
     outfile.write_all(QUOTE_CHAR).ok();
 }
 
+unsafe fn print_quoted_cstr<W: Write + ?Sized>(outfile: &mut W, value: *const c_char) {
+    print_quoted_bytes(outfile, cstr_bytes(value));
+}
+
 /// static void print_binary_value(FILE *outfile, char const * value, int bin_len)
-unsafe fn print_binary_value<W: Write + ?Sized>(
-    outfile: &mut W,
-    value: *const c_char,
-    bin_len: c_int,
-) {
+fn print_binary_value<W: Write + ?Sized>(outfile: &mut W, value: &[u8]) {
     outfile.write_all(b"{\"$binary\": \"").ok();
-    let slice = std::slice::from_raw_parts(value as *const u8, bin_len as usize);
-    let encoded = base64encode(slice);
+    let encoded = base64encode(value);
     outfile.write_all(&encoded).ok();
     outfile.write_all(b"\", \"$type\": \"00\"}").ok();
 }
@@ -180,16 +155,22 @@ unsafe fn print_col<W: Write + ?Sized>(
     col_type: c_int,
     bin_len: c_int,
 ) {
-    print_quoted_value(outfile, col_name, -1);
+    print_quoted_cstr(outfile, col_name);
     outfile.write_all(SEPARATOR_CHAR).ok();
     if !is_quote_type(col_type) {
         // raw nul-terminated bytes
-        let bytes = CStr::from_ptr(col_val).to_bytes();
+        let bytes = cstr_bytes(col_val);
         outfile.write_all(bytes).ok();
     } else if is_binary_type(col_type) {
-        print_binary_value(outfile, col_val, bin_len);
+        let bytes = std::slice::from_raw_parts(col_val as *const u8, bin_len as usize);
+        print_binary_value(outfile, bytes);
     } else {
-        print_quoted_value(outfile, col_val, bin_len);
+        let bytes = if bin_len == -1 {
+            cstr_bytes(col_val)
+        } else {
+            std::slice::from_raw_parts(col_val as *const u8, bin_len as usize)
+        };
+        print_quoted_bytes(outfile, bytes);
     }
 }
 

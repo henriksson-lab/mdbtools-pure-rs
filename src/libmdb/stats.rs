@@ -11,7 +11,7 @@ pub unsafe fn mdb_stats_on(mdb: *mut MdbHandle) {
     let mdb = &mut *mdb;
     if mdb.stats.is_null() {
         // g_malloc0(sizeof(MdbStatistics)) == calloc(1, ...)
-        mdb.stats = g_malloc0(std::mem::size_of::<MdbStatistics>()) as *mut MdbStatistics;
+        mdb.stats = g_new0::<MdbStatistics>();
     }
 
     (*mdb.stats).collect = TRUE;

@@ -127,6 +127,21 @@ pub unsafe fn g_malloc0(len: usize) -> *mut c_void {
     rust_alloc_zeroed(len) as *mut c_void
 }
 #[inline]
+pub unsafe fn g_new<T>() -> *mut T {
+    g_malloc(std::mem::size_of::<T>()) as *mut T
+}
+#[inline]
+pub unsafe fn g_new0<T>() -> *mut T {
+    g_malloc0(std::mem::size_of::<T>()) as *mut T
+}
+#[inline]
+pub unsafe fn g_new_array<T>(len: usize) -> *mut T {
+    let bytes = std::mem::size_of::<T>()
+        .checked_mul(len)
+        .expect("g_new_array allocation size overflow");
+    g_malloc(bytes) as *mut T
+}
+#[inline]
 pub unsafe fn g_free(mem: *mut c_void) {
     rust_free(mem as *mut u8)
 }
@@ -556,7 +571,7 @@ struct MyNode {
 
 pub unsafe fn g_hash_table_lookup(table: *mut GHashTable, key: *const c_void) -> *mut c_void {
     for i in 0..(*(*table).array).len {
-        let node = g_ptr_array_index((*table).array, i as usize) as *mut MyNode;
+        let node = g_ptr_array_item::<MyNode>((*table).array, i as usize);
         if ((*table).compare.unwrap())(key, (*node).key as *const c_void) != 0 {
             return (*node).value;
         }
@@ -570,7 +585,7 @@ pub unsafe fn g_hash_table_lookup_extended(
     value: *mut *mut c_void,
 ) -> gboolean {
     for i in 0..(*(*table).array).len {
-        let node = g_ptr_array_index((*table).array, i as usize) as *mut MyNode;
+        let node = g_ptr_array_item::<MyNode>((*table).array, i as usize);
         if ((*table).compare.unwrap())(lookup_key, (*node).key as *const c_void) != 0 {
             *orig_key = (*node).key as *mut c_void;
             *value = (*node).value;
@@ -589,7 +604,7 @@ pub unsafe fn g_hash_table_remove(table: *mut GHashTable, key: *const c_void) ->
     let mut found = 0;
     let array = (*table).array;
     for i in 0..(*array).len {
-        let node = g_ptr_array_index(array, i as usize) as *mut MyNode;
+        let node = g_ptr_array_item::<MyNode>(array, i as usize);
         if found != 0 {
             *(*array).pdata.add((i - 1) as usize) = *(*array).pdata.add(i as usize);
         } else if ((*table).compare.unwrap())(key, (*node).key as *const c_void) != 0 {
@@ -609,7 +624,7 @@ pub unsafe fn g_hash_table_new(_hashes: GHashFunc, equals: GEqualFunc) -> *mut G
 }
 pub unsafe fn g_hash_table_foreach(table: *mut GHashTable, function: GHFunc, data: *mut c_void) {
     for i in 0..(*(*table).array).len {
-        let node = g_ptr_array_index((*table).array, i as usize) as *mut MyNode;
+        let node = g_ptr_array_item::<MyNode>((*table).array, i as usize);
         (function.unwrap())((*node).key as *mut c_void, (*node).value, data);
     }
 }
@@ -624,7 +639,7 @@ pub unsafe fn g_hash_table_foreach_remove(
     let array = (*table).array;
     let mut out: guint = 0;
     for i in 0..(*array).len {
-        let node = g_ptr_array_index(array, i as usize) as *mut MyNode;
+        let node = g_ptr_array_item::<MyNode>(array, i as usize);
         if (function.unwrap())((*node).key as *mut c_void, (*node).value, data) != 0 {
             rust_free(node as *mut u8);
         } else {
@@ -636,7 +651,7 @@ pub unsafe fn g_hash_table_foreach_remove(
 }
 pub unsafe fn g_hash_table_destroy(table: *mut GHashTable) {
     for i in 0..(*(*table).array).len {
-        let node = g_ptr_array_index((*table).array, i as usize) as *mut MyNode;
+        let node = g_ptr_array_item::<MyNode>((*table).array, i as usize);
         rust_free(node as *mut u8);
     }
     g_ptr_array_free((*table).array, TRUE);
@@ -713,6 +728,12 @@ pub unsafe fn g_ptr_array_free(array: *mut GPtrArray, _something: gboolean) {
 #[inline]
 pub unsafe fn g_ptr_array_index(array: *const GPtrArray, i: usize) -> gpointer {
     *(*array).pdata.add(i)
+}
+
+/// Typed wrapper around [`g_ptr_array_index`].
+#[inline]
+pub unsafe fn g_ptr_array_item<T>(array: *const GPtrArray, i: usize) -> *mut T {
+    g_ptr_array_index(array, i) as *mut T
 }
 
 /* ------------------------------------------------------------------ */

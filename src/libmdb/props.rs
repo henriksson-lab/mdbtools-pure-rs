@@ -110,7 +110,7 @@ unsafe fn free_names(names: *mut GPtrArray) {
 
 /// MdbProperties *mdb_alloc_props(void)
 pub unsafe fn mdb_alloc_props() -> *mut MdbProperties {
-    g_malloc0(std::mem::size_of::<MdbProperties>()) as *mut MdbProperties
+    g_new0::<MdbProperties>()
 }
 
 /// static MdbProperties *mdb_read_props(MdbHandle *mdb, GPtrArray *names, gchar *kkd, int len)
@@ -170,7 +170,7 @@ unsafe fn mdb_read_props(
             let slice = std::slice::from_raw_parts(src, n);
             rust_string_to_c(&String::from_utf8_lossy(slice))
         };
-        let name = g_ptr_array_index(names, elem as usize) as *mut gchar;
+        let name = g_ptr_array_item::<gchar>(names, elem as usize);
         if mdb_get_option(MDB_DEBUG_PROPS as std::os::raw::c_ulong) != 0 {
             eprint!("{:02} ", i);
             i += 1;

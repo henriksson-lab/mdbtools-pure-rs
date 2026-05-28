@@ -49,6 +49,11 @@ unsafe fn r_strcpy(dst: *mut c_char, src: *const c_char) {
     r_strcpy_bytes(dst_slice, src_cstr);
 }
 
+#[inline]
+unsafe fn cstr_len(p: *const c_char) -> usize {
+    CStr::from_ptr(p).to_bytes().len()
+}
+
 /// snprintf for the trivial `"%s"` case — copy `src` into `dst` truncating to
 /// `dst.len() - 1` bytes, NUL-terminating. Returns the would-be full length
 /// per libc snprintf semantics.
@@ -818,7 +823,7 @@ pub unsafe fn SQLBindParameter(
 pub unsafe fn SQLAllocConnect(henv: SQLHENV, phdbc: *mut SQLHDBC) -> SQLRETURN {
     TRACE!("SQLAllocConnect");
     let env: *mut _henv = henv as *mut _henv;
-    let dbc: *mut _hdbc = g_malloc0(std::mem::size_of::<_hdbc>()) as *mut _hdbc;
+    let dbc: *mut _hdbc = g_new0::<_hdbc>();
     {
         let d: &mut _hdbc = &mut *dbc;
         d.henv = env;
@@ -840,7 +845,7 @@ pub unsafe fn SQLAllocConnect(henv: SQLHENV, phdbc: *mut SQLHDBC) -> SQLRETURN {
 /// SQLRETURN SQL_API SQLAllocEnv(SQLHENV *phenv);
 pub unsafe fn SQLAllocEnv(phenv: *mut SQLHENV) -> SQLRETURN {
     TRACE!("SQLAllocEnv");
-    let env: *mut _henv = g_malloc0(std::mem::size_of::<_henv>()) as *mut _henv;
+    let env: *mut _henv = g_new0::<_henv>();
     (*env).connections = g_ptr_array_new();
     *phenv = env as SQLHENV;
     SQL_SUCCESS
@@ -850,7 +855,7 @@ pub unsafe fn SQLAllocEnv(phenv: *mut SQLHENV) -> SQLRETURN {
 pub unsafe fn SQLAllocStmt(hdbc: SQLHDBC, phstmt: *mut SQLHSTMT) -> SQLRETURN {
     TRACE!("SQLAllocStmt");
     let dbc: *mut _hdbc = hdbc as *mut _hdbc;
-    let stmt: *mut _hstmt = g_malloc0(std::mem::size_of::<_hstmt>()) as *mut _hstmt;
+    let stmt: *mut _hstmt = g_new0::<_hstmt>();
     {
         let s: &mut _hstmt = &mut *stmt;
         s.hdbc = dbc;
@@ -915,8 +920,7 @@ pub unsafe fn SQLBindCol(
         c.varaddr = rgbValue as *mut c_char;
     } else {
         /* didn't find it create a new one */
-        let newitem: *mut _sql_bind_info =
-            g_malloc0(std::mem::size_of::<_sql_bind_info>()) as *mut _sql_bind_info;
+        let newitem: *mut _sql_bind_info = g_new0::<_sql_bind_info>();
         {
             let n: &mut _sql_bind_info = &mut *newitem;
             n.column_number = icol as c_int;
@@ -1000,13 +1004,13 @@ pub unsafe fn SQLDescribeCol(
         return SQL_ERROR;
     }
     let sqlcol: &MdbSQLColumn =
-        &*(g_ptr_array_index(sql_ref.columns, (icol - 1) as usize) as *const MdbSQLColumn);
+        &*g_ptr_array_item::<MdbSQLColumn>(sql_ref.columns, (icol - 1) as usize);
     let table: *mut MdbTableDef = sql_ref.cur_table;
     let table_ref: &MdbTableDef = &*table;
     let mut col: *mut MdbColumn = std::ptr::null_mut();
     let mut i: c_int = 0;
     while (i as c_uint) < table_ref.num_cols {
-        col = g_ptr_array_index(table_ref.columns, i as usize) as *mut MdbColumn;
+        col = g_ptr_array_item::<MdbColumn>(table_ref.columns, i as usize);
         if g_ascii_strcasecmp(sqlcol.name, (*col).name().as_ptr()) == 0 {
             break;
         }
@@ -1023,7 +1027,7 @@ pub unsafe fn SQLDescribeCol(
 
     let mut ret: SQLRETURN = SQL_SUCCESS;
     if !pcbColName.is_null() {
-        *pcbColName = CStr::from_ptr(sqlcol.name).to_bytes().len() as SQLSMALLINT;
+        *pcbColName = cstr_len(sqlcol.name) as SQLSMALLINT;
     }
     if !szColName.is_null() {
         if cbColNameMax < 0 {
@@ -1085,13 +1089,13 @@ pub unsafe fn SQLColAttributes(
 
     /* find the column */
     let sqlcol: &MdbSQLColumn =
-        &*(g_ptr_array_index(sql_ref.columns, (icol - 1) as usize) as *const MdbSQLColumn);
+        &*g_ptr_array_item::<MdbSQLColumn>(sql_ref.columns, (icol - 1) as usize);
     let table: *mut MdbTableDef = sql_ref.cur_table;
     let table_ref: &MdbTableDef = &*table;
     let mut col: *mut MdbColumn = std::ptr::null_mut();
     let mut i: c_int = 0;
     while (i as c_uint) < table_ref.num_cols {
-        col = g_ptr_array_index(table_ref.columns, i as usize) as *mut MdbColumn;
+        col = g_ptr_array_item::<MdbColumn>(table_ref.columns, i as usize);
         if g_ascii_strcasecmp(sqlcol.name, (*col).name().as_ptr()) == 0 {
             break;
         }
@@ -1160,7 +1164,10 @@ pub unsafe fn SQLDisconnect(hdbc: SQLHDBC) -> SQLRETURN {
     let sqlconn = (*dbc).sqlconn;
     // Automatically close all statements:
     while (*statements).len != 0 {
-        SQLFreeStmt(g_ptr_array_index(statements, 0) as SQLHSTMT, SQL_DROP);
+        SQLFreeStmt(
+            g_ptr_array_item::<c_void>(statements, 0) as SQLHSTMT,
+            SQL_DROP,
+        );
     }
     mdb_sql_close(sqlconn);
 
@@ -1500,8 +1507,8 @@ pub unsafe fn SQLColumns(
     let sql: *mut MdbSQL = (*stmt).sql;
     let mdb: *mut MdbHandle = (*sql).mdb;
     let ttable: *mut MdbTableDef;
-    let mut fields: [MdbField; 18] = std::mem::zeroed();
-    let mut row_buffer: [c_uchar; MDB_PGSIZE] = std::mem::zeroed();
+    let mut fields: [MdbField; 18] = std::array::from_fn(|_| MdbField::default());
+    let mut row_buffer: [c_uchar; MDB_PGSIZE] = [0; MDB_PGSIZE];
     let mut row_size: c_int;
     let mut entry: *mut MdbCatalogEntry;
     let mut table: *mut MdbTableDef;
@@ -1509,9 +1516,9 @@ pub unsafe fn SQLColumns(
     let mut ts2: c_uint;
     let mut ts3: c_uint;
     let mut ts5: c_uint;
-    let mut t2: [c_uchar; MDB_BIND_SIZE] = std::mem::zeroed();
-    let mut t3: [c_uchar; MDB_BIND_SIZE] = std::mem::zeroed();
-    let mut t5: [c_uchar; MDB_BIND_SIZE] = std::mem::zeroed();
+    let mut t2: [c_uchar; MDB_BIND_SIZE] = [0; MDB_BIND_SIZE];
+    let mut t3: [c_uchar; MDB_BIND_SIZE] = [0; MDB_BIND_SIZE];
+    let mut t5: [c_uchar; MDB_BIND_SIZE] = [0; MDB_BIND_SIZE];
     let mut nullable: SQLSMALLINT; /* SQL_NULLABLE or SQL_NO_NULLS */
     let mut datatype: SQLSMALLINT; /* For datetime, use concise data type */
     let mut sqldatatype: SQLSMALLINT; /* For datetime, use nonconcise data type */
@@ -1689,7 +1696,7 @@ pub unsafe fn SQLColumns(
     let num_catalog = (*mdb).num_catalog;
     let catalog = (*mdb).catalog;
     for i in 0..num_catalog {
-        entry = g_ptr_array_index(catalog, i as usize) as *mut MdbCatalogEntry;
+        entry = g_ptr_array_item::<MdbCatalogEntry>(catalog, i as usize);
         /* TODO: Do more advanced matching */
         {
             let e: &MdbCatalogEntry = &*entry;
@@ -1714,7 +1721,7 @@ pub unsafe fn SQLColumns(
         let table_columns = (*table).columns;
         let table_name_ptr = (*table).name().as_ptr();
         for j in 0..num_cols {
-            col = g_ptr_array_index(table_columns, j as usize) as *mut MdbColumn;
+            col = g_ptr_array_item::<MdbColumn>(table_columns, j as usize);
 
             ts2 = mdb_ascii2unicode(
                 mdb,
@@ -1816,13 +1823,13 @@ pub unsafe fn SQLGetData(
     }
 
     let sqlcol: &MdbSQLColumn =
-        &*(g_ptr_array_index(sql_ref.columns, (icol - 1) as usize) as *const MdbSQLColumn);
+        &*g_ptr_array_item::<MdbSQLColumn>(sql_ref.columns, (icol - 1) as usize);
     let table: *mut MdbTableDef = sql_ref.cur_table;
     let table_ref: &MdbTableDef = &*table;
     let mut col: *mut MdbColumn = std::ptr::null_mut();
     let mut i: c_int = 0;
     while (i as c_uint) < table_ref.num_cols {
-        col = g_ptr_array_index(table_ref.columns, i as usize) as *mut MdbColumn;
+        col = g_ptr_array_item::<MdbColumn>(table_ref.columns, i as usize);
         if g_ascii_strcasecmp(sqlcol.name, (*col).name().as_ptr()) == 0 {
             break;
         }
@@ -2089,23 +2096,25 @@ pub unsafe fn SQLGetData(
             );
 
             if mdb_col_is_shortdate(col) != 0 {
-                let mut sql_dt: DATE_STRUCT = std::mem::zeroed();
-                sql_dt.year = (tmp_t.tm_year + 1900) as SQLSMALLINT;
-                sql_dt.month = (tmp_t.tm_mon + 1) as SQLUSMALLINT;
-                sql_dt.day = tmp_t.tm_mday as SQLUSMALLINT;
+                let sql_dt = DATE_STRUCT {
+                    year: (tmp_t.tm_year + 1900) as SQLSMALLINT,
+                    month: (tmp_t.tm_mon + 1) as SQLUSMALLINT,
+                    day: tmp_t.tm_mday as SQLUSMALLINT,
+                };
                 *(rgbValue as *mut DATE_STRUCT) = sql_dt;
                 if !pcbValue.is_null() {
                     *pcbValue = std::mem::size_of::<DATE_STRUCT>() as SQLLEN;
                 }
             } else {
-                let mut sql_ts: TIMESTAMP_STRUCT = std::mem::zeroed();
-                sql_ts.year = (tmp_t.tm_year + 1900) as SQLSMALLINT;
-                sql_ts.month = (tmp_t.tm_mon + 1) as SQLUSMALLINT;
-                sql_ts.day = tmp_t.tm_mday as SQLUSMALLINT;
-                sql_ts.hour = tmp_t.tm_hour as SQLUSMALLINT;
-                sql_ts.minute = tmp_t.tm_min as SQLUSMALLINT;
-                sql_ts.second = tmp_t.tm_sec as SQLUSMALLINT;
-                sql_ts.fraction = 0;
+                let sql_ts = TIMESTAMP_STRUCT {
+                    year: (tmp_t.tm_year + 1900) as SQLSMALLINT,
+                    month: (tmp_t.tm_mon + 1) as SQLUSMALLINT,
+                    day: tmp_t.tm_mday as SQLUSMALLINT,
+                    hour: tmp_t.tm_hour as SQLUSMALLINT,
+                    minute: tmp_t.tm_min as SQLUSMALLINT,
+                    second: tmp_t.tm_sec as SQLUSMALLINT,
+                    fraction: 0,
+                };
 
                 *(rgbValue as *mut TIMESTAMP_STRUCT) = sql_ts;
                 if !pcbValue.is_null() {
@@ -2206,7 +2215,7 @@ unsafe fn get_data_to_c_char(
             (*col).cur_value_len,
         );
     }
-    let mut len: usize = CStr::from_ptr(str_).to_bytes().len();
+    let mut len: usize = cstr_len(str_);
     let mut charsize: usize = 1;
     if fCType == SQL_C_WCHAR {
         charsize = std::mem::size_of::<SQLWCHAR>();
@@ -2543,18 +2552,18 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
     let sql: *mut MdbSQL = (*stmt).sql;
     let mdb: *mut MdbHandle = (*sql).mdb;
     let mut row_size: c_int;
-    let mut row_buffer: [c_uchar; MDB_PGSIZE] = std::mem::zeroed();
+    let mut row_buffer: [c_uchar; MDB_PGSIZE] = [0; MDB_PGSIZE];
     let mut ts0: c_uint;
     let mut ts3: c_uint;
     let mut ts4: c_uint;
     let mut ts5: c_uint;
     let mut ts12: c_uint;
-    let mut t0: [c_uchar; MDB_BIND_SIZE] = std::mem::zeroed();
-    let mut t3: [c_uchar; MDB_BIND_SIZE] = std::mem::zeroed();
-    let mut t4: [c_uchar; MDB_BIND_SIZE] = std::mem::zeroed();
-    let mut t5: [c_uchar; MDB_BIND_SIZE] = std::mem::zeroed();
-    let mut t12: [c_uchar; MDB_BIND_SIZE] = std::mem::zeroed();
-    let mut fields: [MdbField; NUM_TYPE_INFO_COLS] = std::mem::zeroed();
+    let mut t0: [c_uchar; MDB_BIND_SIZE] = [0; MDB_BIND_SIZE];
+    let mut t3: [c_uchar; MDB_BIND_SIZE] = [0; MDB_BIND_SIZE];
+    let mut t4: [c_uchar; MDB_BIND_SIZE] = [0; MDB_BIND_SIZE];
+    let mut t5: [c_uchar; MDB_BIND_SIZE] = [0; MDB_BIND_SIZE];
+    let mut t12: [c_uchar; MDB_BIND_SIZE] = [0; MDB_BIND_SIZE];
+    let mut fields: [MdbField; NUM_TYPE_INFO_COLS] = std::array::from_fn(|_| MdbField::default());
 
     TRACE!("SQLGetTypeInfo");
 
@@ -2934,9 +2943,9 @@ pub unsafe fn SQLTables(
     let sql: *mut MdbSQL = (*stmt).sql;
     let mdb: *mut MdbHandle = (*sql).mdb;
     let ttable: *mut MdbTableDef;
-    let mut fields: [MdbField; 5] = std::mem::zeroed();
+    let mut fields: [MdbField; 5] = std::array::from_fn(|_| MdbField::default());
     let mut entry: *mut MdbCatalogEntry;
-    let mut row_buffer: [c_uchar; MDB_PGSIZE] = std::mem::zeroed();
+    let mut row_buffer: [c_uchar; MDB_PGSIZE] = [0; MDB_PGSIZE];
     let table_types: [*const c_char; 3] = [
         c"TABLE".as_ptr(),
         c"SYSTEM TABLE".as_ptr(),
@@ -2946,8 +2955,8 @@ pub unsafe fn SQLTables(
     let mut ttype: c_uint;
     let mut ts2: c_uint;
     let mut ts3: c_uint;
-    let mut t2: [c_uchar; MDB_BIND_SIZE] = std::mem::zeroed();
-    let mut t3: [c_uchar; MDB_BIND_SIZE] = std::mem::zeroed();
+    let mut t2: [c_uchar; MDB_BIND_SIZE] = [0; MDB_BIND_SIZE];
+    let mut t3: [c_uchar; MDB_BIND_SIZE] = [0; MDB_BIND_SIZE];
 
     TRACE!("SQLTables");
 
@@ -3005,7 +3014,7 @@ pub unsafe fn SQLTables(
     let num_catalog = (*mdb).num_catalog;
     let catalog = (*mdb).catalog;
     for i in 0..num_catalog {
-        entry = g_ptr_array_index(catalog, i as usize) as *mut MdbCatalogEntry;
+        entry = g_ptr_array_item::<MdbCatalogEntry>(catalog, i as usize);
         let entry_ref: &MdbCatalogEntry = &*entry;
 
         if mdb_is_user_table(entry) != 0 {
@@ -3067,7 +3076,7 @@ pub unsafe fn SQLDataSources(
 
 /// static int _odbc_fix_literals(struct _hstmt *stmt);
 unsafe fn _odbc_fix_literals(stmt: &mut _hstmt) -> c_int {
-    let mut tmp: [c_char; 4096] = std::mem::zeroed();
+    let mut tmp: [c_char; 4096] = [0; 4096];
     let mut s: *mut c_char;
     let mut d: *mut c_char;
     let mut p: *mut c_char;
@@ -3128,7 +3137,7 @@ unsafe fn _odbc_get_string_size(size: c_int, str_: *mut SQLCHAR) -> c_int {
         return 0;
     }
     if size == SQL_NTS {
-        return CStr::from_ptr(str_ as *const c_char).to_bytes().len() as c_int;
+        return cstr_len(str_ as *const c_char) as c_int;
     } else {
         return size;
     }

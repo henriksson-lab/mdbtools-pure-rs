@@ -124,7 +124,7 @@ unsafe fn mdb_is_col_indexed(table: &MdbTableDef, colnum: c_int) -> c_int {
     let mut idx: *mut MdbIndex;
 
     for i in 0..table.num_idxs {
-        idx = g_ptr_array_index(table.indices, i as usize) as *mut MdbIndex;
+        idx = g_ptr_array_item::<MdbIndex>(table.indices, i as usize);
         for j in 0..(*idx).num_keys {
             if (*idx).key_col_num[j as usize] as c_int == colnum {
                 return 1;
@@ -296,7 +296,7 @@ pub unsafe fn mdb_crack_row(
         let byte_num: c_uint;
         let bit_num: c_uint;
         let col_start: c_uint;
-        col = g_ptr_array_index((*table).columns, i as usize) as *mut MdbColumn;
+        col = g_ptr_array_item::<MdbColumn>((*table).columns, i as usize);
         (*fields.add(i as usize)).colnum = i as c_int;
         (*fields.add(i as usize)).is_fixed = (*col).is_fixed;
         byte_num = ((*col).col_num / 8) as c_uint;
@@ -568,8 +568,7 @@ pub unsafe fn mdb_pack_row(
 ) -> c_int {
     if (*table).is_temp_table != 0 {
         for i in 0..num_fields {
-            let c: *mut MdbColumn =
-                g_ptr_array_index((*table).columns, i as usize) as *mut MdbColumn;
+            let c: *mut MdbColumn = g_ptr_array_item::<MdbColumn>((*table).columns, i as usize);
             (*fields.add(i as usize)).is_null = if !(*fields.add(i as usize)).value.is_null() {
                 0
             } else {
@@ -652,7 +651,7 @@ pub unsafe fn mdb_update_indexes(
     let indices: *mut GPtrArray = (*table).indices;
 
     for i in 0..num_idxs {
-        let idx: *mut MdbIndex = g_ptr_array_index(indices, i as usize) as *mut MdbIndex;
+        let idx: *mut MdbIndex = g_ptr_array_item::<MdbIndex>(indices, i as usize);
         let idx_ref: &MdbIndex = &*idx;
         mdb_debug!(
             MDB_DEBUG_WRITE,
@@ -675,7 +674,7 @@ pub unsafe fn mdb_init_index_chain(table: *mut MdbTableDef, idx: *mut MdbIndex) 
     let mdb: *mut MdbHandle = (*table.entry).mdb;
 
     table.scan_idx = idx;
-    table.chain = g_malloc0(std::mem::size_of::<MdbIndexChain>()) as *mut MdbIndexChain;
+    table.chain = g_new0::<MdbIndexChain>();
     table.mdbidx = mdb_clone_handle(mdb);
     mdb_read_pg(
         table.mdbidx,
@@ -700,7 +699,7 @@ pub unsafe fn mdb_update_index(
     let mdb: *mut MdbHandle = (*(*table).entry).mdb;
     /*int idx_xref[16];*/
     let chain: *mut MdbIndexChain;
-    let mut idx_fields: [MdbField; 10] = std::mem::zeroed();
+    let mut idx_fields: [MdbField; 10] = std::array::from_fn(|_| MdbField::default());
 
     for i in 0..idx_ref.num_keys {
         for j in 0..num_fields {
@@ -712,7 +711,7 @@ pub unsafe fn mdb_update_index(
         }
     }
 
-    chain = g_malloc0(std::mem::size_of::<MdbIndexChain>()) as *mut MdbIndexChain;
+    chain = g_new0::<MdbIndexChain>();
 
     mdb_index_find_row(mdb, idx, chain, pgnum, rownum);
     //printf("chain depth = %d\n", chain->cur_depth);
@@ -805,7 +804,7 @@ pub unsafe fn mdb_add_row_to_pg(
             new_pg = mdb_new_data_pg(entry);
             g_ptr_array_add(pages, new_pg);
         } else {
-            new_pg = g_ptr_array_index(pages, ((*pages).len - 1) as usize) as *mut c_void;
+            new_pg = g_ptr_array_item::<c_void>(pages, ((*pages).len - 1) as usize);
             if mdb_get_int16(new_pg, 2) < new_row_size + 2 {
                 new_pg = mdb_new_data_pg(entry);
                 g_ptr_array_add(pages, new_pg);
@@ -894,7 +893,7 @@ pub unsafe fn mdb_update_row(table: *mut MdbTableDef) -> c_int {
     let mut col: *mut MdbColumn;
     let entry: *mut MdbCatalogEntry = (*table).entry;
     let mdb: *mut MdbHandle = (*entry).mdb;
-    let mut fields: [MdbField; 256] = std::mem::zeroed();
+    let mut fields: [MdbField; 256] = std::array::from_fn(|_| MdbField::default());
     let mut row_buffer: [c_uchar; 4096] = [0; 4096];
     let mut old_row_size: usize = 0;
     let new_row_size: usize;
@@ -931,7 +930,7 @@ pub unsafe fn mdb_update_row(table: *mut MdbTableDef) -> c_int {
     }
 
     for i in 0..(*table).num_cols {
-        col = g_ptr_array_index((*table).columns, i as usize) as *mut MdbColumn;
+        col = g_ptr_array_item::<MdbColumn>((*table).columns, i as usize);
         if !(*col).bind_ptr.is_null() && mdb_is_col_indexed(&*table, i as c_int) != 0 {
             eprintln!("Attempting to update column that is part of an index");
             return 0;
@@ -950,7 +949,7 @@ pub unsafe fn mdb_update_row(table: *mut MdbTableDef) -> c_int {
         } */
     }
     for i in 0..(*table).num_cols {
-        col = g_ptr_array_index((*table).columns, i as usize) as *mut MdbColumn;
+        col = g_ptr_array_item::<MdbColumn>((*table).columns, i as usize);
         if !(*col).bind_ptr.is_null() {
             fields[i as usize].value = (*col).bind_ptr;
             fields[i as usize].siz = *(*col).len_ptr;
@@ -1111,7 +1110,7 @@ unsafe fn mdb_add_row_to_leaf_pg(
         return 0;
     }
     keycol = (*idx).key_col_num[0] as c_int;
-    col = g_ptr_array_index((*table).columns, (keycol - 1) as usize) as *mut MdbColumn;
+    col = g_ptr_array_item::<MdbColumn>((*table).columns, (keycol - 1) as usize);
     if (*col).is_fixed == 0 {
         eprintln!("variable length key columns not yet supported, aborting");
         return 0;

@@ -10,11 +10,11 @@ use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_void};
 
 use crate::libmdb::data::*;
-use crate::libmdb::fakeglib::*;
+use crate::libmdb::fakeglib::{gchar, GPtrArray};
 use crate::libmdb::props::*;
 use crate::mdbtools::*;
 use crate::safe::Db;
-use crate::tools::util::GPtr;
+use crate::tools::util::{g_ptr_array_items, GPtr};
 
 /// `#define MDB_FULL_VERSION "@PACKAGE@ v@VERSION@"` -> "mdbtools v1.0.1"
 const MDB_FULL_VERSION: &str = "mdbtools v1.0.1";
@@ -74,6 +74,7 @@ pub fn run(args: Args) -> i32 {
             return 1;
         };
         let table = table_owner.as_raw();
+        let columns: Vec<*mut MdbColumn> = table_owner.columns().map(|col| col.as_raw()).collect();
         mdb_rewind_table(table);
 
         let bind_size = (*mdb).bind_size;
@@ -109,8 +110,7 @@ pub fn run(args: Args) -> i32 {
         }
 
         if found != 0 {
-            let columns = (*table).columns;
-            let col = g_ptr_array_index(columns, (col_num - 1) as usize) as *mut MdbColumn;
+            let col = columns[(col_num - 1) as usize];
             let mut size: usize = 0;
             let kkd = GPtr::from_raw(mdb_ole_read_full(mdb, col, &mut size));
             if size != 0 {
@@ -137,9 +137,11 @@ unsafe fn dump_kkd(mdb: *mut MdbHandle, kkd: *mut c_void, len: usize) {
     }
     let stdout = std::io::stdout();
     let mut lock = stdout.lock();
-    let aprops_len = (*aprops).len;
-    for i in 0..aprops_len {
-        let props = g_ptr_array_index(aprops, i as usize) as *mut MdbProperties;
+    for props in props_array(aprops) {
         mdb_dump_props(props, &mut lock, 1);
     }
+}
+
+unsafe fn props_array(aprops: *mut GPtrArray) -> impl Iterator<Item = *mut MdbProperties> {
+    g_ptr_array_items(aprops, (*aprops).len as usize).into_iter()
 }

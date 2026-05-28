@@ -70,7 +70,7 @@ pub unsafe fn mdb_fill_temp_field(
 /// MdbTableDef *mdb_create_temp_table(MdbHandle *mdb, char *name)
 pub unsafe fn mdb_create_temp_table(mdb: *mut MdbHandle, name: *mut c_char) -> *mut MdbTableDef {
     /* dummy up a catalog entry */
-    let entry = g_malloc0(std::mem::size_of::<MdbCatalogEntry>()) as *mut MdbCatalogEntry;
+    let entry = g_new0::<MdbCatalogEntry>();
     {
         let entry_ref = &mut *entry;
         entry_ref.mdb = mdb;
@@ -114,7 +114,7 @@ pub unsafe fn mdb_temp_columns_end(table: *mut MdbTableDef) {
     let mut start: c_uint = 0;
 
     for i in 0..table.num_cols {
-        let col = &mut *(g_ptr_array_index(table.columns, i as usize) as *mut MdbColumn);
+        let col = &mut *g_ptr_array_item::<MdbColumn>(table.columns, i as usize);
         if col.is_fixed != 0 {
             col.fixed_offset = start as c_int;
             start += col.col_size as c_uint;

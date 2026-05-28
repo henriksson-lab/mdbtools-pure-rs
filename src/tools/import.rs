@@ -13,6 +13,7 @@ use crate::libmdb::index::*;
 use crate::libmdb::write::*;
 use crate::mdbtools::*;
 use crate::safe::Db;
+use crate::tools::util::cstr_len;
 
 const MAX_ROW_SIZE: usize = 4096;
 
@@ -122,7 +123,7 @@ pub fn run(args: Args) -> i32 {
         let row: c_int = 1; // Mirrors the original, which reports a constant row number.
         let table_num_cols = (*table).num_cols;
         let mut field_storage: Vec<MdbField> = Vec::with_capacity(table_num_cols as usize);
-        field_storage.resize_with(table_num_cols as usize, || std::mem::zeroed());
+        field_storage.resize_with(table_num_cols as usize, MdbField::default);
         let fields = field_storage.as_mut_ptr();
 
         loop {
@@ -160,7 +161,7 @@ pub fn run(args: Args) -> i32 {
 
 fn reset_fields(fields: &mut [MdbField]) {
     for field in fields {
-        *field = unsafe { std::mem::zeroed() };
+        *field = MdbField::default();
     }
 }
 
@@ -252,8 +253,6 @@ unsafe fn convert_field(
     field: *mut MdbField,
     values: &mut Vec<Box<[u8]>>,
 ) -> c_int {
-    let mut any: MdbAny = std::mem::zeroed();
-
     let col_ref: &MdbColumn = &*col;
     let field_ref: &mut MdbField = &mut *field;
     field_ref.colnum = col_ref.col_num;
@@ -271,37 +270,37 @@ unsafe fn convert_field(
         MDB_BYTE => {
             let s_bytes = CStr::from_ptr(s).to_bytes_with_nul();
             let (v, end) = strtol_hex(s_bytes);
-            any.i = v as c_int;
+            let int_value = v as c_int;
             if s_bytes[end] != 0 {
                 return 1;
             }
             let size = mdb_col_fixed_size(col);
             let mut bytes = vec![0u8; size as usize];
-            bytes[0] = any.i as std::os::raw::c_uchar;
+            bytes[0] = int_value as std::os::raw::c_uchar;
             push_field_value(field_ref, values, bytes, size);
         }
         MDB_INT => {
             let s_bytes = CStr::from_ptr(s).to_bytes_with_nul();
             let (v, end) = strtol_hex(s_bytes);
-            any.i = v as c_int;
+            let int_value = v as c_int;
             if s_bytes[end] != 0 {
                 return 1;
             }
             let size = mdb_col_fixed_size(col);
             let mut bytes = vec![0u8; size as usize];
-            mdb_put_int16(bytes.as_mut_ptr() as *mut c_void, 0, any.i as guint32);
+            mdb_put_int16(bytes.as_mut_ptr() as *mut c_void, 0, int_value as guint32);
             push_field_value(field_ref, values, bytes, size);
         }
         MDB_LONGINT => {
             let s_bytes = CStr::from_ptr(s).to_bytes_with_nul();
             let (v, end) = strtol_hex(s_bytes);
-            any.i = v as c_int;
+            let int_value = v as c_int;
             if s_bytes[end] != 0 {
                 return 1;
             }
             let size = mdb_col_fixed_size(col);
             let mut bytes = vec![0u8; size as usize];
-            mdb_put_int32(bytes.as_mut_ptr() as *mut c_void, 0, any.i as guint32);
+            mdb_put_int32(bytes.as_mut_ptr() as *mut c_void, 0, int_value as guint32);
             push_field_value(field_ref, values, bytes, size);
         }
         MDB_BOOL => {
@@ -347,7 +346,7 @@ unsafe fn prep_row(
         if s.is_null() {
             break;
         }
-        let slen = CStr::from_ptr(s).to_bytes().len();
+        let slen = cstr_len(s);
         if slen == 0 {
             i += 1;
             continue;

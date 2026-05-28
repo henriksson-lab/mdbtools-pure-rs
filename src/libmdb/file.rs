@@ -150,7 +150,7 @@ unsafe fn mdb_find_file(file_name: *const c_char) -> *mut c_char {
 
 /// static MdbHandle *mdb_handle_from_stream(FILE *stream, MdbFileFlags flags)
 unsafe fn mdb_handle_from_stream(stream: *mut MdbStream, flags: MdbFileFlags) -> *mut MdbHandle {
-    let mdb = g_malloc0(std::mem::size_of::<MdbHandle>()) as *mut MdbHandle;
+    let mdb = g_new0::<MdbHandle>();
     mdb_set_default_backend(mdb, c"access".as_ptr());
     mdb_set_date_fmt(mdb, c"%x %X".as_ptr());
     mdb_set_shortdate_fmt(mdb, c"%x".as_ptr());
@@ -164,7 +164,7 @@ unsafe fn mdb_handle_from_stream(stream: *mut MdbStream, flags: MdbFileFlags) ->
 
     /* need something to bootstrap with, reassign after page 0 is read */
     (*mdb).fmt = &MdbJet3Constants;
-    (*mdb).f = g_malloc0(std::mem::size_of::<MdbFile>()) as *mut MdbFile;
+    (*mdb).f = g_new0::<MdbFile>();
     (*(*mdb).f).refs = 1;
     (*(*mdb).f).stream = stream;
     if (flags as c_int) & (MdbFileFlags::MDB_WRITABLE as c_int) != 0 {
@@ -347,7 +347,7 @@ pub unsafe fn mdb_clone_handle(mdb: *mut MdbHandle) -> *mut MdbHandle {
 
     (*newmdb).catalog = g_ptr_array_new();
     for i in 0..(*mdb).num_catalog {
-        let entry = g_ptr_array_index((*mdb).catalog, i as usize) as *mut MdbCatalogEntry;
+        let entry = g_ptr_array_item::<MdbCatalogEntry>((*mdb).catalog, i as usize);
         let data = g_memdup2(
             entry as *const c_void,
             std::mem::size_of::<MdbCatalogEntry>(),

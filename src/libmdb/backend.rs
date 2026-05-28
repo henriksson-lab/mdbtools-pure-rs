@@ -1495,7 +1495,7 @@ unsafe fn mdb_print_pk_if_sqlite(outfile: &mut dyn Write, table: *mut MdbTableDe
     let t = &*table;
     let quote_schema_name = (*(*mdb).default_backend).quote_schema_name.unwrap();
     for i in 0..t.num_idxs {
-        let idx = g_ptr_array_index(t.indices, i as usize) as *mut MdbIndex;
+        let idx = g_ptr_array_item::<MdbIndex>(t.indices, i as usize);
         let idx_ref = &*idx;
         if idx_ref.index_type == 1 {
             let _ = write!(outfile, "\t, PRIMARY KEY (");
@@ -1503,9 +1503,10 @@ unsafe fn mdb_print_pk_if_sqlite(outfile: &mut dyn Write, table: *mut MdbTableDe
                 if j != 0 {
                     let _ = write!(outfile, ", ");
                 }
-                let col =
-                    g_ptr_array_index(t.columns, (idx_ref.key_col_num[j as usize] - 1) as usize)
-                        as *mut MdbColumn;
+                let col = g_ptr_array_item::<MdbColumn>(
+                    t.columns,
+                    (idx_ref.key_col_num[j as usize] - 1) as usize,
+                );
                 let mut quoted_name = quote_schema_name(ptr::null(), (*col).name().as_ptr());
                 quoted_name = mdb_normalise_and_replace(mdb, &mut quoted_name);
                 write_cstr(outfile, quoted_name);
@@ -1560,7 +1561,7 @@ unsafe fn mdb_print_indexes(
     quoted_table_name = normalise_case(quoted_table_name);
 
     for i in 0..t.num_idxs {
-        let idx = g_ptr_array_index(t.indices, i as usize) as *mut MdbIndex;
+        let idx = g_ptr_array_item::<MdbIndex>(t.indices, i as usize);
         let idx_ref = &*idx;
         if idx_ref.index_type == 2 {
             continue;
@@ -1643,8 +1644,10 @@ unsafe fn mdb_print_indexes(
             if j != 0 {
                 let _ = write!(outfile, ", ");
             }
-            let col = g_ptr_array_index(t.columns, (idx_ref.key_col_num[j as usize] - 1) as usize)
-                as *mut MdbColumn;
+            let col = g_ptr_array_item::<MdbColumn>(
+                t.columns,
+                (idx_ref.key_col_num[j as usize] - 1) as usize,
+            );
             let mut quoted_name = quote_schema_name(ptr::null(), (*col).name().as_ptr());
             quoted_name = mdb_normalise_and_replace(mdb, &mut quoted_name);
             write_cstr(outfile, quoted_name);
@@ -2005,7 +2008,7 @@ unsafe fn generate_table_schema(
     let columns = (*table).columns;
     /* loop over the columns, dumping the names and types */
     for i in 0..num_cols {
-        col = g_ptr_array_index(columns, i as usize) as *mut MdbColumn;
+        col = g_ptr_array_item::<MdbColumn>(columns, i as usize);
         let c = &*col;
 
         quoted_name = ((*backend_ptr).quote_schema_name.unwrap())(ptr::null(), c.name().as_ptr());
@@ -2137,7 +2140,7 @@ unsafe fn generate_table_schema(
 
     /* Add the constraints on columns */
     for i in 0..num_cols {
-        col = g_ptr_array_index(columns, i as usize) as *mut MdbColumn;
+        col = g_ptr_array_item::<MdbColumn>(columns, i as usize);
         let c = &*col;
         let props = c.props;
         if props.is_null() {
@@ -2244,7 +2247,7 @@ pub unsafe fn mdb_print_schema(
     let num_catalog = (*mdb).num_catalog;
     let catalog = (*mdb).catalog;
     for i in 0..num_catalog {
-        entry = g_ptr_array_index(catalog, i as usize) as *mut MdbCatalogEntry;
+        entry = g_ptr_array_item::<MdbCatalogEntry>(catalog, i as usize);
         let e = &*entry;
         if e.object_type == MDB_TABLE {
             if (!tabname.is_null() && cstr_eq(e.name(), CStr::from_ptr(tabname)))

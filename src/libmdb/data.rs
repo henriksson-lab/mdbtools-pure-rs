@@ -160,7 +160,7 @@ pub unsafe fn mdb_bind_column(
     col_num -= 1;
 
     if col_num >= 0 && col_num < t.num_cols as c_int {
-        col = g_ptr_array_index(t.columns, col_num as usize) as *mut MdbColumn;
+        col = g_ptr_array_item::<MdbColumn>(t.columns, col_num as usize);
 
         if !col.is_null() {
             let c = &mut *col;
@@ -193,7 +193,7 @@ pub unsafe fn mdb_bind_column_by_name(
     }
 
     for i in 0..t.num_cols {
-        let col = g_ptr_array_index(t.columns, i as usize) as *mut MdbColumn;
+        let col = g_ptr_array_item::<MdbColumn>(t.columns, i as usize);
         let c = &mut *col;
         if ascii_str_eq_ignore_case(c.name(), CStr::from_ptr(col_name)) {
             col_num = i as c_int + 1;
@@ -467,7 +467,7 @@ pub unsafe fn mdb_read_row(table: *mut MdbTableDef, row: c_uint) -> c_int {
         return 0;
     }
 
-    fields = g_malloc(std::mem::size_of::<MdbField>() * num_cols as usize) as *mut MdbField;
+    fields = g_new_array::<MdbField>(num_cols as usize);
 
     num_fields = mdb_crack_row(table, row_start, row_size, fields);
     if num_fields < 0 || mdb_test_sargs(table, fields, num_fields) == 0 {
@@ -479,7 +479,7 @@ pub unsafe fn mdb_read_row(table: *mut MdbTableDef, row: c_uint) -> c_int {
     /* use num_cols instead of num_fields -- bsb 03/04/02 */
     for i in 0..num_cols {
         let f = &*fields.add(i as usize);
-        col = g_ptr_array_index(columns, f.colnum as usize) as *mut MdbColumn;
+        col = g_ptr_array_item::<MdbColumn>(columns, f.colnum as usize);
         _mdb_attempt_bind(mdb, col, f.is_null, f.start, f.siz);
     }
 
@@ -612,7 +612,7 @@ pub unsafe fn mdb_fetch_row(table: *mut MdbTableDef) -> c_int {
                 return 0;
             }
             rows = mdb_get_int16(
-                g_ptr_array_index(pages, ((*table).cur_pg_num - 1) as usize),
+                g_ptr_array_item::<c_void>(pages, ((*table).cur_pg_num - 1) as usize),
                 (*fmt).row_count_offset as c_int,
             ) as c_uint;
             if (*table).cur_row >= rows {
@@ -623,7 +623,7 @@ pub unsafe fn mdb_fetch_row(table: *mut MdbTableDef) -> c_int {
                 }
             }
             std::ptr::copy_nonoverlapping(
-                g_ptr_array_index(pages, ((*table).cur_pg_num - 1) as usize) as *const u8,
+                g_ptr_array_item::<u8>(pages, ((*table).cur_pg_num - 1) as usize) as *const u8,
                 (*mdb).pg_buf.as_mut_ptr() as *mut u8,
                 (*fmt).pg_size as usize,
             );

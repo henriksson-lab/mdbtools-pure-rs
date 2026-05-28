@@ -23,11 +23,11 @@ use std::io;
 use std::marker::PhantomData;
 use std::os::raw::{c_char, c_int, c_void};
 use std::path::Path;
-use std::ptr;
+use std::ptr::NonNull;
 
 use crate::libmdb::catalog::{mdb_get_catalogentry_by_name, mdb_read_catalog};
 use crate::libmdb::data::{mdb_bind_column, mdb_fetch_row, mdb_rewind_table};
-use crate::libmdb::fakeglib::{g_ptr_array_index, gchar, GPtrArray};
+use crate::libmdb::fakeglib::{g_ptr_array_item, gchar, GPtrArray};
 use crate::libmdb::file::{mdb_close, mdb_open, mdb_read_pg};
 use crate::libmdb::table::{
     mdb_free_tabledef, mdb_is_system_table, mdb_read_columns, mdb_read_table_by_name,
@@ -40,11 +40,21 @@ use crate::mdbtools::{
 /// Helper: convert a C-string field (e.g. `[c_char; N]` array) to a borrowed
 /// `&str`. Returns `""` on non-UTF-8.
 #[inline]
-unsafe fn cstr_to_str<'a>(p: *const c_char) -> &'a str {
+fn cstr_to_str<'a>(p: *const c_char) -> &'a str {
     if p.is_null() {
         return "";
     }
-    CStr::from_ptr(p).to_str().unwrap_or("")
+    unsafe { CStr::from_ptr(p).to_str().unwrap_or("") }
+}
+
+#[inline]
+fn ptr_array_len(array: NonNull<GPtrArray>) -> usize {
+    unsafe { array.as_ref().len as usize }
+}
+
+#[inline]
+fn ptr_array_item<T>(array: NonNull<GPtrArray>, idx: usize) -> Option<NonNull<T>> {
+    NonNull::new(unsafe { g_ptr_array_item::<T>(array.as_ptr(), idx) })
 }
 
 /* ============================================================ */
@@ -57,7 +67,7 @@ unsafe fn cstr_to_str<'a>(p: *const c_char) -> &'a str {
 /// `Db` is intentionally `!Send`/`!Sync` (because `*mut MdbHandle` is) — the
 /// underlying C state machine is not thread-safe.
 pub struct Db {
-    raw: *mut MdbHandle,
+    raw: NonNull<MdbHandle>,
 }
 
 impl Db {
@@ -88,7 +98,9 @@ impl Db {
                 p.display()
             )));
         }
-        Ok(Db { raw })
+        Ok(Db {
+            raw: NonNull::new(raw).expect("mdb_open returned non-null"),
+        })
     }
 
     /// Wrap an already-opened raw handle.
@@ -97,19 +109,31 @@ impl Db {
     /// `raw` must be a non-null pointer obtained from a `mdb_*` call and not
     /// already owned by another `Db`. On drop, `mdb_close` will be called.
     pub unsafe fn from_raw(raw: *mut MdbHandle) -> Self {
-        Db { raw }
+        Db {
+            raw: NonNull::new(raw).expect("Db::from_raw received NULL"),
+        }
+    }
+
+    #[inline]
+    fn raw_ptr(&self) -> *mut MdbHandle {
+        self.raw.as_ptr()
+    }
+
+    #[inline]
+    fn handle(&self) -> &MdbHandle {
+        unsafe { self.raw.as_ref() }
     }
 
     /// The Jet/ACCDB version of the file.
     ///
     /// `MDB_VER_JET3 = 0`, `MDB_VER_JET4 = 1`, etc.
     pub fn jet_version(&self) -> u32 {
-        unsafe { (*(*self.raw).f).jet_version }
+        unsafe { (*self.handle().f).jet_version }
     }
 
     /// Read `page` into the database handle's page buffer and return it.
     pub fn read_page(&mut self, page: u64) -> io::Result<&[u8]> {
-        let rc = unsafe { mdb_read_pg(self.raw, page as std::os::raw::c_ulong) };
+        let rc = unsafe { mdb_read_pg(self.raw_ptr(), page as std::os::raw::c_ulong) };
         if rc == 0 {
             Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
@@ -122,7 +146,7 @@ impl Db {
 
     /// Borrow the current page buffer.
     pub fn page_buffer(&self) -> &[u8] {
-        unsafe { &(*self.raw).pg_buf }
+        &self.handle().pg_buf
     }
 
     /// Read the catalog of objects of `obj_type`. Pass `MDB_ANY` for all
@@ -131,15 +155,11 @@ impl Db {
     /// The returned `Catalog` borrows from `self`; you can iterate its
     /// entries, look up by name, etc.
     pub fn read_catalog(&mut self, obj_type: c_int) -> Option<Catalog<'_>> {
-        let arr = unsafe { mdb_read_catalog(self.raw, obj_type) };
-        if arr.is_null() {
-            None
-        } else {
-            Some(Catalog {
-                entries: arr,
-                _db: PhantomData,
-            })
-        }
+        let entries = NonNull::new(unsafe { mdb_read_catalog(self.raw_ptr(), obj_type) })?;
+        Some(Catalog {
+            entries,
+            _db: PhantomData,
+        })
     }
 
     /// Look up a user/system table by name and read its columns. Returns
@@ -150,15 +170,14 @@ impl Db {
     /// a time.
     pub fn read_table(&mut self, name: &str) -> Option<Table<'_>> {
         let cname = CString::new(name).ok()?;
-        let raw =
-            unsafe { mdb_read_table_by_name(self.raw, cname.as_ptr() as *mut gchar, MDB_TABLE) };
-        if raw.is_null() {
-            return None;
-        }
-        let cols = unsafe { mdb_read_columns(raw) };
+        let raw = unsafe {
+            mdb_read_table_by_name(self.raw_ptr(), cname.as_ptr() as *mut gchar, MDB_TABLE)
+        };
+        let raw = NonNull::new(raw)?;
+        let cols = unsafe { mdb_read_columns(raw.as_ptr()) };
         if cols.is_null() {
             // free the partial table so we don't leak
-            unsafe { mdb_free_tabledef(raw) };
+            unsafe { mdb_free_tabledef(raw.as_ptr()) };
             return None;
         }
         Some(Table {
@@ -169,16 +188,13 @@ impl Db {
 
     /// Access the raw handle (for code that needs to drop into the C API).
     pub fn as_raw(&self) -> *mut MdbHandle {
-        self.raw
+        self.raw_ptr()
     }
 }
 
 impl Drop for Db {
     fn drop(&mut self) {
-        if !self.raw.is_null() {
-            unsafe { mdb_close(self.raw) };
-            self.raw = ptr::null_mut();
-        }
+        unsafe { mdb_close(self.raw_ptr()) };
     }
 }
 
@@ -191,18 +207,14 @@ impl Drop for Db {
 /// The lifetime ties the catalog to its `Db`; the entries themselves live on
 /// the `MdbHandle` and are freed when the `Db` is dropped.
 pub struct Catalog<'a> {
-    entries: *mut GPtrArray,
+    entries: NonNull<GPtrArray>,
     _db: PhantomData<&'a Db>,
 }
 
 impl<'a> Catalog<'a> {
     /// Number of entries in the catalog.
     pub fn len(&self) -> usize {
-        if self.entries.is_null() {
-            0
-        } else {
-            unsafe { (*self.entries).len as usize }
-        }
+        ptr_array_len(self.entries)
     }
 
     /// True if the catalog has no entries.
@@ -225,15 +237,11 @@ impl<'a> Catalog<'a> {
         if idx >= self.len() {
             return None;
         }
-        let raw = unsafe { g_ptr_array_index(self.entries, idx) as *mut MdbCatalogEntry };
-        if raw.is_null() {
-            None
-        } else {
-            Some(CatalogEntry {
-                raw,
-                _cat: PhantomData,
-            })
-        }
+        let raw = ptr_array_item::<MdbCatalogEntry>(self.entries, idx)?;
+        Some(CatalogEntry {
+            raw,
+            _cat: PhantomData,
+        })
     }
 
     /// Look up an entry by (case-insensitive) name.
@@ -257,7 +265,7 @@ impl<'a> Catalog<'a> {
 
 /// Iterator over a [`Catalog`]'s entries.
 pub struct CatalogIter<'a> {
-    entries: *mut GPtrArray,
+    entries: NonNull<GPtrArray>,
     idx: usize,
     len: usize,
     _cat: PhantomData<&'a ()>,
@@ -266,46 +274,50 @@ pub struct CatalogIter<'a> {
 impl<'a> Iterator for CatalogIter<'a> {
     type Item = CatalogEntry<'a>;
     fn next(&mut self) -> Option<Self::Item> {
-        if self.idx >= self.len {
-            return None;
+        while self.idx < self.len {
+            let raw = ptr_array_item::<MdbCatalogEntry>(self.entries, self.idx);
+            self.idx += 1;
+            if let Some(raw) = raw {
+                return Some(CatalogEntry {
+                    raw,
+                    _cat: PhantomData,
+                });
+            }
         }
-        let raw = unsafe { g_ptr_array_index(self.entries, self.idx) as *mut MdbCatalogEntry };
-        self.idx += 1;
-        if raw.is_null() {
-            return self.next();
-        }
-        Some(CatalogEntry {
-            raw,
-            _cat: PhantomData,
-        })
+        None
     }
 }
 
 /// One entry in the catalog.
 pub struct CatalogEntry<'a> {
-    raw: *mut MdbCatalogEntry,
+    raw: NonNull<MdbCatalogEntry>,
     _cat: PhantomData<&'a ()>,
 }
 
 impl<'a> CatalogEntry<'a> {
+    #[inline]
+    fn entry(&self) -> &MdbCatalogEntry {
+        unsafe { self.raw.as_ref() }
+    }
+
     /// The object's name (borrowed from the entry).
     pub fn name(&self) -> &str {
-        unsafe { (*self.raw).name().to_str().unwrap_or("") }
+        self.entry().name().to_str().unwrap_or("")
     }
 
     /// One of the `MDB_TABLE`/`MDB_FORM`/`MDB_QUERY`/... constants.
     pub fn object_type(&self) -> c_int {
-        unsafe { (*self.raw).object_type }
+        self.entry().object_type
     }
 
     /// Page number (or, for non-table objects, the location of the object).
     pub fn page(&self) -> u64 {
-        unsafe { (*self.raw).table_pg as u64 }
+        self.entry().table_pg as u64
     }
 
     /// True if this is a system table (e.g. `MSysObjects`).
     pub fn is_system(&self) -> bool {
-        unsafe { mdb_is_system_table(self.raw) != 0 }
+        unsafe { mdb_is_system_table(self.raw.as_ptr()) != 0 }
     }
 
     /// True if this is a user table (non-system MDB_TABLE).
@@ -315,7 +327,7 @@ impl<'a> CatalogEntry<'a> {
 
     /// Access the raw entry pointer (for interop with the C API).
     pub fn as_raw(&self) -> *mut MdbCatalogEntry {
-        self.raw
+        self.raw.as_ptr()
     }
 }
 
@@ -326,35 +338,41 @@ impl<'a> CatalogEntry<'a> {
 /// A table whose columns have been read. Frees the underlying `MdbTableDef`
 /// on drop.
 pub struct Table<'a> {
-    raw: *mut MdbTableDef,
+    raw: NonNull<MdbTableDef>,
     _db: PhantomData<&'a mut Db>,
 }
 
 impl<'a> Table<'a> {
+    #[inline]
+    fn raw_ptr(&self) -> *mut MdbTableDef {
+        self.raw.as_ptr()
+    }
+
+    #[inline]
+    fn table(&self) -> &MdbTableDef {
+        unsafe { self.raw.as_ref() }
+    }
+
     /// Table name.
     pub fn name(&self) -> &str {
-        unsafe { (*self.raw).name().to_str().unwrap_or("") }
+        self.table().name().to_str().unwrap_or("")
     }
 
     /// Number of columns.
     pub fn num_cols(&self) -> u32 {
-        unsafe { (*self.raw).num_cols as u32 }
+        self.table().num_cols as u32
     }
 
     /// Declared row count (note: this is the count stored in the table
     /// metadata, not the count of rows you'd see by iterating).
     pub fn num_rows(&self) -> u32 {
-        unsafe { (*self.raw).num_rows as u32 }
+        self.table().num_rows as u32
     }
 
     /// Iterator over the table's columns.
     pub fn columns(&self) -> ColumnsIter<'_> {
-        let cols = unsafe { (*self.raw).columns };
-        let len = if cols.is_null() {
-            0
-        } else {
-            unsafe { (*cols).len as usize }
-        };
+        let cols = NonNull::new(self.table().columns);
+        let len = cols.map_or(0, ptr_array_len);
         ColumnsIter {
             columns: cols,
             idx: 0,
@@ -377,15 +395,15 @@ impl<'a> Table<'a> {
             bufs.push(vec![0u8; MDB_BIND_SIZE].into_boxed_slice());
         }
         unsafe {
-            for i in 0..ncols {
+            for (i, (buf, len)) in bufs.iter_mut().zip(lens.iter_mut()).enumerate() {
                 mdb_bind_column(
-                    self.raw,
+                    self.raw_ptr(),
                     (i + 1) as c_int,
-                    bufs[i].as_mut_ptr() as *mut c_void,
-                    &mut lens[i] as *mut c_int,
+                    buf.as_mut_ptr() as *mut c_void,
+                    len as *mut c_int,
                 );
             }
-            mdb_rewind_table(self.raw);
+            mdb_rewind_table(self.raw_ptr());
         }
         Rows {
             raw: self.raw,
@@ -397,16 +415,13 @@ impl<'a> Table<'a> {
 
     /// Access the raw `MdbTableDef` pointer.
     pub fn as_raw(&self) -> *mut MdbTableDef {
-        self.raw
+        self.raw_ptr()
     }
 }
 
 impl<'a> Drop for Table<'a> {
     fn drop(&mut self) {
-        if !self.raw.is_null() {
-            unsafe { mdb_free_tabledef(self.raw) };
-            self.raw = ptr::null_mut();
-        }
+        unsafe { mdb_free_tabledef(self.raw_ptr()) };
     }
 }
 
@@ -416,7 +431,7 @@ impl<'a> Drop for Table<'a> {
 
 /// Iterator over [`Column`]s in a [`Table`].
 pub struct ColumnsIter<'a> {
-    columns: *mut GPtrArray,
+    columns: Option<NonNull<GPtrArray>>,
     idx: usize,
     len: usize,
     _t: PhantomData<&'a Table<'a>>,
@@ -425,48 +440,56 @@ pub struct ColumnsIter<'a> {
 impl<'a> Iterator for ColumnsIter<'a> {
     type Item = Column<'a>;
     fn next(&mut self) -> Option<Self::Item> {
-        if self.idx >= self.len {
-            return None;
+        while self.idx < self.len {
+            let columns = self.columns?;
+            let raw = ptr_array_item(columns, self.idx);
+            self.idx += 1;
+            if let Some(raw) = raw {
+                return Some(Column {
+                    raw,
+                    _t: PhantomData,
+                });
+            }
         }
-        let raw = unsafe { g_ptr_array_index(self.columns, self.idx) as *mut MdbColumn };
-        self.idx += 1;
-        Some(Column {
-            raw,
-            _t: PhantomData,
-        })
+        None
     }
 }
 
 /// One column of a [`Table`].
 pub struct Column<'a> {
-    raw: *mut MdbColumn,
+    raw: NonNull<MdbColumn>,
     _t: PhantomData<&'a ()>,
 }
 
 impl<'a> Column<'a> {
+    #[inline]
+    fn column(&self) -> &MdbColumn {
+        unsafe { self.raw.as_ref() }
+    }
+
     /// Column name (borrowed from the underlying `MdbColumn`).
     pub fn name(&self) -> &str {
-        unsafe { (*self.raw).name().to_str().unwrap_or("") }
+        self.column().name().to_str().unwrap_or("")
     }
 
     /// Column type — one of the `MDB_BOOL`/`MDB_INT`/`MDB_TEXT`/... constants.
     pub fn col_type(&self) -> c_int {
-        unsafe { (*self.raw).col_type }
+        self.column().col_type
     }
 
     /// Column storage size (in bytes for fixed types, max chars for text).
     pub fn size(&self) -> c_int {
-        unsafe { (*self.raw).col_size }
+        self.column().col_size
     }
 
     /// Whether this is a fixed-width column (vs variable-length).
     pub fn is_fixed(&self) -> bool {
-        unsafe { (*self.raw).is_fixed != 0 }
+        self.column().is_fixed != 0
     }
 
     /// Access the raw `MdbColumn` pointer.
     pub fn as_raw(&self) -> *mut MdbColumn {
-        self.raw
+        self.raw.as_ptr()
     }
 }
 
@@ -480,7 +503,7 @@ impl<'a> Column<'a> {
 /// Use [`Rows::next_row`] to fetch the next row as a borrowed [`Row<'_>`], or
 /// the `Iterator` impl which yields owned `Vec<String>` per row.
 pub struct Rows<'a> {
-    raw: *mut MdbTableDef,
+    raw: NonNull<MdbTableDef>,
     bufs: Vec<Box<[u8]>>,
     lens: Vec<c_int>,
     _t: PhantomData<&'a mut Table<'a>>,
@@ -491,7 +514,7 @@ impl<'a> Rows<'a> {
     /// drop / finish using it before calling `next_row` again (Rust enforces
     /// this).
     pub fn next_row(&mut self) -> Option<Row<'_>> {
-        let rc = unsafe { mdb_fetch_row(self.raw) };
+        let rc = unsafe { mdb_fetch_row(self.raw.as_ptr()) };
         if rc == 0 {
             None
         } else {
@@ -593,7 +616,7 @@ use crate::sql::mdbsql::{
 /// }
 /// ```
 pub struct Sql {
-    raw: *mut MdbSQL,
+    raw: NonNull<MdbSQL>,
 }
 
 impl Sql {
@@ -617,25 +640,34 @@ impl Sql {
                 p.display()
             )));
         }
-        Ok(Sql { raw })
+        Ok(Sql {
+            raw: NonNull::new(raw).expect("mdb_sql_init returned non-null"),
+        })
+    }
+
+    #[inline]
+    fn raw_ptr(&self) -> *mut MdbSQL {
+        self.raw.as_ptr()
+    }
+
+    #[inline]
+    fn sql(&self) -> &MdbSQL {
+        unsafe { self.raw.as_ref() }
     }
 
     /// Run a query. Returns a `SqlRows` iterator over the result set, or
     /// `None` if the query failed to parse/bind.
     pub fn query(&mut self, sql_text: &str) -> Option<SqlRows<'_>> {
         let q = CString::new(sql_text).ok()?;
-        let res = unsafe { mdb_sql_run_query(self.raw, q.as_ptr() as *const gchar) };
+        let res = unsafe { mdb_sql_run_query(self.raw_ptr(), q.as_ptr() as *const gchar) };
         if res.is_null() {
             return None;
         }
         // After a successful query, sql.cur_table is the result-set table
         // and sql.columns + sql.bound_values describe the bound output
         // buffers.
-        unsafe {
-            let s = &*self.raw;
-            if s.cur_table.is_null() {
-                return None;
-            }
+        if self.sql().cur_table.is_null() {
+            return None;
         }
         Some(SqlRows {
             sql: self.raw,
@@ -645,65 +677,60 @@ impl Sql {
 
     /// Access the raw `MdbSQL` pointer.
     pub fn as_raw(&self) -> *mut MdbSQL {
-        self.raw
+        self.raw_ptr()
     }
 }
 
 impl Drop for Sql {
     fn drop(&mut self) {
-        if !self.raw.is_null() {
-            // mdb_sql_close closes the handle if open; mdb_sql_exit frees
-            // the rest. mdb_sql_exit also calls mdb_close internally when
-            // mdb is non-null, so just call exit.
-            unsafe { mdb_sql_exit(self.raw) };
-            self.raw = ptr::null_mut();
-        }
+        // mdb_sql_close closes the handle if open; mdb_sql_exit frees
+        // the rest. mdb_sql_exit also calls mdb_close internally when
+        // mdb is non-null, so just call exit.
+        unsafe { mdb_sql_exit(self.raw_ptr()) };
     }
 }
 
 /// Iterator over rows from a [`Sql::query`].
 pub struct SqlRows<'a> {
-    sql: *mut MdbSQL,
+    sql: NonNull<MdbSQL>,
     _s: PhantomData<&'a mut Sql>,
 }
 
 impl<'a> SqlRows<'a> {
+    #[inline]
+    fn sql(&self) -> &MdbSQL {
+        unsafe { self.sql.as_ref() }
+    }
+
     /// Number of columns in the result set.
     pub fn num_columns(&self) -> usize {
-        unsafe { (*self.sql).num_columns as usize }
+        self.sql().num_columns as usize
     }
 
     /// Name of column `idx`, or `None` if out of range.
     pub fn column_name(&self, idx: usize) -> Option<&str> {
-        unsafe {
-            let s = &*self.sql;
-            if idx >= s.num_columns as usize {
-                return None;
-            }
-            let col = g_ptr_array_index(s.columns, idx) as *const MdbSQLColumn;
-            if col.is_null() {
-                return None;
-            }
-            Some(cstr_to_str((*col).name))
+        let s = self.sql();
+        if idx >= s.num_columns as usize {
+            return None;
         }
+        let col = ptr_array_item::<MdbSQLColumn>(NonNull::new(s.columns)?, idx)?;
+        Some(cstr_to_str(unsafe { col.as_ref().name }))
     }
 
     /// Fetch the next row of the result set, or `None` at the end.
     pub fn next_row(&mut self) -> Option<SqlRow<'_>> {
-        unsafe {
-            let cur = (*self.sql).cur_table;
-            if cur.is_null() {
-                return None;
-            }
-            let rc = mdb_sql_fetch_row(self.sql, cur);
-            if rc == 0 {
-                None
-            } else {
-                Some(SqlRow {
-                    sql: self.sql,
-                    _r: PhantomData,
-                })
-            }
+        let cur = self.sql().cur_table;
+        if cur.is_null() {
+            return None;
+        }
+        let rc = unsafe { mdb_sql_fetch_row(self.sql.as_ptr(), cur) };
+        if rc == 0 {
+            None
+        } else {
+            Some(SqlRow {
+                sql: self.sql,
+                _r: PhantomData,
+            })
         }
     }
 }
@@ -716,21 +743,26 @@ impl<'a> Drop for SqlRows<'a> {
         unsafe {
             // mdb_sql_reset is the canonical reset; call via the public
             // re-export.
-            crate::sql::mdbsql::mdb_sql_reset(self.sql);
+            crate::sql::mdbsql::mdb_sql_reset(self.sql.as_ptr());
         }
     }
 }
 
 /// A SQL result row. Borrows from the [`SqlRows`] iterator.
 pub struct SqlRow<'a> {
-    sql: *mut MdbSQL,
+    sql: NonNull<MdbSQL>,
     _r: PhantomData<&'a ()>,
 }
 
 impl<'a> SqlRow<'a> {
+    #[inline]
+    fn sql(&self) -> &MdbSQL {
+        unsafe { self.sql.as_ref() }
+    }
+
     /// Number of columns.
     pub fn len(&self) -> usize {
-        unsafe { (*self.sql).num_columns as usize }
+        self.sql().num_columns as usize
     }
 
     /// True if there are no columns.
@@ -741,17 +773,15 @@ impl<'a> SqlRow<'a> {
     /// Get column `idx` as a `&str`. The SQL engine binds each column to a
     /// `bound_values` slot; we read it as a NUL-terminated C string.
     pub fn get(&self, idx: usize) -> Option<&str> {
-        unsafe {
-            let s = &*self.sql;
-            if idx >= s.num_columns as usize {
-                return None;
-            }
-            let p = g_ptr_array_index(s.bound_values, idx) as *const c_char;
-            if p.is_null() {
-                return Some("");
-            }
-            Some(cstr_to_str(p))
+        let s = self.sql();
+        if idx >= s.num_columns as usize {
+            return None;
         }
+        let p = ptr_array_item::<c_char>(NonNull::new(s.bound_values)?, idx)?.as_ptr();
+        if p.is_null() {
+            return Some("");
+        }
+        Some(cstr_to_str(p))
     }
 
     /// Iterate column values.

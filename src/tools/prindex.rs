@@ -22,15 +22,16 @@
 //! Positionals: `<database> <table> <index>`.
 
 use std::ffi::CString;
-use std::os::raw::{c_char, c_int, c_uint};
+use std::os::raw::{c_int, c_uint};
 
 use crate::libmdb::data::*;
-use crate::libmdb::fakeglib::*;
+use crate::libmdb::fakeglib::{gchar, guint16, guint32};
 use crate::libmdb::file::{mdb_clone_handle, mdb_read_pg};
 use crate::libmdb::index::*;
 use crate::libmdb::write::*;
 use crate::mdbtools::*;
 use crate::safe::Db;
+use crate::tools::util::g_ptr_array_items;
 
 // `extern char idx_to_text[];` in the C source references the table defined in
 // the library's index module. Unused by the body but kept for fidelity.
@@ -51,8 +52,6 @@ pub fn run(args: Args) -> i32 {
     unsafe {
         let idxname = CString::new(args.index).unwrap();
 
-        let mut idx: *mut MdbIndex;
-
         let mut db = match Db::open(&args.database) {
             Ok(db) => db,
             Err(_) => {
@@ -65,10 +64,7 @@ pub fn run(args: Args) -> i32 {
         if let Some(table_owner) = db.read_table(&args.table) {
             let table = table_owner.as_raw();
             mdb_read_indices(table);
-            let num_idxs = (*table).num_idxs;
-            let indices = (*table).indices;
-            for j in 0..num_idxs {
-                idx = g_ptr_array_index(indices, j as usize) as *mut MdbIndex;
+            for idx in table_indices(table) {
                 if (*idx).name() == idxname.as_c_str() {
                     walk_index(mdb, idx);
                 }
@@ -82,22 +78,30 @@ pub fn run(args: Args) -> i32 {
     }
 }
 
+unsafe fn table_indices(table: *mut MdbTableDef) -> Vec<*mut MdbIndex> {
+    g_ptr_array_items((*table).indices, (*table).num_idxs as usize)
+}
+
+unsafe fn table_columns(table: *mut MdbTableDef) -> Vec<*mut MdbColumn> {
+    g_ptr_array_items((*table).columns, (*table).num_cols as usize)
+}
+
 /// char *page_name(int page_type)
-pub unsafe fn page_name(page_type: c_int) -> *mut c_char {
+pub fn page_name(page_type: c_int) -> &'static str {
     match page_type {
-        0x00 => b"Database Properties\0".as_ptr() as *mut c_char,
-        0x01 => b"Data\0".as_ptr() as *mut c_char,
-        0x02 => b"Table Definition\0".as_ptr() as *mut c_char,
-        0x03 => b"Index\0".as_ptr() as *mut c_char,
-        0x04 => b"Index Leaf\0".as_ptr() as *mut c_char,
-        0x05 => b"Page Usage\0".as_ptr() as *mut c_char,
-        _ => b"Unknown\0".as_ptr() as *mut c_char,
+        0x00 => "Database Properties",
+        0x01 => "Data",
+        0x02 => "Table Definition",
+        0x03 => "Index",
+        0x04 => "Index Leaf",
+        0x05 => "Page Usage",
+        _ => "Unknown",
     }
 }
 
 /// void check_row(MdbHandle *mdb, MdbIndex *idx, guint32 pg, int row)
 pub unsafe fn check_row(mdb: *mut MdbHandle, idx: *mut MdbIndex, pg: guint32, row: c_int) {
-    let mut fields: [MdbField; 256] = std::mem::zeroed();
+    let mut fields: [MdbField; 256] = std::array::from_fn(|_| MdbField::default());
     let mut row_start: c_int = 0;
     let mut row_size: usize = 0;
     let mut buf: [gchar; 256] = [0; 256];
@@ -114,10 +118,10 @@ pub unsafe fn check_row(mdb: *mut MdbHandle, idx: *mut MdbIndex, pg: guint32, ro
     // row (UB in C; a crash here). Pass the actual row size. (Fix preserved.)
     let num_fields = mdb_crack_row(table, row_start, row_size, fields.as_mut_ptr()) as c_uint;
     let num_keys = (*idx).num_keys;
-    let columns = (*table).columns;
+    let columns = table_columns(table);
     for i in 0..num_keys {
         let key_col = (*idx).key_col_num[i as usize];
-        let col = g_ptr_array_index(columns, (key_col - 1) as usize) as *mut MdbColumn;
+        let col = columns[(key_col - 1) as usize];
         let col_ref: &MdbColumn = &*col;
         if col_ref.col_type == MDB_TEXT {
             mdb_index_hash_text(mdb, buf.as_mut_ptr(), key.as_mut_ptr());
@@ -165,7 +169,7 @@ pub unsafe fn check_row(mdb: *mut MdbHandle, idx: *mut MdbIndex, pg: guint32, ro
 pub unsafe fn walk_index(mdb: *mut MdbHandle, idx: *mut MdbIndex) {
     let mut pg: guint32 = 0;
     let mut row: guint16 = 0;
-    let mut chain: MdbIndexChain = std::mem::zeroed();
+    let mut chain = MdbIndexChain::default();
 
     // #if 0 ... (disabled sarg setup in the original) ... #endif
 
