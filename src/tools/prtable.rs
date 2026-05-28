@@ -4,7 +4,7 @@
 //! C usage: `prtable <file> <table>`.
 
 use std::ffi::CString;
-use std::os::raw::{c_char, c_int};
+use std::os::raw::c_char;
 
 use crate::mdbtools::*;
 use crate::libmdb::fakeglib::*;
@@ -12,11 +12,20 @@ use crate::libmdb::file::*;
 use crate::libmdb::table::*;
 use crate::libmdb::catalog::*;
 
-unsafe fn stderr_file() -> *mut libc::FILE {
-    extern "C" {
-        static mut stderr: *mut libc::FILE;
+/// Compare a NUL-terminated C string with another NUL-terminated C string.
+unsafe fn cstr_eq(a: *const c_char, b: *const c_char) -> bool {
+    let mut i = 0usize;
+    loop {
+        let ca = *a.add(i) as u8;
+        let cb = *b.add(i) as u8;
+        if ca != cb {
+            return false;
+        }
+        if ca == 0 {
+            return true;
+        }
+        i += 1;
     }
-    stderr
 }
 
 #[derive(clap::Args, Debug)]
@@ -30,18 +39,12 @@ pub struct Args {
 /// int main(int argc, char **argv)
 pub fn run(args: Args) -> i32 {
     unsafe {
-        let argv0 = CString::new("prtable").unwrap();
-
         // C requires argc>=3, i.e. both <file> and <table>; otherwise it prints
         // the usage and exits 1.
         let table = match args.table {
             Some(t) => t,
             None => {
-                libc::fprintf(
-                    stderr_file(),
-                    c"Usage: %s <file> <table>\n".as_ptr(),
-                    argv0.as_ptr(),
-                );
+                eprintln!("Usage: prtable <file> <table>");
                 std::process::exit(1);
             }
         };
@@ -55,22 +58,24 @@ pub fn run(args: Args) -> i32 {
 
         mdb_read_catalog(mdb, MDB_TABLE);
 
-        for i in 0..(*mdb).num_catalog {
-            let entry = g_ptr_array_index((*mdb).catalog, i as usize) as *mut MdbCatalogEntry;
-            if (*entry).object_type == MDB_TABLE
-                && libc::strcmp((*entry).object_name.as_ptr(), c_table.as_ptr()) == 0
+        let mut out = std::io::stdout().lock();
+        let num_catalog = (*mdb).num_catalog;
+        let catalog = (*mdb).catalog;
+        for i in 0..num_catalog {
+            let entry = g_ptr_array_index(catalog, i as usize) as *mut MdbCatalogEntry;
+            let entry_ref: &MdbCatalogEntry = &*entry;
+            if entry_ref.object_type == MDB_TABLE
+                && cstr_eq(entry_ref.object_name.as_ptr(), c_table.as_ptr())
             {
-                mdb_table_dump(entry);
+                mdb_table_dump(entry, &mut out);
                 found += 1;
             }
         }
+        drop(out);
 
         if found == 0 {
-            libc::fprintf(
-                stderr_file(),
-                c"No table named %s found.\n".as_ptr(),
-                c_table.as_ptr(),
-            );
+            // C: fprintf(stderr, "No table named %s found.\n", c_table);
+            eprintln!("No table named {} found.", table);
         }
         mdb_close(mdb);
         0

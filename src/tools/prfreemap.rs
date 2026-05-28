@@ -67,15 +67,16 @@ pub fn run(args: Args) -> i32 {
             if pgnum <= 0 {
                 break;
             }
-            libc::printf(b"%6lu \0".as_ptr() as *const c_char, pgnum as std::os::raw::c_ulong);
+            // C: printf("%6lu ", pgnum) -> right-justified decimal, min width 6.
+            print!("{:>6} ", pgnum);
             if coln == 10 {
-                libc::printf(b"\n\0".as_ptr() as *const c_char);
+                println!();
                 coln = 0;
             }
             coln += 1;
         }
         if coln != 1 {
-            libc::printf(b"\n\0".as_ptr() as *const c_char);
+            println!();
         }
 
         mdb_close(mdb);

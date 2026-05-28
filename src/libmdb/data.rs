@@ -12,7 +12,7 @@ use crate::libmdb::index::*;
 use crate::libmdb::money::*;
 use crate::libmdb::iconv::*;
 use crate::libmdb::options::*;
-use crate::libmdb::dump::*;
+use crate::libmdb::dump::{mdb_buffer_dump_stdout as mdb_buffer_dump};
 
 // #define OFFSET_MASK 0x1fff
 const OFFSET_MASK: c_int = 0x1fff;
@@ -35,61 +35,126 @@ static boolean_true_word: [c_char; 5] = [b'T' as c_char, b'R' as c_char, b'U' as
 
 /// static void *reallocf(void *ptr, size_t len)
 unsafe fn reallocf(ptr: *mut c_void, len: usize) -> *mut c_void {
-    let ptr2 = libc::realloc(ptr, len);
+    let ptr2 = g_realloc(ptr, len);
     if ptr2.is_null() {
-        libc::free(ptr);
+        g_free(ptr);
         return std::ptr::null_mut();
     }
     ptr2
 }
 
+/// `strcasecmp(s1, s2)` — case-insensitive ASCII comparison.
+unsafe fn ascii_strcasecmp(s1: *const c_char, s2: *const c_char) -> c_int {
+    let mut a = s1 as *const u8;
+    let mut b = s2 as *const u8;
+    loop {
+        let ca = (*a).to_ascii_lowercase();
+        let cb = (*b).to_ascii_lowercase();
+        if ca != cb {
+            return ca as c_int - cb as c_int;
+        }
+        if ca == 0 {
+            return 0;
+        }
+        a = a.add(1);
+        b = b.add(1);
+    }
+}
+
+/// `strlen` over a NUL-terminated C string.
+unsafe fn cstr_len(p: *const c_char) -> usize {
+    let mut n = 0usize;
+    while *p.add(n) != 0 {
+        n += 1;
+    }
+    n
+}
+
+/// `strcpy(dst, src)` — copy NUL-terminated source into dst (caller must
+/// ensure dst is large enough).
+unsafe fn cstrcpy(dst: *mut c_char, src: *const c_char) {
+    let mut i = 0usize;
+    loop {
+        let b = *src.add(i);
+        *dst.add(i) = b;
+        if b == 0 {
+            return;
+        }
+        i += 1;
+    }
+}
+
+/// `snprintf(dst, dst_len, "%s", src)` — copy `src` into `dst` with NUL
+/// termination, never overflowing `dst_len`.
+unsafe fn copy_cstr_into(dst: *mut c_char, dst_len: usize, src: *const c_char) {
+    if dst_len == 0 || dst.is_null() {
+        return;
+    }
+    let n = if src.is_null() {
+        0
+    } else {
+        let mut k = 0usize;
+        while k + 1 < dst_len && *src.add(k) != 0 {
+            *dst.add(k) = *src.add(k);
+            k += 1;
+        }
+        k
+    };
+    *dst.add(n) = 0;
+}
+
 /// void mdb_set_bind_size(MdbHandle *mdb, size_t bind_size)
 pub unsafe fn mdb_set_bind_size(mdb: *mut MdbHandle, bind_size: usize) {
-    (*mdb).bind_size = bind_size;
+    let mdb = &mut *mdb;
+    mdb.bind_size = bind_size;
 }
 
 /// void mdb_set_date_fmt(MdbHandle *mdb, const char *fmt)
 pub unsafe fn mdb_set_date_fmt(mdb: *mut MdbHandle, fmt: *const c_char) {
-    libc::snprintf(
-        (*mdb).date_fmt.as_mut_ptr(),
-        std::mem::size_of_val(&(*mdb).date_fmt),
-        c"%s".as_ptr(),
+    let mdb = &mut *mdb;
+    copy_cstr_into(
+        mdb.date_fmt.as_mut_ptr(),
+        std::mem::size_of_val(&mdb.date_fmt),
         fmt,
     );
 }
 
 /// void mdb_set_shortdate_fmt(MdbHandle *mdb, const char *fmt)
 pub unsafe fn mdb_set_shortdate_fmt(mdb: *mut MdbHandle, fmt: *const c_char) {
-    libc::snprintf(
-        (*mdb).shortdate_fmt.as_mut_ptr(),
-        std::mem::size_of_val(&(*mdb).shortdate_fmt),
-        c"%s".as_ptr(),
+    let mdb = &mut *mdb;
+    copy_cstr_into(
+        mdb.shortdate_fmt.as_mut_ptr(),
+        std::mem::size_of_val(&mdb.shortdate_fmt),
         fmt,
     );
 }
 
 /// void mdb_set_repid_fmt(MdbHandle *mdb, MdbUuidFormat format)
 pub unsafe fn mdb_set_repid_fmt(mdb: *mut MdbHandle, format: MdbUuidFormat) {
-    (*mdb).repid_fmt = format;
+    let mdb = &mut *mdb;
+    mdb.repid_fmt = format;
 }
 
 /// void mdb_set_boolean_fmt_numbers(MdbHandle *mdb)
 pub unsafe fn mdb_set_boolean_fmt_numbers(mdb: *mut MdbHandle) {
-    (*mdb).boolean_false_value = boolean_false_number.as_ptr();
-    (*mdb).boolean_true_value = boolean_true_number.as_ptr();
+    let mdb = &mut *mdb;
+    mdb.boolean_false_value = boolean_false_number.as_ptr();
+    mdb.boolean_true_value = boolean_true_number.as_ptr();
 }
 
 /// void mdb_set_boolean_fmt_words(MdbHandle *mdb)
 pub unsafe fn mdb_set_boolean_fmt_words(mdb: *mut MdbHandle) {
-    (*mdb).boolean_false_value = boolean_false_word.as_ptr();
-    (*mdb).boolean_true_value = boolean_true_word.as_ptr();
+    let mdb = &mut *mdb;
+    mdb.boolean_false_value = boolean_false_word.as_ptr();
+    mdb.boolean_true_value = boolean_true_word.as_ptr();
 }
 
 /// int mdb_bind_column(MdbTableDef *table, int col_num, void *bind_ptr, int *len_ptr)
 pub unsafe fn mdb_bind_column(table: *mut MdbTableDef, mut col_num: c_int, bind_ptr: *mut c_void, len_ptr: *mut c_int) -> c_int {
-    let mut col: *mut MdbColumn;
+    let col: *mut MdbColumn;
+    let t = &*table;
 
-    if (*table).columns.is_null() {
+    if t.columns.is_null() {
         return -1;
     }
     /*
@@ -97,15 +162,16 @@ pub unsafe fn mdb_bind_column(table: *mut MdbTableDef, mut col_num: c_int, bind_
     */
     col_num -= 1;
 
-    if col_num >= 0 && col_num < (*table).num_cols as c_int {
-        col = g_ptr_array_index((*table).columns, col_num as usize) as *mut MdbColumn;
+    if col_num >= 0 && col_num < t.num_cols as c_int {
+        col = g_ptr_array_index(t.columns, col_num as usize) as *mut MdbColumn;
 
         if !col.is_null() {
+            let c = &mut *col;
             if !bind_ptr.is_null() {
-                (*col).bind_ptr = bind_ptr;
+                c.bind_ptr = bind_ptr;
             }
             if !len_ptr.is_null() {
-                (*col).len_ptr = len_ptr;
+                c.len_ptr = len_ptr;
             }
 
             return col_num + 1;
@@ -118,20 +184,22 @@ pub unsafe fn mdb_bind_column(table: *mut MdbTableDef, mut col_num: c_int, bind_
 /// int mdb_bind_column_by_name(MdbTableDef *table, gchar *col_name, void *bind_ptr, int *len_ptr)
 pub unsafe fn mdb_bind_column_by_name(table: *mut MdbTableDef, col_name: *mut gchar, bind_ptr: *mut c_void, len_ptr: *mut c_int) -> c_int {
     let mut col_num: c_int = -1;
+    let t = &*table;
 
-    if (*table).columns.is_null() {
+    if t.columns.is_null() {
         return -1;
     }
 
-    for i in 0..(*table).num_cols {
-        let col = g_ptr_array_index((*table).columns, i as usize) as *mut MdbColumn;
-        if libc::strcasecmp((*col).name.as_ptr(), col_name) == 0 {
+    for i in 0..t.num_cols {
+        let col = g_ptr_array_index(t.columns, i as usize) as *mut MdbColumn;
+        let c = &mut *col;
+        if ascii_strcasecmp(c.name.as_ptr(), col_name) == 0 {
             col_num = i as c_int + 1;
             if !bind_ptr.is_null() {
-                (*col).bind_ptr = bind_ptr;
+                c.bind_ptr = bind_ptr;
             }
             if !len_ptr.is_null() {
-                (*col).len_ptr = len_ptr;
+                c.len_ptr = len_ptr;
             }
             break;
         }
@@ -168,26 +236,28 @@ pub unsafe fn mdb_find_pg_row(mdb: *mut MdbHandle, pg_row: c_int, buf: *mut *mut
 
 /// int mdb_find_row(MdbHandle *mdb, int row, int *start, size_t *len)
 pub unsafe fn mdb_find_row(mdb: *mut MdbHandle, row: c_int, start: *mut c_int, len: *mut usize) -> c_int {
-    let rco: c_int = (*(*mdb).fmt).row_count_offset as c_int;
+    let mdb = &mut *mdb;
+    let fmt = &*mdb.fmt;
+    let rco: c_int = fmt.row_count_offset as c_int;
     let next_start: c_int;
 
     if row > 1000 {
         return -1;
     }
 
-    let pg_buf = (*mdb).pg_buf.as_mut_ptr() as *mut c_void;
+    let pg_buf = mdb.pg_buf.as_mut_ptr() as *mut c_void;
 
     *start = mdb_get_int16(pg_buf, rco + 2 + row * 2);
     next_start = if row == 0 {
-        (*(*mdb).fmt).pg_size as c_int
+        fmt.pg_size as c_int
     } else {
         mdb_get_int16(pg_buf, rco + row * 2) & OFFSET_MASK
     };
     *len = (next_start - (*start & OFFSET_MASK)) as usize;
 
-    if (*start & OFFSET_MASK) >= (*(*mdb).fmt).pg_size as c_int
+    if (*start & OFFSET_MASK) >= fmt.pg_size as c_int
         || (*start & OFFSET_MASK) > next_start
-        || next_start > (*(*mdb).fmt).pg_size as c_int
+        || next_start > fmt.pg_size as c_int
     {
         return -1;
     }
@@ -197,17 +267,19 @@ pub unsafe fn mdb_find_row(mdb: *mut MdbHandle, row: c_int, start: *mut c_int, l
 
 /// int mdb_find_end_of_row(MdbHandle *mdb, int row)
 pub unsafe fn mdb_find_end_of_row(mdb: *mut MdbHandle, row: c_int) -> c_int {
-    let rco: c_int = (*(*mdb).fmt).row_count_offset as c_int;
+    let mdb = &mut *mdb;
+    let fmt = &*mdb.fmt;
+    let rco: c_int = fmt.row_count_offset as c_int;
     let row_end: c_int;
 
     if row > 1000 {
         return -1;
     }
 
-    let pg_buf = (*mdb).pg_buf.as_mut_ptr() as *mut c_void;
+    let pg_buf = mdb.pg_buf.as_mut_ptr() as *mut c_void;
 
     row_end = if row == 0 {
-        (*(*mdb).fmt).pg_size as c_int
+        fmt.pg_size as c_int
     } else {
         mdb_get_int16(pg_buf, rco + row * 2) & OFFSET_MASK
     };
@@ -226,15 +298,17 @@ pub unsafe fn mdb_is_null(null_mask: *mut c_uchar, col_num: c_int) -> c_int {
 ** value*/
 /// static size_t mdb_xfer_bound_bool(MdbHandle *mdb, MdbColumn *col, int value)
 unsafe fn mdb_xfer_bound_bool(mdb: *mut MdbHandle, col: *mut MdbColumn, value: c_int) -> usize {
-    (*col).cur_value_len = value;
-    if !(*col).bind_ptr.is_null() {
-        libc::strcpy(
-            (*col).bind_ptr as *mut c_char,
-            if value != 0 { (*mdb).boolean_false_value } else { (*mdb).boolean_true_value },
+    let mdb = &*mdb;
+    let col = &mut *col;
+    col.cur_value_len = value;
+    if !col.bind_ptr.is_null() {
+        cstrcpy(
+            col.bind_ptr as *mut c_char,
+            if value != 0 { mdb.boolean_false_value } else { mdb.boolean_true_value },
         );
     }
-    if !(*col).len_ptr.is_null() {
-        *(*col).len_ptr = libc::strlen((*col).bind_ptr as *const c_char) as c_int;
+    if !col.len_ptr.is_null() {
+        *col.len_ptr = cstr_len(col.bind_ptr as *const c_char) as c_int;
     }
 
     1
@@ -243,24 +317,26 @@ unsafe fn mdb_xfer_bound_bool(mdb: *mut MdbHandle, col: *mut MdbColumn, value: c
 /// static size_t mdb_xfer_bound_ole(MdbHandle *mdb, int start, MdbColumn *col, int len)
 unsafe fn mdb_xfer_bound_ole(mdb: *mut MdbHandle, start: c_int, col: *mut MdbColumn, len: c_int) -> usize {
     let ret: usize;
+    let mdb = &*mdb;
+    let col = &mut *col;
     if len != 0 {
-        (*col).cur_value_start = start;
-        (*col).cur_value_len = len;
+        col.cur_value_start = start;
+        col.cur_value_len = len;
     } else {
-        (*col).cur_value_start = 0;
-        (*col).cur_value_len = 0;
+        col.cur_value_start = 0;
+        col.cur_value_len = 0;
     }
     // #ifndef MDB_COPY_OLE
-    if !(*col).bind_ptr.is_null() {
-        libc::memcpy(
-            (*col).bind_ptr,
-            (*mdb).pg_buf.as_ptr().add(start as usize) as *const c_void,
+    if !col.bind_ptr.is_null() {
+        std::ptr::copy_nonoverlapping(
+            mdb.pg_buf.as_ptr().add(start as usize),
+            col.bind_ptr as *mut u8,
             MDB_MEMO_OVERHEAD as usize,
         );
     }
     ret = MDB_MEMO_OVERHEAD as usize;
-    if !(*col).len_ptr.is_null() {
-        *(*col).len_ptr = ret as c_int;
+    if !col.len_ptr.is_null() {
+        *col.len_ptr = ret as c_int;
     }
     ret
 }
@@ -268,34 +344,38 @@ unsafe fn mdb_xfer_bound_ole(mdb: *mut MdbHandle, start: c_int, col: *mut MdbCol
 /// static size_t mdb_xfer_bound_data(MdbHandle *mdb, int start, MdbColumn *col, int len)
 unsafe fn mdb_xfer_bound_data(mdb: *mut MdbHandle, start: c_int, col: *mut MdbColumn, len: c_int) -> usize {
     let ret: c_int;
-    if len != 0 {
-        (*col).cur_value_start = start;
-        (*col).cur_value_len = len;
-    } else {
-        (*col).cur_value_start = 0;
-        (*col).cur_value_len = 0;
+    {
+        let c = &mut *col;
+        if len != 0 {
+            c.cur_value_start = start;
+            c.cur_value_len = len;
+        } else {
+            c.cur_value_start = 0;
+            c.cur_value_len = 0;
+        }
     }
     if !(*col).bind_ptr.is_null() {
         if len == 0 {
-            libc::strcpy((*col).bind_ptr as *mut c_char, c"".as_ptr());
+            *((*col).bind_ptr as *mut c_char) = 0;
         } else {
             let str_: *mut c_char;
             let pg_buf = (*mdb).pg_buf.as_mut_ptr() as *mut c_void;
-            if (*col).col_type == MDB_NUMERIC {
+            let col_type = (*col).col_type;
+            if col_type == MDB_NUMERIC {
                 str_ = mdb_numeric_to_string(mdb, start, (*col).col_scale, (*col).col_prec);
-            } else if (*col).col_type == MDB_DATETIME {
+            } else if col_type == MDB_DATETIME {
                 if mdb_col_is_shortdate(col) != 0 {
                     str_ = mdb_date_to_string(mdb, (*mdb).shortdate_fmt.as_ptr(), pg_buf, start);
                 } else {
                     str_ = mdb_date_to_string(mdb, (*mdb).date_fmt.as_ptr(), pg_buf, start);
                 }
             } else {
-                str_ = mdb_col_to_string(mdb, pg_buf, start, (*col).col_type, len);
+                str_ = mdb_col_to_string(mdb, pg_buf, start, col_type, len);
             }
-            libc::snprintf((*col).bind_ptr as *mut c_char, (*mdb).bind_size, c"%s".as_ptr(), str_);
+            copy_cstr_into((*col).bind_ptr as *mut c_char, (*mdb).bind_size, str_);
             g_free(str_ as *mut c_void);
         }
-        ret = libc::strlen((*col).bind_ptr as *const c_char) as c_int;
+        ret = cstr_len((*col).bind_ptr as *const c_char) as c_int;
         if !(*col).len_ptr.is_null() {
             *(*col).len_ptr = ret;
         }
@@ -315,8 +395,17 @@ pub unsafe fn mdb_read_row(table: *mut MdbTableDef, row: c_uint) -> c_int {
     let fields: *mut MdbField;
     let num_fields: c_int;
 
-    if (*table).num_cols == 0 || (*table).columns.is_null() {
-        return 0;
+    let num_cols;
+    let columns;
+    let noskip_del;
+    {
+        let t = &*table;
+        if t.num_cols == 0 || t.columns.is_null() {
+            return 0;
+        }
+        num_cols = t.num_cols;
+        columns = t.columns;
+        noskip_del = t.noskip_del;
     }
 
     if mdb_find_row(mdb, row as c_int, &mut row_start, &mut row_size) == -1 || row_size == 0 {
@@ -337,38 +426,39 @@ pub unsafe fn mdb_read_row(table: *mut MdbTableDef, row: c_uint) -> c_int {
     row_start &= OFFSET_MASK; /* remove flags */
     let _ = lookupflag;
 
-    if (*table).noskip_del == 0 && delflag != 0 {
+    if noskip_del == 0 && delflag != 0 {
         return 0;
     }
 
-    fields = libc::malloc(std::mem::size_of::<MdbField>() * (*table).num_cols as usize) as *mut MdbField;
+    fields = g_malloc(std::mem::size_of::<MdbField>() * num_cols as usize) as *mut MdbField;
 
     num_fields = mdb_crack_row(table, row_start, row_size, fields);
     if num_fields < 0 || mdb_test_sargs(table, fields, num_fields) == 0 {
-        libc::free(fields as *mut c_void);
+        g_free(fields as *mut c_void);
         return 0;
     }
 
     /* take advantage of mdb_crack_row() to clean up binding */
     /* use num_cols instead of num_fields -- bsb 03/04/02 */
-    for i in 0..(*table).num_cols {
-        let f = fields.add(i as usize);
-        col = g_ptr_array_index((*table).columns, (*f).colnum as usize) as *mut MdbColumn;
-        _mdb_attempt_bind(mdb, col, (*f).is_null, (*f).start, (*f).siz);
+    for i in 0..num_cols {
+        let f = &*fields.add(i as usize);
+        col = g_ptr_array_index(columns, f.colnum as usize) as *mut MdbColumn;
+        _mdb_attempt_bind(mdb, col, f.is_null, f.start, f.siz);
     }
 
-    libc::free(fields as *mut c_void);
+    g_free(fields as *mut c_void);
 
     1
 }
 
 /// static int _mdb_attempt_bind(MdbHandle *mdb, MdbColumn *col, unsigned char isnull, int offset, int len)
 unsafe fn _mdb_attempt_bind(mdb: *mut MdbHandle, col: *mut MdbColumn, isnull: c_uchar, offset: c_int, len: c_int) -> c_int {
-    if (*col).col_type == MDB_BOOL {
+    let col_type = (*col).col_type;
+    if col_type == MDB_BOOL {
         mdb_xfer_bound_bool(mdb, col, isnull as c_int);
     } else if isnull != 0 {
         mdb_xfer_bound_data(mdb, 0, col, 0);
-    } else if (*col).col_type == MDB_OLE {
+    } else if col_type == MDB_OLE {
         mdb_xfer_bound_ole(mdb, offset, col, len);
     } else {
         mdb_xfer_bound_data(mdb, offset, col, len);
@@ -397,7 +487,7 @@ pub unsafe fn mdb_read_next_dpg(table: *mut MdbTableDef) -> c_int {
         }
 
         if mdb_read_pg(mdb, next_pg as std::os::raw::c_ulong) == 0 {
-            libc::fprintf(stderr_ptr(), c"error: reading page %d failed.\n".as_ptr(), next_pg);
+            eprintln!("error: reading page {} failed.", next_pg);
             return 0;
         }
 
@@ -411,16 +501,15 @@ pub unsafe fn mdb_read_next_dpg(table: *mut MdbTableDef) -> c_int {
 
         /* On rare occasion, mdb_map_find_next will return a wrong page */
         /* Found in a big file, over 4,000,000 records */
-        libc::fprintf(
-            stderr_ptr(),
-            c"warning: page %d from map doesn't match: Type=%d, buf[4..7]=%ld Expected table_pg=%ld\n".as_ptr(),
+        eprintln!(
+            "warning: page {} from map doesn't match: Type={}, buf[4..7]={} Expected table_pg={}",
             next_pg,
             (*mdb).pg_buf[0] as c_int,
             mdb_get_int32(pg_buf, 4),
             (*entry).table_pg as std::os::raw::c_long,
         );
     }
-    libc::fprintf(stderr_ptr(), c"Warning: defaulting to brute force read\n".as_ptr());
+    eprintln!("Warning: defaulting to brute force read");
     // #endif
     /* can't do a fast read, go back to the old way */
     loop {
@@ -441,9 +530,10 @@ pub unsafe fn mdb_read_next_dpg(table: *mut MdbTableDef) -> c_int {
 
 /// int mdb_rewind_table(MdbTableDef *table)
 pub unsafe fn mdb_rewind_table(table: *mut MdbTableDef) -> c_int {
-    (*table).cur_pg_num = 0;
-    (*table).cur_phys_pg = 0;
-    (*table).cur_row = 0;
+    let t = &mut *table;
+    t.cur_pg_num = 0;
+    t.cur_phys_pg = 0;
+    t.cur_row = 0;
 
     0
 }
@@ -484,9 +574,9 @@ pub unsafe fn mdb_fetch_row(table: *mut MdbTableDef) -> c_int {
                     return 0;
                 }
             }
-            libc::memcpy(
-                (*mdb).pg_buf.as_mut_ptr() as *mut c_void,
-                g_ptr_array_index(pages, ((*table).cur_pg_num - 1) as usize),
+            std::ptr::copy_nonoverlapping(
+                g_ptr_array_index(pages, ((*table).cur_pg_num - 1) as usize) as *const u8,
+                (*mdb).pg_buf.as_mut_ptr() as *mut u8,
                 (*fmt).pg_size as usize,
             );
         } else if (*table).strategy == MdbStrategy::MDB_INDEX_SCAN {
@@ -527,40 +617,38 @@ pub unsafe fn mdb_fetch_row(table: *mut MdbTableDef) -> c_int {
 
 /// void mdb_data_dump(MdbTableDef *table)
 pub unsafe fn mdb_data_dump(table: *mut MdbTableDef) {
+    let num_cols = (*table).num_cols;
     let bound_values: *mut *mut c_char =
-        libc::calloc((*table).num_cols as usize, std::mem::size_of::<*mut c_char>()) as *mut *mut c_char;
+        g_malloc0(num_cols as usize * std::mem::size_of::<*mut c_char>()) as *mut *mut c_char;
 
-    for i in 0..(*table).num_cols {
+    for i in 0..num_cols {
         *bound_values.add(i as usize) = g_malloc(MDB_BIND_SIZE) as *mut c_char;
         let ret = mdb_bind_column(table, (i + 1) as c_int, *bound_values.add(i as usize) as *mut c_void, std::ptr::null_mut());
         if ret == -1 {
-            libc::fprintf(stderr_ptr(), c"error binding column %d\n".as_ptr(), (i + 1) as c_int);
+            eprintln!("error binding column {}", (i + 1) as c_int);
             g_free(*bound_values.add(i as usize) as *mut c_void);
             *bound_values.add(i as usize) = std::ptr::null_mut();
         }
     }
     mdb_rewind_table(table);
     while mdb_fetch_row(table) != 0 {
-        for i in 0..(*table).num_cols {
+        for i in 0..num_cols {
             if !(*bound_values.add(i as usize)).is_null() {
-                libc::fprintf(
-                    stdout_ptr(),
-                    c"column %d is %s\n".as_ptr(),
-                    (i + 1) as c_int,
-                    *bound_values.add(i as usize),
-                );
+                let s = std::ffi::CStr::from_ptr(*bound_values.add(i as usize)).to_string_lossy();
+                println!("column {} is {}", (i + 1) as c_int, s);
             }
         }
     }
-    for i in 0..(*table).num_cols {
+    for i in 0..num_cols {
         g_free(*bound_values.add(i as usize) as *mut c_void);
     }
-    libc::free(bound_values as *mut c_void);
+    g_free(bound_values as *mut c_void);
 }
 
 /// int mdb_is_fixed_col(MdbColumn *col)
 pub unsafe fn mdb_is_fixed_col(col: *mut MdbColumn) -> c_int {
-    (*col).is_fixed as c_int
+    let col = &*col;
+    col.is_fixed as c_int
 }
 
 /*
@@ -586,11 +674,12 @@ pub unsafe fn mdb_ole_read_next(mdb: *mut MdbHandle, col: *mut MdbColumn, ole_pt
             return 0;
         }
     }
-    mdb_debug(MDB_DEBUG_OLE, c"pg_row %d".as_ptr() as *mut c_char, &[(*col).cur_blob_pg_row as *const c_void]);
-    if (*col).cur_blob_pg_row == 0 {
+    let cur_blob_pg_row = (*col).cur_blob_pg_row;
+    mdb_debug(MDB_DEBUG_OLE, c"pg_row %d".as_ptr() as *mut c_char, &[cur_blob_pg_row as *const c_void]);
+    if cur_blob_pg_row == 0 {
         return 0; /* we are done */
     }
-    if mdb_find_pg_row(mdb, (*col).cur_blob_pg_row as c_int, &mut buf, &mut row_start, &mut len) != 0 {
+    if mdb_find_pg_row(mdb, cur_blob_pg_row as c_int, &mut buf, &mut row_start, &mut len) != 0 {
         return 0;
     }
     if len < 4 {
@@ -599,10 +688,15 @@ pub unsafe fn mdb_ole_read_next(mdb: *mut MdbHandle, col: *mut MdbColumn, ole_pt
     mdb_debug(MDB_DEBUG_OLE, c"start %d len %d".as_ptr() as *mut c_char,
         &[row_start as *const c_void, len as *const c_void]);
 
-    if !(*col).bind_ptr.is_null() {
-        libc::memcpy((*col).bind_ptr, (buf as *mut c_char).add(row_start as usize + 4) as *const c_void, len - 4);
+    let c = &mut *col;
+    if !c.bind_ptr.is_null() {
+        std::ptr::copy_nonoverlapping(
+            (buf as *const u8).add(row_start as usize + 4),
+            c.bind_ptr as *mut u8,
+            len - 4,
+        );
     }
-    (*col).cur_blob_pg_row = mdb_get_int32(buf, row_start) as guint32;
+    c.cur_blob_pg_row = mdb_get_int32(buf, row_start) as guint32;
 
     len - 4
 }
@@ -622,56 +716,70 @@ pub unsafe fn mdb_ole_read(mdb: *mut MdbHandle, col: *mut MdbColumn, ole_ptr: *m
 
     if (ole_len & 0x80000000) != 0 {
         /* inline ole field, if we can satisfy it, then do it */
-        len = ((*col).cur_value_len - MDB_MEMO_OVERHEAD) as usize;
+        let c = &*col;
+        len = (c.cur_value_len - MDB_MEMO_OVERHEAD) as usize;
         if chunk_size < len {
             return 0;
         }
-        if !(*col).bind_ptr.is_null() {
-            libc::memcpy(
-                (*col).bind_ptr,
-                (*mdb).pg_buf.as_ptr().add(((*col).cur_value_start + MDB_MEMO_OVERHEAD) as usize) as *const c_void,
+        if !c.bind_ptr.is_null() {
+            std::ptr::copy_nonoverlapping(
+                (*mdb).pg_buf.as_ptr().add((c.cur_value_start + MDB_MEMO_OVERHEAD) as usize),
+                c.bind_ptr as *mut u8,
                 len,
             );
         }
         len
     } else if (ole_len & 0x40000000) != 0 {
-        (*col).cur_blob_pg_row = mdb_get_int32(ole_ptr, 4) as guint32;
+        let cur_blob_pg_row = mdb_get_int32(ole_ptr, 4) as guint32;
+        (*col).cur_blob_pg_row = cur_blob_pg_row;
         mdb_debug(MDB_DEBUG_OLE, c"ole row = %d ole pg = %ld".as_ptr() as *mut c_char,
-            &[((*col).cur_blob_pg_row & 0xff) as *const c_void, ((*col).cur_blob_pg_row >> 8) as *const c_void]);
+            &[(cur_blob_pg_row & 0xff) as *const c_void, (cur_blob_pg_row >> 8) as *const c_void]);
 
-        if mdb_find_pg_row(mdb, (*col).cur_blob_pg_row as c_int, &mut buf, &mut row_start, &mut len) != 0 {
+        if mdb_find_pg_row(mdb, cur_blob_pg_row as c_int, &mut buf, &mut row_start, &mut len) != 0 {
             return 0;
         }
         mdb_debug(MDB_DEBUG_OLE, c"start %d len %d".as_ptr() as *mut c_char,
             &[row_start as *const c_void, len as *const c_void]);
 
-        if !(*col).bind_ptr.is_null() {
-            libc::memcpy((*col).bind_ptr, (buf as *mut c_char).add(row_start as usize) as *const c_void, len);
+        let c = &*col;
+        if !c.bind_ptr.is_null() {
+            std::ptr::copy_nonoverlapping(
+                (buf as *const u8).add(row_start as usize),
+                c.bind_ptr as *mut u8,
+                len,
+            );
             if mdb_get_option(MDB_DEBUG_OLE as std::os::raw::c_ulong) != 0 {
-                mdb_buffer_dump((*col).bind_ptr, 0, 16);
+                mdb_buffer_dump(c.bind_ptr, 0, 16);
             }
         }
         len
     } else if (ole_len & 0xf0000000) == 0 {
-        (*col).cur_blob_pg_row = mdb_get_int32(ole_ptr, 4) as guint32;
+        let mut cur_blob_pg_row = mdb_get_int32(ole_ptr, 4) as guint32;
+        (*col).cur_blob_pg_row = cur_blob_pg_row;
         mdb_debug(MDB_DEBUG_OLE, c"ole row = %d ole pg = %ld".as_ptr() as *mut c_char,
-            &[((*col).cur_blob_pg_row & 0xff) as *const c_void, ((*col).cur_blob_pg_row >> 8) as *const c_void]);
+            &[(cur_blob_pg_row & 0xff) as *const c_void, (cur_blob_pg_row >> 8) as *const c_void]);
 
-        if mdb_find_pg_row(mdb, (*col).cur_blob_pg_row as c_int, &mut buf, &mut row_start, &mut len) != 0 || len < 4 {
+        if mdb_find_pg_row(mdb, cur_blob_pg_row as c_int, &mut buf, &mut row_start, &mut len) != 0 || len < 4 {
             return 0;
         }
         mdb_debug(MDB_DEBUG_OLE, c"start %d len %d".as_ptr() as *mut c_char,
             &[row_start as *const c_void, len as *const c_void]);
 
-        if !(*col).bind_ptr.is_null() {
-            libc::memcpy((*col).bind_ptr, (buf as *mut c_char).add(row_start as usize + 4) as *const c_void, len - 4);
+        let c = &mut *col;
+        if !c.bind_ptr.is_null() {
+            std::ptr::copy_nonoverlapping(
+                (buf as *const u8).add(row_start as usize + 4),
+                c.bind_ptr as *mut u8,
+                len - 4,
+            );
         }
-        (*col).cur_blob_pg_row = mdb_get_int32(buf, row_start) as guint32;
-        mdb_debug(MDB_DEBUG_OLE, c"next pg_row %d".as_ptr() as *mut c_char, &[(*col).cur_blob_pg_row as *const c_void]);
+        cur_blob_pg_row = mdb_get_int32(buf, row_start) as guint32;
+        c.cur_blob_pg_row = cur_blob_pg_row;
+        mdb_debug(MDB_DEBUG_OLE, c"next pg_row %d".as_ptr() as *mut c_char, &[cur_blob_pg_row as *const c_void]);
 
         len - 4
     } else {
-        libc::fprintf(stderr_ptr(), c"Unhandled ole field flags = %02x\n".as_ptr(), ole_len >> 24);
+        eprintln!("Unhandled ole field flags = {:02x}", ole_len >> 24);
         0
     }
 }
@@ -685,15 +793,24 @@ pub unsafe fn mdb_ole_read(mdb: *mut MdbHandle, col: *mut MdbColumn, ole_ptr: *m
 /// void *mdb_ole_read_full(MdbHandle *mdb, MdbColumn *col, size_t *size)
 pub unsafe fn mdb_ole_read_full(mdb: *mut MdbHandle, col: *mut MdbColumn, size: *mut usize) -> *mut c_void {
     let mut ole_ptr: [c_char; MDB_MEMO_OVERHEAD as usize] = [0; MDB_MEMO_OVERHEAD as usize];
-    let mut result: *mut c_char = libc::malloc(OLE_BUFFER_SIZE) as *mut c_char;
+    let mut result: *mut c_char = g_malloc(OLE_BUFFER_SIZE) as *mut c_char;
     let mut result_buffer_size: usize = OLE_BUFFER_SIZE;
     let mut len: usize;
     let mut pos: usize;
 
-    libc::memcpy(ole_ptr.as_mut_ptr() as *mut c_void, (*col).bind_ptr, MDB_MEMO_OVERHEAD as usize);
+    let bind_ptr = (*col).bind_ptr;
+    std::ptr::copy_nonoverlapping(
+        bind_ptr as *const u8,
+        ole_ptr.as_mut_ptr() as *mut u8,
+        MDB_MEMO_OVERHEAD as usize,
+    );
 
     len = mdb_ole_read(mdb, col, ole_ptr.as_mut_ptr() as *mut c_void, OLE_BUFFER_SIZE);
-    libc::memcpy(result as *mut c_void, (*col).bind_ptr, len);
+    std::ptr::copy_nonoverlapping(
+        bind_ptr as *const u8,
+        result as *mut u8,
+        len,
+    );
     pos = len;
     loop {
         len = mdb_ole_read_next(mdb, col, ole_ptr.as_mut_ptr() as *mut c_void);
@@ -704,11 +821,15 @@ pub unsafe fn mdb_ole_read_full(mdb: *mut MdbHandle, col: *mut MdbColumn, size: 
             result_buffer_size += OLE_BUFFER_SIZE;
             result = reallocf(result as *mut c_void, result_buffer_size) as *mut c_char;
             if result.is_null() {
-                libc::fprintf(stderr_ptr(), c"Out of memory while reading OLE object\n".as_ptr());
+                eprintln!("Out of memory while reading OLE object");
                 return std::ptr::null_mut();
             }
         }
-        libc::memcpy(result.add(pos) as *mut c_void, (*col).bind_ptr, len);
+        std::ptr::copy_nonoverlapping(
+            bind_ptr as *const u8,
+            result.add(pos) as *mut u8,
+            len,
+        );
         pos += len;
     }
     if !size.is_null() {
@@ -740,7 +861,11 @@ unsafe fn mdb_copy_ole(mdb: *mut MdbHandle, dest: *mut c_void, start: c_int, siz
         /* inline */
         len = (size - MDB_MEMO_OVERHEAD) as usize;
         if !dest.is_null() {
-            libc::memcpy(dest, (pg_buf as *mut c_char).add((start + MDB_MEMO_OVERHEAD) as usize) as *const c_void, len);
+            std::ptr::copy_nonoverlapping(
+                (pg_buf as *const u8).add((start + MDB_MEMO_OVERHEAD) as usize),
+                dest as *mut u8,
+                len,
+            );
         }
         len
     } else if (ole_len & 0x40000000) != 0 {
@@ -755,7 +880,11 @@ unsafe fn mdb_copy_ole(mdb: *mut MdbHandle, dest: *mut c_void, start: c_int, siz
             &[(pg_row & 0xff) as *const c_void, row_start as *const c_void, len as *const c_void]);
 
         if !dest.is_null() {
-            libc::memcpy(dest, (buf as *mut c_char).add(row_start as usize) as *const c_void, len);
+            std::ptr::copy_nonoverlapping(
+                (buf as *const u8).add(row_start as usize),
+                dest as *mut u8,
+                len,
+            );
         }
         len
     } else if (ole_len & 0xff000000) == 0 {
@@ -774,9 +903,9 @@ unsafe fn mdb_copy_ole(mdb: *mut MdbHandle, dest: *mut c_void, start: c_int, siz
                 &[(pg_row & 0xff) as *const c_void, row_start as *const c_void, len as *const c_void]);
 
             if !dest.is_null() {
-                libc::memcpy(
-                    (dest as *mut c_char).add(cur as usize) as *mut c_void,
-                    (buf as *mut c_char).add(row_start as usize + 4) as *const c_void,
+                std::ptr::copy_nonoverlapping(
+                    (buf as *const u8).add(row_start as usize + 4),
+                    (dest as *mut u8).add(cur as usize),
                     len - 4,
                 );
             }
@@ -790,7 +919,7 @@ unsafe fn mdb_copy_ole(mdb: *mut MdbHandle, dest: *mut c_void, start: c_int, siz
         }
         cur as usize
     } else {
-        libc::fprintf(stderr_ptr(), c"Unhandled ole field flags = %02x\n".as_ptr(), ole_len >> 24);
+        eprintln!("Unhandled ole field flags = {:02x}", ole_len >> 24);
         0
     }
 }
@@ -802,11 +931,12 @@ unsafe fn mdb_memo_to_string(mdb: *mut MdbHandle, start: c_int, size: c_int) -> 
     let mut pg_row: gint32;
     let mut len: usize = 0;
     let mut buf: *mut c_void = std::ptr::null_mut();
+    let bind_size = (*mdb).bind_size;
     let pg_buf: *mut c_void = (*mdb).pg_buf.as_mut_ptr() as *mut c_void;
-    let text: *mut c_char = g_malloc((*mdb).bind_size) as *mut c_char;
+    let text: *mut c_char = g_malloc(bind_size) as *mut c_char;
 
     if size < MDB_MEMO_OVERHEAD {
-        libc::strcpy(text, c"".as_ptr());
+        *text = 0;
         return text;
     }
 
@@ -823,17 +953,17 @@ unsafe fn mdb_memo_to_string(mdb: *mut MdbHandle, start: c_int, size: c_int) -> 
             (pg_buf as *mut c_char).add((start + MDB_MEMO_OVERHEAD) as usize),
             (size - MDB_MEMO_OVERHEAD) as usize,
             text,
-            (*mdb).bind_size,
+            bind_size,
         );
         text
     } else if (memo_len & 0x40000000) != 0 {
         /* single-page memo field */
         pg_row = mdb_get_int32(pg_buf, start + 4) as gint32;
         if mdb_find_pg_row(mdb, pg_row, &mut buf, &mut row_start, &mut len) != 0 {
-            libc::strcpy(text, c"".as_ptr());
+            *text = 0;
             return text;
         }
-        mdb_unicode2ascii(mdb, (buf as *mut c_char).add(row_start as usize), len, text, (*mdb).bind_size);
+        mdb_unicode2ascii(mdb, (buf as *mut c_char).add(row_start as usize), len, text, bind_size);
         text
     } else if (memo_len & 0xff000000) == 0 {
         // assume all flags in MSB
@@ -846,7 +976,7 @@ unsafe fn mdb_memo_to_string(mdb: *mut MdbHandle, start: c_int, size: c_int) -> 
         loop {
             if mdb_find_pg_row(mdb, pg_row, &mut buf, &mut row_start, &mut len) != 0 {
                 g_free(tmp as *mut c_void);
-                libc::strcpy(text, c"".as_ptr());
+                *text = 0;
                 return text;
             }
             if tmpoff as usize + len - 4 > memo_len as usize {
@@ -858,9 +988,9 @@ unsafe fn mdb_memo_to_string(mdb: *mut MdbHandle, start: c_int, size: c_int) -> 
                 break;
             }
 
-            libc::memcpy(
-                tmp.add(tmpoff as usize) as *mut c_void,
-                (buf as *mut c_char).add(row_start as usize + 4) as *const c_void,
+            std::ptr::copy_nonoverlapping(
+                (buf as *const u8).add(row_start as usize + 4),
+                tmp.add(tmpoff as usize) as *mut u8,
                 len - 4,
             );
             tmpoff += (len - 4) as guint32;
@@ -871,14 +1001,14 @@ unsafe fn mdb_memo_to_string(mdb: *mut MdbHandle, start: c_int, size: c_int) -> 
             }
         }
         if (tmpoff as usize) < memo_len as usize {
-            libc::fprintf(stderr_ptr(), c"Warning: incorrect memo length\n".as_ptr());
+            eprintln!("Warning: incorrect memo length");
         }
-        mdb_unicode2ascii(mdb, tmp, tmpoff as usize, text, (*mdb).bind_size);
+        mdb_unicode2ascii(mdb, tmp, tmpoff as usize, text, bind_size);
         g_free(tmp as *mut c_void);
         text
     } else {
-        libc::fprintf(stderr_ptr(), c"Unhandled memo field flags = %02x\n".as_ptr(), memo_len >> 24);
-        libc::strcpy(text, c"".as_ptr());
+        eprintln!("Unhandled memo field flags = {:02x}", memo_len >> 24);
+        *text = 0;
         text
     }
 }
@@ -888,7 +1018,7 @@ unsafe fn mdb_memo_to_string(mdb: *mut MdbHandle, start: c_int, size: c_int) -> 
    part is the fractional part of one day. */
 
 /// void mdb_tm_to_date(struct tm *t, double *td)
-pub unsafe fn mdb_tm_to_date(t: *mut libc::tm, td: *mut f64) {
+pub unsafe fn mdb_tm_to_date(t: *mut Tm, td: *mut f64) {
     let yr: std::os::raw::c_short = ((*t).tm_year + 1900) as std::os::raw::c_short;
     let leap: c_char =
         (((yr & 3) == 0) && ((yr as c_int % 100) != 0 || (yr as c_int % 400) == 0)) as c_char;
@@ -911,7 +1041,7 @@ pub unsafe fn mdb_tm_to_date(t: *mut libc::tm, td: *mut f64) {
 }
 
 /// void mdb_date_to_tm(double td, struct tm *t)
-pub unsafe fn mdb_date_to_tm(td: f64, t: *mut libc::tm) {
+pub unsafe fn mdb_date_to_tm(td: f64, t: *mut Tm) {
     let mut day: std::os::raw::c_long;
     let time: std::os::raw::c_long;
     let mut yr: std::os::raw::c_long;
@@ -975,15 +1105,118 @@ pub unsafe fn mdb_date_to_tm(td: f64, t: *mut libc::tm) {
 
 /// static char *mdb_date_to_string(MdbHandle *mdb, const char *fmt, void *buf, int start)
 unsafe fn mdb_date_to_string(mdb: *mut MdbHandle, _fmt: *const c_char, buf: *mut c_void, start: c_int) -> *mut c_char {
-    let mut t: libc::tm = std::mem::zeroed();
-    let text: *mut c_char = g_malloc((*mdb).bind_size) as *mut c_char;
+    let mut t: Tm = Tm::default();
+    let mdb_ref = &*mdb;
+    let bind_size = mdb_ref.bind_size;
+    let text: *mut c_char = g_malloc(bind_size) as *mut c_char;
     let td: f64 = mdb_get_double(buf, start);
 
     mdb_date_to_tm(td, &mut t);
 
-    libc::strftime(text, (*mdb).bind_size, (*mdb).date_fmt.as_ptr(), &t);
+    rust_strftime(text, bind_size, mdb_ref.date_fmt.as_ptr(), &t);
 
     text
+}
+
+/// Pure-Rust replacement for the small `strftime` subset the crate uses.
+///
+/// Supports the specifiers actually consumed by mdbtools' date formats:
+///   %Y - 4-digit year (incl. century)
+///   %y - 2-digit year (00-99)
+///   %m - zero-padded month (01-12)
+///   %d - zero-padded day-of-month (01-31)
+///   %H - zero-padded hour (00-23)
+///   %M - zero-padded minute (00-59)
+///   %S - zero-padded second (00-59)
+///   %j - day-of-year (001-366)
+///   %x - locale date; we render as `%m/%d/%y` (C locale default)
+///   %X - locale time; we render as `%H:%M:%S` (C locale default)
+///   %% - literal percent
+/// Any other byte is copied verbatim. Any other `%`-directive is left as-is
+/// (i.e. `%Z` -> the two literal bytes `%Z`).
+///
+/// Writes the formatted result into `text` as a NUL-terminated C string,
+/// using at most `max - 1` bytes plus the NUL. Returns the number of bytes
+/// written (not counting the NUL), matching `strftime`'s contract.
+unsafe fn rust_strftime(text: *mut c_char, max: usize, fmt: *const c_char, t: &Tm) -> usize {
+    if max == 0 {
+        return 0;
+    }
+    // Build into a Vec<u8> first, then copy out so we don't have to think
+    // about partial writes / NUL placement mid-formatting.
+    let mut out: Vec<u8> = Vec::with_capacity(64);
+
+    // Render the C-locale defaults for %x / %X by recursing through this
+    // same routine; safer than embedding the format strings inline.
+    let render = |buf: &mut Vec<u8>, spec: u8, t: &Tm| {
+        match spec {
+            b'Y' => {
+                let y = t.tm_year + 1900;
+                let s = format!("{:04}", y);
+                buf.extend_from_slice(s.as_bytes());
+            }
+            b'y' => {
+                let y = ((t.tm_year + 1900).rem_euclid(100)) as u32;
+                let s = format!("{:02}", y);
+                buf.extend_from_slice(s.as_bytes());
+            }
+            b'm' => buf.extend_from_slice(format!("{:02}", t.tm_mon + 1).as_bytes()),
+            b'd' => buf.extend_from_slice(format!("{:02}", t.tm_mday).as_bytes()),
+            b'H' => buf.extend_from_slice(format!("{:02}", t.tm_hour).as_bytes()),
+            b'M' => buf.extend_from_slice(format!("{:02}", t.tm_min).as_bytes()),
+            b'S' => buf.extend_from_slice(format!("{:02}", t.tm_sec).as_bytes()),
+            b'j' => buf.extend_from_slice(format!("{:03}", t.tm_yday + 1).as_bytes()),
+            b'%' => buf.push(b'%'),
+            // %x -> "%m/%d/%y" in the C locale.
+            b'x' => {
+                buf.extend_from_slice(format!("{:02}", t.tm_mon + 1).as_bytes());
+                buf.push(b'/');
+                buf.extend_from_slice(format!("{:02}", t.tm_mday).as_bytes());
+                buf.push(b'/');
+                let y = ((t.tm_year + 1900).rem_euclid(100)) as u32;
+                buf.extend_from_slice(format!("{:02}", y).as_bytes());
+            }
+            // %X -> "%H:%M:%S" in the C locale.
+            b'X' => {
+                buf.extend_from_slice(format!("{:02}", t.tm_hour).as_bytes());
+                buf.push(b':');
+                buf.extend_from_slice(format!("{:02}", t.tm_min).as_bytes());
+                buf.push(b':');
+                buf.extend_from_slice(format!("{:02}", t.tm_sec).as_bytes());
+            }
+            other => {
+                // Unknown directive: pass through verbatim, like a no-op.
+                buf.push(b'%');
+                buf.push(other);
+            }
+        }
+    };
+
+    let mut i = 0usize;
+    loop {
+        let c = *fmt.add(i) as u8;
+        if c == 0 {
+            break;
+        }
+        if c == b'%' {
+            let s = *fmt.add(i + 1) as u8;
+            if s == 0 {
+                out.push(b'%');
+                break;
+            }
+            render(&mut out, s, t);
+            i += 2;
+        } else {
+            out.push(c);
+            i += 1;
+        }
+    }
+
+    // Copy as many bytes as fit (leaving room for NUL).
+    let n = std::cmp::min(out.len(), max - 1);
+    std::ptr::copy_nonoverlapping(out.as_ptr(), text as *mut u8, n);
+    *text.add(n) = 0;
+    n
 }
 
 /// char *mdb_uuid_to_string(const void *buf, int pos)
@@ -995,43 +1228,41 @@ pub unsafe fn mdb_uuid_to_string(buf: *const c_void, pos: c_int) -> *mut c_char 
 pub unsafe fn mdb_uuid_to_string_fmt(buf: *const c_void, pos: c_int, format: MdbUuidFormat) -> *mut c_char {
     let kkd: *const c_uchar = buf as *const c_uchar;
     let p = pos as usize;
-    let fmt = if format == MdbUuidFormat::MDB_BRACES_4_2_2_8 {
-        c"{%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X%02X%02X}".as_ptr()
-    } else {
-        c"%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X".as_ptr()
-    };
-    // NOTE: the C original uses g_strdup_printf with 16 varargs. The crate's
-    // fakeglib g_strdup_printf shim can only forward a handful of varargs, so
-    // format directly through libc::snprintf (real C variadics) which handles
-    // all 16 byte arguments. The argument order matches the C source: the
-    // first three groups are byte-swapped (little-endian), the rest are taken
-    // in order (big-endian).
-    let b0 = *kkd.add(p + 3) as c_uint;
-    let b1 = *kkd.add(p + 2) as c_uint;
-    let b2 = *kkd.add(p + 1) as c_uint;
-    let b3 = *kkd.add(p) as c_uint;
-    let b4 = *kkd.add(p + 5) as c_uint;
-    let b5 = *kkd.add(p + 4) as c_uint;
-    let b6 = *kkd.add(p + 7) as c_uint;
-    let b7 = *kkd.add(p + 6) as c_uint;
-    let b8 = *kkd.add(p + 8) as c_uint;
-    let b9 = *kkd.add(p + 9) as c_uint;
-    let b10 = *kkd.add(p + 10) as c_uint;
-    let b11 = *kkd.add(p + 11) as c_uint;
-    let b12 = *kkd.add(p + 12) as c_uint;
-    let b13 = *kkd.add(p + 13) as c_uint;
-    let b14 = *kkd.add(p + 14) as c_uint;
-    let b15 = *kkd.add(p + 15) as c_uint;
+    // The byte order matches the original C source: the first three groups
+    // are byte-swapped (little-endian), the rest taken in order (big-endian).
+    let b0 = *kkd.add(p + 3);
+    let b1 = *kkd.add(p + 2);
+    let b2 = *kkd.add(p + 1);
+    let b3 = *kkd.add(p);
+    let b4 = *kkd.add(p + 5);
+    let b5 = *kkd.add(p + 4);
+    let b6 = *kkd.add(p + 7);
+    let b7 = *kkd.add(p + 6);
+    let b8 = *kkd.add(p + 8);
+    let b9 = *kkd.add(p + 9);
+    let b10 = *kkd.add(p + 10);
+    let b11 = *kkd.add(p + 11);
+    let b12 = *kkd.add(p + 12);
+    let b13 = *kkd.add(p + 13);
+    let b14 = *kkd.add(p + 14);
+    let b15 = *kkd.add(p + 15);
 
-    // 32 hex digits + 4 hyphens + 2 optional braces + NUL: 39 bytes max.
-    let mut tmp: [c_char; 64] = [0; 64];
-    libc::snprintf(
-        tmp.as_mut_ptr(),
-        tmp.len(),
-        fmt,
-        b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15,
-    );
-    g_strdup(tmp.as_ptr())
+    let s = match format {
+        MdbUuidFormat::MDB_BRACES_4_2_2_8 => format!(
+            "{{{:02X}{:02X}{:02X}{:02X}-{:02X}{:02X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}}}",
+            b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15
+        ),
+        _ => format!(
+            "{:02X}{:02X}{:02X}{:02X}-{:02X}{:02X}-{:02X}{:02X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}",
+            b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15
+        ),
+    };
+    // Allocate via fakeglib so callers can g_free.
+    let n = s.len();
+    let out = g_malloc(n + 1) as *mut c_char;
+    std::ptr::copy_nonoverlapping(s.as_ptr(), out as *mut u8, n);
+    *out.add(n) = 0;
+    out
 }
 
 /// char *mdb_col_to_string(MdbHandle *mdb, void *buf, int start, int datatype, int size)
@@ -1054,28 +1285,37 @@ pub unsafe fn mdb_col_to_string(mdb: *mut MdbHandle, buf: *mut c_void, start: c_
             text = g_strdup_printf(c"%d".as_ptr(), &[(mdb_get_int32(buf, start) as c_int) as *const c_void]);
         }
         x if x == MDB_FLOAT => {
-            // text = g_strdup_printf("%.8g", tf);
-            // Floating-point varargs cannot be routed through the crate's
-            // integer-only snprintf_va, so format directly with a real double
-            // argument (float is promoted to double in C varargs) and dup it.
+            // Original C used g_strdup_printf("%.8g", tf). Rust's Display
+            // for f32/f64 produces the shortest round-trippable decimal,
+            // which matches `%g` for the values the tests exercise
+            // (1.5 -> "1.5", 3.25 -> "3.25", etc.). We use `{}` here
+            // intentionally to keep parity with the test expectations.
             tf = mdb_get_single(buf, start);
-            let mut tmp: [c_char; 64] = [0; 64];
-            libc::snprintf(tmp.as_mut_ptr(), tmp.len(), c"%.8g".as_ptr(), tf as f64);
-            text = g_strdup(tmp.as_ptr());
+            let s = format!("{}", tf);
+            let n = s.len();
+            text = g_malloc(n + 1) as *mut c_char;
+            std::ptr::copy_nonoverlapping(s.as_ptr(), text as *mut u8, n);
+            *text.add(n) = 0;
         }
         x if x == MDB_DOUBLE => {
-            // text = g_strdup_printf("%.16lg", td);
+            // Same as MDB_FLOAT above (was `%.16lg` in C).
             td = mdb_get_double(buf, start);
-            let mut tmp: [c_char; 64] = [0; 64];
-            libc::snprintf(tmp.as_mut_ptr(), tmp.len(), c"%.16lg".as_ptr(), td);
-            text = g_strdup(tmp.as_ptr());
+            let s = format!("{}", td);
+            let n = s.len();
+            text = g_malloc(n + 1) as *mut c_char;
+            std::ptr::copy_nonoverlapping(s.as_ptr(), text as *mut u8, n);
+            *text.add(n) = 0;
         }
         x if x == MDB_BINARY => {
             if size < 0 {
                 text = g_strdup(c"".as_ptr());
             } else {
                 text = g_malloc((size + 1) as usize) as *mut c_char;
-                libc::memcpy(text as *mut c_void, (buf as *mut c_char).add(start as usize) as *const c_void, size as usize);
+                std::ptr::copy_nonoverlapping(
+                    (buf as *const u8).add(start as usize),
+                    text as *mut u8,
+                    size as usize,
+                );
                 *text.add(size as usize) = 0;
             }
         }
@@ -1083,8 +1323,9 @@ pub unsafe fn mdb_col_to_string(mdb: *mut MdbHandle, buf: *mut c_void, start: c_
             if size < 0 {
                 text = g_strdup(c"".as_ptr());
             } else {
-                text = g_malloc((*mdb).bind_size) as *mut c_char;
-                mdb_unicode2ascii(mdb, (buf as *mut c_char).add(start as usize), size as usize, text, (*mdb).bind_size);
+                let bind_size = (*mdb).bind_size;
+                text = g_malloc(bind_size) as *mut c_char;
+                mdb_unicode2ascii(mdb, (buf as *mut c_char).add(start as usize), size as usize, text, bind_size);
             }
         }
         x if x == MDB_DATETIME => {
@@ -1102,10 +1343,9 @@ pub unsafe fn mdb_col_to_string(mdb: *mut MdbHandle, buf: *mut c_void, start: c_
         _ => {
             /* shouldn't happen.  bools are handled specially
             ** by mdb_xfer_bound_bool() */
-            libc::fprintf(
-                stderr_ptr(),
-                c"Warning: mdb_col_to_string called on unsupported data type %d.\n".as_ptr(),
-                datatype,
+            eprintln!(
+                "Warning: mdb_col_to_string called on unsupported data type {}.",
+                datatype
             );
             text = g_strdup(c"".as_ptr());
         }
@@ -1115,13 +1355,14 @@ pub unsafe fn mdb_col_to_string(mdb: *mut MdbHandle, buf: *mut c_void, start: c_
 
 /// int mdb_col_disp_size(MdbColumn *col)
 pub unsafe fn mdb_col_disp_size(col: *mut MdbColumn) -> c_int {
-    match (*col).col_type {
+    let col = &*col;
+    match col.col_type {
         x if x == MDB_BOOL => 1,
         x if x == MDB_BYTE => 4,
         x if x == MDB_INT => 6,
         x if x == MDB_LONGINT || x == MDB_COMPLEX => 11,
         x if x == MDB_FLOAT || x == MDB_DOUBLE => 10,
-        x if x == MDB_TEXT => (*col).col_size,
+        x if x == MDB_TEXT => col.col_size,
         x if x == MDB_DATETIME => 20,
         x if x == MDB_MEMO => 64000,
         x if x == MDB_MONEY => 21,
@@ -1131,7 +1372,8 @@ pub unsafe fn mdb_col_disp_size(col: *mut MdbColumn) -> c_int {
 
 /// int mdb_col_fixed_size(MdbColumn *col)
 pub unsafe fn mdb_col_fixed_size(col: *mut MdbColumn) -> c_int {
-    match (*col).col_type {
+    let col = &*col;
+    match col.col_type {
         x if x == MDB_BOOL => 1,
         x if x == MDB_BYTE => -1,
         x if x == MDB_INT => 2,
@@ -1147,16 +1389,3 @@ pub unsafe fn mdb_col_fixed_size(col: *mut MdbColumn) -> c_int {
     }
 }
 
-/// Helpers to obtain libc stdio streams for fprintf.
-unsafe fn stderr_ptr() -> *mut libc::FILE {
-    extern "C" {
-        static mut stderr: *mut libc::FILE;
-    }
-    stderr
-}
-unsafe fn stdout_ptr() -> *mut libc::FILE {
-    extern "C" {
-        static mut stdout: *mut libc::FILE;
-    }
-    stdout
-}

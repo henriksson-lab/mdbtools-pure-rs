@@ -36,7 +36,8 @@ unsafe fn mdb_map_find_next1(mdb: *mut MdbHandle, map: *mut c_uchar, map_sz: c_u
     * map_ind gives us the starting usage_map entry
     * offset gives us a page offset into the bitmap
     */
-    let usage_bitlen: guint32 = (((*(*mdb).fmt).pg_size - 4) * 8) as guint32;
+    let pg_size = (*(*mdb).fmt).pg_size;
+    let usage_bitlen: guint32 = ((pg_size - 4) * 8) as guint32;
     let max_map_pgs: guint32 = (map_sz - 1) / 4;
     let mut map_ind: guint32 = (start_pg + 1) / usage_bitlen;
     let mut offset: guint32 = (start_pg + 1) % usage_bitlen;
@@ -47,7 +48,7 @@ unsafe fn mdb_map_find_next1(mdb: *mut MdbHandle, map: *mut c_uchar, map_sz: c_u
             map_ind += 1;
             continue;
         }
-        if mdb_read_alt_pg(mdb, map_pg as std::os::raw::c_ulong) != (*(*mdb).fmt).pg_size {
+        if mdb_read_alt_pg(mdb, map_pg as std::os::raw::c_ulong) != pg_size {
             eprintln!("Oops! didn't get a full page at {}", map_pg);
             return -1;
         }
@@ -88,15 +89,16 @@ pub unsafe fn mdb_alloc_page(_table: *mut MdbTableDef) -> gint32 {
 
 /// gint32 mdb_map_find_next_freepage(MdbTableDef *table, int row_size)
 pub unsafe fn mdb_map_find_next_freepage(table: *mut MdbTableDef, row_size: c_int) -> gint32 {
-    let entry: *mut MdbCatalogEntry = (*table).entry;
+    let table_ref = &*table;
+    let entry: *mut MdbCatalogEntry = table_ref.entry;
     let mdb: *mut MdbHandle = (*entry).mdb;
     let mut pgnum: gint32;
     let mut cur_pg: guint32 = 0;
 
     loop {
         pgnum = mdb_map_find_next(mdb,
-                (*table).free_usage_map,
-                (*table).freemap_sz as c_uint, cur_pg);
+                table_ref.free_usage_map,
+                table_ref.freemap_sz as c_uint, cur_pg);
         //printf("looking at page %d\n", pgnum);
         if pgnum == 0 {
             /* allocate new page */

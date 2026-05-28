@@ -16,43 +16,89 @@ macro_rules! TRACE {
 }
 
 /// static size_t unicode2ascii(struct _hdbc* dbc, const SQLWCHAR *_in, size_t _in_count, SQLCHAR *_out, size_t _out_len);
+///
+/// Originally went UCS-2LE -> wchar_t -> uselocale("C.UTF-8") -> wcstombs ->
+/// UTF-8. We can do the same thing directly without the wchar_t / locale
+/// hop: SQLWCHAR is 16-bit and Access stores text as UCS-2LE, so this is a
+/// straight UTF-16LE -> UTF-8 conversion (surrogate pairs included).
 unsafe fn unicode2ascii(
-    dbc: *mut _hdbc,
+    _dbc: *mut _hdbc,
     _in: *const SQLWCHAR,
     _in_count: usize,
     _out: *mut SQLCHAR,
     _out_len: usize,
 ) -> usize {
-    let w = libc::malloc((_in_count + 1) * std::mem::size_of::<libc::wchar_t>())
-        as *mut libc::wchar_t;
-    let mut i: usize;
-    let mut count: usize;
-
-    i = 0;
-    while i < _in_count {
-        *w.add(i) = *_in.add(i) as libc::wchar_t; // wchar_t might be larger than SQLWCHAR
-        i += 1;
-    }
-    *w.add(_in_count) = 0;
-
-    // Non-Windows path:
-    // locale_t oldlocale = uselocale(dbc->locale);
-    // count = wcstombs((char *)_out, w, _out_len);
-    // uselocale(oldlocale);
-    let oldlocale = libc::uselocale((*dbc).locale as libc::locale_t);
-    count = libc::wcstombs(_out as *mut c_char, w, _out_len);
-    libc::uselocale(oldlocale);
-
-    libc::free(w as *mut c_void);
-    if count == usize::MAX {
+    if _out.is_null() || _out_len == 0 {
         return 0;
     }
+    let mut written: usize = 0;
+    let mut i: usize = 0;
+    while i < _in_count {
+        let u = *_in.add(i) as u32;
+        i += 1;
 
-    if count < _out_len {
-        *_out.add(count) = b'\0';
+        // Decode any surrogate pair into a single codepoint.
+        let cp: u32 = if (0xD800..=0xDBFF).contains(&u) && i < _in_count {
+            let lo = *_in.add(i) as u32;
+            if (0xDC00..=0xDFFF).contains(&lo) {
+                i += 1;
+                0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00)
+            } else {
+                // Lone high surrogate; emit replacement-ish byte (0xFFFD)
+                // semantics: leave as-is, libc wcstombs would have stopped.
+                u
+            }
+        } else {
+            u
+        };
+
+        // Compute UTF-8 length.
+        let needed = if cp < 0x80 {
+            1
+        } else if cp < 0x800 {
+            2
+        } else if cp < 0x10000 {
+            3
+        } else if cp <= 0x10FFFF {
+            4
+        } else {
+            // Out-of-range; original wcstombs would return (size_t)-1; mirror
+            // by stopping here (and returning 0 per existing convention).
+            return 0;
+        };
+        // Stop if we can't fit one more codepoint AND its NUL terminator
+        // logic later. wcstombs stops when output buffer is full but does NOT
+        // write a partial codepoint.
+        if written + needed > _out_len {
+            break;
+        }
+        match needed {
+            1 => {
+                *_out.add(written) = cp as u8;
+            }
+            2 => {
+                *_out.add(written) = 0xC0 | ((cp >> 6) as u8 & 0x1F);
+                *_out.add(written + 1) = 0x80 | (cp as u8 & 0x3F);
+            }
+            3 => {
+                *_out.add(written) = 0xE0 | ((cp >> 12) as u8 & 0x0F);
+                *_out.add(written + 1) = 0x80 | ((cp >> 6) as u8 & 0x3F);
+                *_out.add(written + 2) = 0x80 | (cp as u8 & 0x3F);
+            }
+            _ => {
+                *_out.add(written) = 0xF0 | ((cp >> 18) as u8 & 0x07);
+                *_out.add(written + 1) = 0x80 | ((cp >> 12) as u8 & 0x3F);
+                *_out.add(written + 2) = 0x80 | ((cp >> 6) as u8 & 0x3F);
+                *_out.add(written + 3) = 0x80 | (cp as u8 & 0x3F);
+            }
+        }
+        written += needed;
     }
 
-    count
+    if written < _out_len {
+        *_out.add(written) = b'\0';
+    }
+    written
 }
 
 /// static int sqlwlen(SQLWCHAR *p);
@@ -84,7 +130,7 @@ pub unsafe fn SQLDriverConnectW(
     }
     {
         let mut l: usize = (cbConnStrIn as usize) * 4;
-        let tmp = libc::malloc(l + 1) as *mut SQLCHAR;
+        let tmp = g_malloc(l + 1) as *mut SQLCHAR;
         let ret: SQLRETURN;
         l = unicode2ascii(hdbc as *mut _hdbc, szConnStrIn, cbConnStrIn as usize, tmp, l);
         let _ = l;
@@ -98,7 +144,7 @@ pub unsafe fn SQLDriverConnectW(
             pcbConnStrOut,
             fDriverCompletion,
         );
-        libc::free(tmp as *mut c_void);
+        g_free(tmp as *mut c_void);
         if !szConnStrOut.is_null() && cbConnStrOutMax > 0 {
             *szConnStrOut = 0;
         }
@@ -136,9 +182,9 @@ pub unsafe fn SQLConnectW(
         let mut l1: usize = (cbDSN as usize) * 4;
         let mut l2: usize = (cbUID as usize) * 4;
         let mut l3: usize = (cbAuthStr as usize) * 4;
-        let tmp1 = libc::calloc(l1, 1) as *mut SQLCHAR;
-        let tmp2 = libc::calloc(l2, 1) as *mut SQLCHAR;
-        let tmp3 = libc::calloc(l3, 1) as *mut SQLCHAR;
+        let tmp1 = g_malloc0(l1) as *mut SQLCHAR;
+        let tmp2 = g_malloc0(l2) as *mut SQLCHAR;
+        let tmp3 = g_malloc0(l3) as *mut SQLCHAR;
         let ret: SQLRETURN;
         l1 = unicode2ascii(hdbc as *mut _hdbc, szDSN, cbDSN as usize, tmp1, l1);
         l2 = unicode2ascii(hdbc as *mut _hdbc, szUID, cbUID as usize, tmp2, l2);
@@ -152,9 +198,9 @@ pub unsafe fn SQLConnectW(
             tmp3,
             l3 as SQLSMALLINT,
         );
-        libc::free(tmp1 as *mut c_void);
-        libc::free(tmp2 as *mut c_void);
-        libc::free(tmp3 as *mut c_void);
+        g_free(tmp1 as *mut c_void);
+        g_free(tmp2 as *mut c_void);
+        g_free(tmp3 as *mut c_void);
         ret
     }
 }
@@ -178,7 +224,7 @@ pub unsafe fn SQLDescribeColW(
     }
     {
         let mut l: usize = (cbColNameMax as usize) * 4 + 1;
-        let tmp = libc::calloc(l, 1) as *mut SQLCHAR;
+        let tmp = g_malloc0(l) as *mut SQLCHAR;
         let ret: SQLRETURN = SQLDescribeCol(
             hstmt,
             icol,
@@ -197,7 +243,7 @@ pub unsafe fn SQLDescribeColW(
             szColName,
             cbColNameMax as usize,
         ) as SQLSMALLINT;
-        libc::free(tmp as *mut c_void);
+        g_free(tmp as *mut c_void);
         ret
     }
 }
@@ -217,7 +263,7 @@ pub unsafe fn SQLColAttributesW(
         SQLColAttributes(hstmt, icol, fDescType, rgbDesc, cbDescMax, pcbDesc, pfDesc)
     } else {
         let mut l: usize = (cbDescMax as usize) * 4 + 1;
-        let tmp = libc::calloc(l, 1) as *mut SQLCHAR;
+        let tmp = g_malloc0(l) as *mut SQLCHAR;
         let ret: SQLRETURN = SQLColAttributes(
             hstmt,
             icol,
@@ -234,7 +280,7 @@ pub unsafe fn SQLColAttributesW(
             rgbDesc as *mut SQLWCHAR,
             cbDescMax as usize,
         ) as SQLSMALLINT;
-        libc::free(tmp as *mut c_void);
+        g_free(tmp as *mut c_void);
         ret
     }
 }
@@ -253,7 +299,7 @@ pub unsafe fn SQLErrorW(
     let mut szSqlState8: [SQLCHAR; 6] = [0; 6];
     // VLA in C: SQLCHAR szErrorMsg8[3*cbErrorMsgMax+1];
     let msg8_len: usize = (3 * cbErrorMsgMax as isize + 1) as usize;
-    let szErrorMsg8 = libc::calloc(msg8_len, 1) as *mut SQLCHAR;
+    let szErrorMsg8 = g_malloc0(msg8_len) as *mut SQLCHAR;
     let mut pcbErrorMsg8: SQLSMALLINT = 0;
     let result: SQLRETURN;
 
@@ -294,7 +340,7 @@ pub unsafe fn SQLErrorW(
             *pcbErrorMsg = pcb as SQLSMALLINT;
         }
     }
-    libc::free(szErrorMsg8 as *mut c_void);
+    g_free(szErrorMsg8 as *mut c_void);
     result
 }
 
@@ -311,7 +357,7 @@ pub unsafe fn SQLExecDirectW(
     }
     {
         let mut l: usize = (cbSqlStr as usize) * 4;
-        let tmp = libc::calloc(l, 1) as *mut SQLCHAR;
+        let tmp = g_malloc0(l) as *mut SQLCHAR;
         let ret: SQLRETURN;
         l = unicode2ascii(
             (*(hstmt as *mut _hstmt)).hdbc,
@@ -322,7 +368,7 @@ pub unsafe fn SQLExecDirectW(
         );
         ret = SQLExecDirect(hstmt, tmp, l as SQLINTEGER);
         TRACE!("SQLExecDirectW end");
-        libc::free(tmp as *mut c_void);
+        g_free(tmp as *mut c_void);
         ret
     }
 }
@@ -345,7 +391,7 @@ pub unsafe fn SQLColumnsW(
     }
     {
         let mut l: usize = (cbTableName as usize) * 4;
-        let tmp = libc::calloc(l, 1) as *mut SQLCHAR;
+        let tmp = g_malloc0(l) as *mut SQLCHAR;
         let ret: SQLRETURN;
         l = unicode2ascii(
             (*(hstmt as *mut _hstmt)).hdbc,
@@ -365,7 +411,7 @@ pub unsafe fn SQLColumnsW(
             std::ptr::null_mut(),
             0,
         );
-        libc::free(tmp as *mut c_void);
+        g_free(tmp as *mut c_void);
         ret
     }
 }
@@ -388,7 +434,7 @@ pub unsafe fn SQLGetInfoW(
     }
 
     let mut l: usize = (cbInfoValueMax as usize) * 4 + 1;
-    let tmp = libc::calloc(l, 1) as *mut SQLCHAR;
+    let tmp = g_malloc0(l) as *mut SQLCHAR;
     let ret: SQLRETURN = SQLGetInfo(
         hdbc,
         fInfoType,
@@ -406,6 +452,6 @@ pub unsafe fn SQLGetInfoW(
     if !pcbInfoValue.is_null() {
         *pcbInfoValue = pcb as SQLSMALLINT;
     }
-    libc::free(tmp as *mut c_void);
+    g_free(tmp as *mut c_void);
     ret
 }

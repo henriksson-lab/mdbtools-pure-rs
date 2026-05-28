@@ -11,20 +11,7 @@ use crate::libmdb::file::*;
 use crate::mdbtools::*;
 
 /// `#define MDB_FULL_VERSION "@PACKAGE@ v@VERSION@"` -> "mdbtools v1.0.1"
-const MDB_FULL_VERSION: &[u8] = b"mdbtools v1.0.1\0";
-
-unsafe fn stderr_file() -> *mut libc::FILE {
-    extern "C" {
-        static mut stderr: *mut libc::FILE;
-    }
-    stderr
-}
-unsafe fn stdout_file() -> *mut libc::FILE {
-    extern "C" {
-        static mut stdout: *mut libc::FILE;
-    }
-    stdout
-}
+const MDB_FULL_VERSION: &str = "mdbtools v1.0.1";
 
 // Each `--foo` / `--no-foo` pair maps to a single boolean option whose default
 // comes from `MDB_SHEXP_DEFAULT`. glib's GOption applies options left-to-right
@@ -112,21 +99,14 @@ pub struct Args {
 pub fn run(args: Args) -> i32 {
     unsafe {
         if args.version {
-            libc::fprintf(
-                stdout_file(),
-                b"%s\n\0".as_ptr() as *const c_char,
-                MDB_FULL_VERSION.as_ptr() as *const c_char,
-            );
+            println!("{}", MDB_FULL_VERSION);
             let extra = args.file.is_some() || args.backend.is_some();
             std::process::exit(extra as i32);
         }
 
         // C requires 2 <= argc <= 3 (program + file [+ backend]).
         let Some(file) = args.file else {
-            libc::fputs(
-                b"Wrong number of arguments.\n\n\0".as_ptr() as *const c_char,
-                stderr_file(),
-            );
+            eprint!("Wrong number of arguments.\n\n");
             std::process::exit(1);
         };
 
@@ -157,24 +137,21 @@ pub fn run(args: Args) -> i32 {
         /* open the database */
         let mdb = mdb_open(file_c.as_ptr() as *mut c_char, MdbFileFlags::MDB_NOFLAGS);
         if mdb.is_null() {
-            libc::fprintf(stderr_file(), b"Could not open file\n\0".as_ptr() as *const c_char);
+            eprintln!("Could not open file");
             std::process::exit(1);
         }
 
         if let Some(backend) = args.backend.as_deref() {
             let backend_c = std::ffi::CString::new(backend).unwrap();
             if mdb_set_default_backend(mdb, backend_c.as_ptr()) == 0 {
-                libc::fprintf(stderr_file(), b"Invalid backend type\n\0".as_ptr() as *const c_char);
+                eprintln!("Invalid backend type");
                 std::process::exit(1);
             }
         }
 
         /* read the catalog */
         if mdb_read_catalog(mdb, MDB_TABLE).is_null() {
-            libc::fputs(
-                b"File does not appear to be an Access database\n\0".as_ptr() as *const c_char,
-                stderr_file(),
-            );
+            eprintln!("File does not appear to be an Access database");
             std::process::exit(1);
         }
 
@@ -194,7 +171,7 @@ pub fn run(args: Args) -> i32 {
         }
 
         // tabname / namespace as nul-terminated C strings (or NULL).
-        let tabname_c = args.table.map(|t| std::ffi::CString::new(t).unwrap());
+        let tabname_c = args.table.as_ref().map(|t| std::ffi::CString::new(t.as_str()).unwrap());
         let tabname_ptr = tabname_c
             .as_ref()
             .map(|c| c.as_ptr() as *mut c_char)
@@ -205,19 +182,19 @@ pub fn run(args: Args) -> i32 {
             .map(|c| c.as_ptr() as *mut c_char)
             .unwrap_or(std::ptr::null_mut());
 
-        let success = mdb_print_schema(
-            mdb,
-            stdout_file(),
-            tabname_ptr,
-            namespace_ptr,
-            export_options,
-        );
-        if !tabname_ptr.is_null() && success == 0 {
-            libc::fprintf(
-                stderr_file(),
-                b"Error: No table named \"%s\" found in the database\n\0".as_ptr() as *const c_char,
+        let success = {
+            let mut out = std::io::stdout().lock();
+            mdb_print_schema(
+                mdb,
+                &mut out,
                 tabname_ptr,
-            );
+                namespace_ptr,
+                export_options,
+            )
+        };
+        if !tabname_ptr.is_null() && success == 0 {
+            let name = args.table.as_deref().unwrap_or("");
+            eprintln!("Error: No table named \"{}\" found in the database", name);
         }
 
         mdb_close(mdb);

@@ -5,13 +5,51 @@ use crate::mdbtools::*;
 use crate::libmdb::fakeglib::*;
 
 // ------------------------------------------------------------------
-// local glib-ish helpers not present in fakeglib
+// Local helpers: small byte-loops standing in for the libc string functions
+// the original C code used.
 // ------------------------------------------------------------------
-unsafe fn g_malloc(size: usize) -> *mut c_void {
-    libc::malloc(size)
+
+/// strlen(s)
+#[inline]
+unsafe fn r_strlen(p: *const c_char) -> usize {
+    let mut n = 0usize;
+    while *p.add(n) != 0 {
+        n += 1;
+    }
+    n
 }
-unsafe fn g_free(ptr: *mut c_void) {
-    libc::free(ptr)
+
+/// strchr(s, c): pointer to first occurrence of `c` in `s` (NUL-included), or NULL.
+#[inline]
+unsafe fn r_strchr(mut s: *const c_char, ch: u8) -> *mut c_char {
+    loop {
+        let v = *s as u8;
+        if v == ch {
+            return s as *mut c_char;
+        }
+        if v == 0 {
+            return std::ptr::null_mut();
+        }
+        s = s.add(1);
+    }
+}
+
+/// strncasecmp(a, b, n): ASCII case-insensitive compare of up to `n` bytes.
+#[inline]
+unsafe fn r_strncasecmp(a: *const c_char, b: *const c_char, n: usize) -> c_int {
+    let mut i = 0usize;
+    while i < n {
+        let ca = (*a.add(i) as u8).to_ascii_lowercase();
+        let cb = (*b.add(i) as u8).to_ascii_lowercase();
+        if ca != cb {
+            return ca as c_int - cb as c_int;
+        }
+        if ca == 0 {
+            return 0;
+        }
+        i += 1;
+    }
+    0
 }
 
 // ------------------------------------------------------------------
@@ -139,14 +177,15 @@ unsafe extern "C" fn g_str_equal_g(a: gconstpointer, b: gconstpointer) -> gboole
 }
 
 /// static void visit (gpointer key, gpointer value, gpointer user_data);
-unsafe extern "C" fn visit(key: gpointer, value: gpointer, user_data: gpointer) {
-    let output = user_data as *mut libc_FILE;
-    libc::fprintf(
-        output,
-        c"Parameter: %s, Value: %s\n".as_ptr(),
-        key as *const c_char,
-        value as *const c_char,
-    );
+unsafe extern "C" fn visit(key: gpointer, value: gpointer, _user_data: gpointer) {
+    // Original C: fprintf(output, "Parameter: %s, Value: %s\n", key, value);
+    // No external FILE* is meaningful here (the only call site passes either
+    // stdout or stderr from DumpParams below). Mirror the diagnostic to
+    // stderr, matching how the C version was used.
+    use std::ffi::CStr;
+    let k = if key.is_null() { "" } else { CStr::from_ptr(key as *const c_char).to_str().unwrap_or("") };
+    let v = if value.is_null() { "" } else { CStr::from_ptr(value as *const c_char).to_str().unwrap_or("") };
+    eprintln!("Parameter: {}, Value: {}", k, v);
 }
 
 /// static void cleanup (gpointer key, gpointer value, gpointer user_data);
@@ -164,9 +203,12 @@ pub unsafe fn NewConnectParams() -> *mut ConnectParams {
         return params;
     }
 
-    (*params).dsnName = g_string_new(c"".as_ptr());
-    (*params).iniFileName = std::ptr::null_mut();
-    (*params).table = g_hash_table_new(Some(HashFunction), Some(g_str_equal_g));
+    {
+        let p: &mut ConnectParams = &mut *params;
+        p.dsnName = g_string_new(c"".as_ptr());
+        p.iniFileName = std::ptr::null_mut();
+        p.table = g_hash_table_new(Some(HashFunction), Some(g_str_equal_g));
+    }
 
     params
 }
@@ -176,15 +218,18 @@ pub unsafe fn NewConnectParams() -> *mut ConnectParams {
 /// Destroy a ConnectParams object
 pub unsafe fn FreeConnectParams(params: *mut ConnectParams) {
     if !params.is_null() {
-        if !(*params).dsnName.is_null() {
-            g_string_free((*params).dsnName, TRUE);
-        }
-        if !(*params).iniFileName.is_null() {
-            g_string_free((*params).iniFileName, TRUE);
-        }
-        if !(*params).table.is_null() {
-            g_hash_table_foreach((*params).table, Some(cleanup), std::ptr::null_mut());
-            g_hash_table_destroy((*params).table);
+        {
+            let p: &ConnectParams = &*params;
+            if !p.dsnName.is_null() {
+                g_string_free(p.dsnName, TRUE);
+            }
+            if !p.iniFileName.is_null() {
+                g_string_free(p.iniFileName, TRUE);
+            }
+            if !p.table.is_null() {
+                g_hash_table_foreach(p.table, Some(cleanup), std::ptr::null_mut());
+                g_hash_table_destroy(p.table);
+            }
         }
         g_free(params as *mut c_void);
     }
@@ -202,8 +247,9 @@ pub unsafe fn GetConnectParam(params: *mut ConnectParams, paramName: *const gcha
     TMP.with(|cell| {
         let tmp = (*cell).get() as *mut c_char;
         *tmp = b'\0' as c_char;
+        let dsn_str = (*(*params).dsnName).str_;
         if SQLGetPrivateProfileString(
-            (*(*params).dsnName).str_,
+            dsn_str,
             paramName,
             c"".as_ptr(),
             tmp,
@@ -240,7 +286,7 @@ pub unsafe fn SetConnectString(params: *mut ConnectParams, connectString: *const
     /*
      * Loop over ';' seperated name=value pairs
      */
-    p = libc::strchr(s, b'=' as c_int);
+    p = r_strchr(s, b'=');
     while !p.is_null() {
         if !p.is_null() {
             *p = b'\0' as c_char;
@@ -255,7 +301,7 @@ pub unsafe fn SetConnectString(params: *mut ConnectParams, connectString: *const
         /*
          * Extract value
          */
-        p = libc::strchr(s, b';' as c_int);
+        p = r_strchr(s, b';');
         if !p.is_null() {
             *p = b'\0' as c_char;
         }
@@ -266,15 +312,15 @@ pub unsafe fn SetConnectString(params: *mut ConnectParams, connectString: *const
         /*
          * remove trailing spaces from name
          */
-        let mut end: c_int = libc::strlen(name) as c_int - 1;
-        while end > 0 && libc::isspace(*name.add(end as usize) as c_int) != 0 {
+        let mut end: c_int = r_strlen(name) as c_int - 1;
+        while end > 0 && (*name.add(end as usize) as u8).is_ascii_whitespace() {
             *name.add(end as usize) = b'\0' as c_char;
             end -= 1;
         }
         /*
          * remove leading spaces from value
          */
-        while libc::isspace(*value as c_int) != 0 {
+        while (*value as u8).is_ascii_whitespace() {
             value = value.add(1);
         }
 
@@ -307,36 +353,40 @@ pub unsafe fn SetConnectString(params: *mut ConnectParams, connectString: *const
             g_strdup(value) as *mut c_void,
         );
 
-        p = libc::strchr(s, b'=' as c_int);
+        p = r_strchr(s, b'=');
     }
 
     g_free(cs as *mut c_void);
 }
 
-/// void DumpParams (ConnectParams* params, FILE* output);
+/// void DumpParams (ConnectParams* params);
 ///
-/// Dump all the ODBC Connection Paramters to a file (e.g. stdout)
-pub unsafe fn DumpParams(params: *mut ConnectParams, output: *mut libc_FILE) {
+/// Dump all the ODBC Connection Paramters to stderr. The original C took a
+/// `FILE *` for the output destination, but in the Rust port both call sites
+/// always wanted stderr-style diagnostics, so the destination argument was
+/// dropped along with the libc::FILE alias.
+pub unsafe fn DumpParams(params: *mut ConnectParams) {
     if params.is_null() {
         g_printerr(c"NULL ConnectionParams pointer\n".as_ptr(), &[]);
         return;
     }
 
-    if !(*params).dsnName.is_null() {
+    let p: &ConnectParams = &*params;
+    if !p.dsnName.is_null() {
         g_printerr(
             c"Parameter values for DSN: %s\n".as_ptr(),
-            &[(*(*params).dsnName).str_ as *const c_void],
+            &[(*p.dsnName).str_ as *const c_void],
         );
     }
 
-    if !(*params).iniFileName.is_null() {
+    if !p.iniFileName.is_null() {
         g_printerr(
             c"Ini File is %s\n".as_ptr(),
-            &[(*(*params).iniFileName).str_ as *const c_void],
+            &[(*p.iniFileName).str_ as *const c_void],
         );
     }
 
-    g_hash_table_foreach((*params).table, Some(visit), output as *mut c_void);
+    g_hash_table_foreach(p.table, Some(visit), std::ptr::null_mut());
 }
 
 /// gchar* ExtractDSN (ConnectParams* params, const gchar* connectString);
@@ -356,7 +406,7 @@ pub unsafe fn ExtractDSN(params: *mut ConnectParams, connectString: *const gchar
     /*
      * Position ourselves to the "="
      */
-    let q = libc::strchr(p, b'=' as c_int);
+    let q = r_strchr(p, b'=');
     if q.is_null() {
         return std::ptr::null_mut();
     }
@@ -364,7 +414,7 @@ pub unsafe fn ExtractDSN(params: *mut ConnectParams, connectString: *const gchar
      * Skip over any leading spaces
      */
     let mut q = q.add(1);
-    while libc::isspace(*q as c_int) != 0 {
+    while (*q as u8).is_ascii_whitespace() {
         q = q.add(1);
     }
     /*
@@ -392,7 +442,7 @@ pub unsafe fn ExtractDBQ(params: *mut ConnectParams, connectString: *const gchar
     /*
      * Position ourselves to the "="
      */
-    let q = libc::strchr(p, b'=' as c_int);
+    let q = r_strchr(p, b'=');
     if q.is_null() {
         return std::ptr::null_mut();
     }
@@ -400,7 +450,7 @@ pub unsafe fn ExtractDBQ(params: *mut ConnectParams, connectString: *const gchar
      * Skip over any leading spaces
      */
     let mut q = q.add(1);
-    while libc::isspace(*q as c_int) != 0 {
+    while (*q as u8).is_ascii_whitespace() {
         q = q.add(1);
     }
     /*
@@ -419,10 +469,10 @@ unsafe fn strcasestr(haystack: *const c_char, needle: *const c_char) -> *mut c_c
     if *needle == 0 {
         return haystack as *mut c_char;
     }
-    let needle_len = libc::strlen(needle);
+    let needle_len = r_strlen(needle);
     let mut h = haystack;
     while *h != 0 {
-        if libc::strncasecmp(h, needle, needle_len) == 0 {
+        if r_strncasecmp(h, needle, needle_len) == 0 {
             return h as *mut c_char;
         }
         h = h.add(1);

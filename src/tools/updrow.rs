@@ -4,7 +4,8 @@
 //! C usage: `updrow <file> <table> <sargs> <updstr>`.
 
 use std::ffi::CString;
-use std::os::raw::{c_char, c_int, c_uint, c_void};
+use std::io::Write;
+use std::os::raw::{c_char, c_int, c_void};
 
 use crate::mdbtools::*;
 use crate::libmdb::fakeglib::*;
@@ -13,13 +14,6 @@ use crate::libmdb::table::*;
 use crate::libmdb::data::*;
 use crate::libmdb::index::*;
 use crate::libmdb::write::*;
-
-unsafe fn stderr_file() -> *mut libc::FILE {
-    extern "C" {
-        static mut stderr: *mut libc::FILE;
-    }
-    stderr
-}
 
 /// `static MdbSargNode sarg;` inside read_to_row() in the C source.
 /// Promoted to a module-level mutable static to match the "static" lifetime
@@ -33,6 +27,104 @@ static mut SARG: MdbSargNode = MdbSargNode {
     left: std::ptr::null_mut(),
     right: std::ptr::null_mut(),
 };
+
+/// strlen of a NUL-terminated C string.
+unsafe fn cstr_len(p: *const c_char) -> usize {
+    let mut n = 0usize;
+    while *p.add(n) != 0 {
+        n += 1;
+    }
+    n
+}
+
+/// strcpy(dst, src): copy src bytes including the NUL terminator into dst.
+unsafe fn cstr_cpy(dst: *mut c_char, src: *const c_char) {
+    let n = cstr_len(src);
+    std::ptr::copy_nonoverlapping(src as *const u8, dst as *mut u8, n + 1);
+}
+
+/// Slice view of a NUL-terminated C string (no allocation).
+unsafe fn cstr_bytes<'a>(p: *const c_char) -> &'a [u8] {
+    let n = cstr_len(p);
+    std::slice::from_raw_parts(p as *const u8, n)
+}
+
+/// ASCII case-insensitive compare of two NUL-terminated C strings (strcasecmp).
+unsafe fn cstr_casecmp_eq(a: *const c_char, b: *const c_char) -> bool {
+    let mut i = 0usize;
+    loop {
+        let ca = *a.add(i) as u8;
+        let cb = *b.add(i) as u8;
+        let la = ca.to_ascii_lowercase();
+        let lb = cb.to_ascii_lowercase();
+        if la != lb {
+            return false;
+        }
+        if ca == 0 {
+            return true;
+        }
+        i += 1;
+    }
+}
+
+/// Lenient C-style atoi: skip leading whitespace, accept optional sign, then
+/// read decimal digits until non-digit.
+unsafe fn cstr_atoi(p: *const c_char) -> c_int {
+    if p.is_null() {
+        return 0;
+    }
+    let mut i = 0usize;
+    while (*p.add(i) as u8).is_ascii_whitespace() {
+        i += 1;
+    }
+    let mut neg = false;
+    let c = *p.add(i) as u8;
+    if c == b'+' || c == b'-' {
+        neg = c == b'-';
+        i += 1;
+    }
+    let mut n: c_int = 0;
+    while (*p.add(i) as u8).is_ascii_digit() {
+        n = n.wrapping_mul(10).wrapping_add(((*p.add(i) as u8) - b'0') as c_int);
+        i += 1;
+    }
+    if neg { n.wrapping_neg() } else { n }
+}
+
+/// Hand-rolled destructive strtok: see `tools/prole.rs` for the contract.
+unsafe fn strtok_byte(state: &mut *mut c_char, delim: u8) -> *mut c_char {
+    let mut p = *state;
+    if p.is_null() {
+        return std::ptr::null_mut();
+    }
+    while *p as u8 == delim {
+        p = p.add(1);
+    }
+    if *p == 0 {
+        *state = std::ptr::null_mut();
+        return std::ptr::null_mut();
+    }
+    let start = p;
+    while *p != 0 && *p as u8 != delim {
+        p = p.add(1);
+    }
+    if *p == 0 {
+        *state = std::ptr::null_mut();
+    } else {
+        *p = 0;
+        *state = p.add(1);
+    }
+    start
+}
+
+/// Slice view of a NUL-terminated C string. Returns "(null)" bytes for null
+/// pointers, matching glibc's printf %s rendering of NULL.
+unsafe fn cstr_slice<'a>(p: *const c_char) -> &'a [u8] {
+    if p.is_null() {
+        return b"(null)";
+    }
+    cstr_bytes(p)
+}
 
 #[derive(clap::Args, Debug)]
 pub struct Args {
@@ -69,23 +161,48 @@ pub fn run(args: Args) -> i32 {
         if !table.is_null() {
             mdb_read_columns(table);
             mdb_read_indices(table);
-            libc::printf(c"updstr %s\n".as_ptr(), updstr);
-            let colname = libc::strtok(updstr, c"=".as_ptr());
-            let colval = libc::strtok(std::ptr::null_mut(), c"=".as_ptr());
+            // C: printf("updstr %s\n", updstr);
+            {
+                let stdout = std::io::stdout();
+                let mut stdout = stdout.lock();
+                let _ = stdout.write_all(b"updstr ");
+                let _ = stdout.write_all(cstr_slice(updstr));
+                let _ = stdout.write_all(b"\n");
+            }
+
+            let mut state: *mut c_char = updstr;
+            let colname = strtok_byte(&mut state, b'=');
+            let colval = strtok_byte(&mut state, b'=');
             let colnum = mdb_bind_column_by_name(table, colname, data.as_mut_ptr() as *mut c_void, &mut len);
-            libc::printf(c"column %d\n".as_ptr(), colnum);
+            // C: printf("column %d\n", colnum);
+            println!("column {}", colnum);
             read_to_row(table, sargname);
-            libc::printf(
-                c"current value of %s is %s, changing to %s\n".as_ptr(),
-                colname,
-                data.as_ptr(),
-                colval,
-            );
-            len = libc::strlen(colval) as c_int;
-            libc::strcpy(data.as_mut_ptr(), colval);
+            // C: printf("current value of %s is %s, changing to %s\n", colname, data, colval);
+            {
+                let stdout = std::io::stdout();
+                let mut stdout = stdout.lock();
+                let _ = stdout.write_all(b"current value of ");
+                let _ = stdout.write_all(cstr_slice(colname));
+                let _ = stdout.write_all(b" is ");
+                let _ = stdout.write_all(cstr_slice(data.as_ptr()));
+                let _ = stdout.write_all(b", changing to ");
+                let _ = stdout.write_all(cstr_slice(colval));
+                let _ = stdout.write_all(b"\n");
+            }
+
+            if !colval.is_null() {
+                len = cstr_len(colval) as c_int;
+                cstr_cpy(data.as_mut_ptr(), colval);
+            } else {
+                len = 0;
+                data[0] = 0;
+            }
             mdb_update_row(table);
             mdb_free_tabledef(table);
         }
+
+        // updstr was duplicated via g_strdup; free with g_free.
+        g_free(updstr as *mut c_void);
 
         mdb_close(mdb);
         0
@@ -97,23 +214,37 @@ unsafe fn read_to_row(table: *mut MdbTableDef, sargname: *mut c_char) {
     let sargcol: *mut c_char;
     let sargop: *mut c_char;
     let sargval: *mut c_char;
-    let mut col: *mut MdbColumn;
 
     if !sargname.is_null() {
-        sargcol = libc::strtok(sargname, c" ".as_ptr());
-        for i in 0..(*table).num_cols {
-            col = g_ptr_array_index((*table).columns, i as usize) as *mut MdbColumn;
-            if libc::strcasecmp((*col).name.as_ptr(), sargcol) == 0 {
+        let mut state: *mut c_char = sargname;
+        sargcol = strtok_byte(&mut state, b' ');
+        let num_cols = (*table).num_cols;
+        let columns = (*table).columns;
+        for i in 0..num_cols {
+            let col = g_ptr_array_index(columns, i as usize) as *mut MdbColumn;
+            if cstr_casecmp_eq((*col).name.as_ptr(), sargcol) {
                 SARG.col = col;
                 break;
             }
         }
 
-        sargop = libc::strtok(std::ptr::null_mut(), c" ".as_ptr());
-        sargval = libc::strtok(std::ptr::null_mut(), c" ".as_ptr());
-        libc::printf(c"col %s op %s val %s\n".as_ptr(), sargcol, sargop, sargval);
+        sargop = strtok_byte(&mut state, b' ');
+        sargval = strtok_byte(&mut state, b' ');
+        // C: printf("col %s op %s val %s\n", sargcol, sargop, sargval);
+        {
+            let stdout = std::io::stdout();
+            let mut stdout = stdout.lock();
+            let _ = stdout.write_all(b"col ");
+            let _ = stdout.write_all(cstr_slice(sargcol));
+            let _ = stdout.write_all(b" op ");
+            let _ = stdout.write_all(cstr_slice(sargop));
+            let _ = stdout.write_all(b" val ");
+            let _ = stdout.write_all(cstr_slice(sargval));
+            let _ = stdout.write_all(b"\n");
+        }
+
         SARG.op = MDB_EQUAL; /* only support = for now, sorry */
-        SARG.value.i = libc::atoi(sargval);
+        SARG.value.i = cstr_atoi(sargval);
         (*table).sarg_tree = std::ptr::addr_of_mut!(SARG);
 
         // mdb_add_sarg_by_name(table, sargcol, &sarg);
@@ -121,10 +252,8 @@ unsafe fn read_to_row(table: *mut MdbTableDef, sargname: *mut c_char) {
 
     mdb_rewind_table(table);
     if mdb_fetch_row(table) != 0 {
-        libc::printf(
-            c"row found at page %d row %d\n".as_ptr(),
-            (*table).cur_phys_pg,
-            (*table).cur_row,
-        );
+        // C: printf("row found at page %d row %d\n", cur_phys_pg, cur_row);
+        let table_ref: &MdbTableDef = &*table;
+        println!("row found at page {} row {}", table_ref.cur_phys_pg, table_ref.cur_row);
     }
 }

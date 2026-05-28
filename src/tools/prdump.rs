@@ -17,20 +17,39 @@
 //! ```
 //!
 //! Positionals: `<database> <page> <start> <stop>`. The page/start/stop fields
-//! are parsed with C `sscanf("%d")` to match the original byte-for-byte.
+//! are parsed lenient C-style (`sscanf("%d")` semantics) to match the original
+//! byte-for-byte.
 
 use std::ffi::CString;
+use std::io::Write;
 use std::os::raw::{c_char, c_int};
 
 use crate::mdbtools::*;
 use crate::libmdb::file::*;
 use crate::libmdb::catalog::*;
 
-unsafe fn stderr_file() -> *mut libc::FILE {
-    extern "C" {
-        static mut stderr: *mut libc::FILE;
+/// `sscanf(s, "%d", &out)` semantics: skip leading whitespace, accept optional
+/// `+`/`-`, then read decimal digits. Returns the parsed value (0 if no digits
+/// were seen, matching the original C behavior — `sscanf` would leave `out`
+/// untouched, but the C callers zero-init their out vars, so the observable
+/// effect is the same).
+fn c_sscanf_int(s: &str) -> c_int {
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
     }
-    stderr
+    let mut neg = false;
+    if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
+        neg = bytes[i] == b'-';
+        i += 1;
+    }
+    let mut n: c_int = 0;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        n = n.wrapping_mul(10).wrapping_add((bytes[i] - b'0') as c_int);
+        i += 1;
+    }
+    if neg { n.wrapping_neg() } else { n }
 }
 
 #[derive(clap::Args, Debug)]
@@ -51,33 +70,31 @@ pub struct Args {
 pub fn run(args: Args) -> i32 {
     unsafe {
         let db = CString::new(args.database).unwrap();
-        let page_s = CString::new(args.page).unwrap();
-        let start_s = CString::new(args.start).unwrap();
-        let stop_s = CString::new(args.stop).unwrap();
 
-        let mut page: c_int = 0;
-        let mut start: c_int = 0;
-        let mut stop: c_int = 0;
+        let page = c_sscanf_int(&args.page);
+        let start = c_sscanf_int(&args.start);
+        let stop = c_sscanf_int(&args.stop);
 
         let mdb = mdb_open(db.as_ptr() as *mut c_char, MdbFileFlags::MDB_NOFLAGS);
 
         mdb_read_catalog(mdb, MDB_TABLE);
 
-        libc::sscanf(page_s.as_ptr(), c"%d".as_ptr(), &mut page as *mut c_int);
-        libc::sscanf(start_s.as_ptr(), c"%d".as_ptr(), &mut start as *mut c_int);
-        libc::sscanf(stop_s.as_ptr(), c"%d".as_ptr(), &mut stop as *mut c_int);
-
         mdb_read_pg(mdb, page as std::os::raw::c_ulong);
 
+        // C: fprintf(stderr, "%4x %4x %c\n", j, byte, byte)
+        //   `%4x` -> lowercase hex, right-justified, width 4, space-padded
+        //   `%c`  -> raw byte as a character (printed regardless of printability)
+        let stderr = std::io::stderr();
+        let mut stderr = stderr.lock();
+        let mdb_ref: &MdbHandle = &*mdb;
         for j in start..stop {
-            let byte = (*mdb).pg_buf[j as usize] as c_int;
-            libc::fprintf(
-                stderr_file(),
-                c"%4x %4x %c\n".as_ptr(),
-                j,
-                byte,
-                byte,
-            );
+            let byte = mdb_ref.pg_buf[j as usize] as c_int;
+            // C `%4x` treats its argument as unsigned (twos-complement on
+            // negative ints) and right-justifies into a 4-wide field.
+            // C `%c` emits the raw byte verbatim regardless of printability.
+            let _ = write!(stderr, "{:>4x} {:>4x} ", j as u32, byte as u32);
+            let _ = stderr.write_all(&[byte as u8]);
+            let _ = stderr.write_all(b"\n");
         }
 
         mdb_close(mdb);

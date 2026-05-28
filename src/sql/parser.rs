@@ -35,6 +35,7 @@
 use crate::sql::lexer::*;
 use crate::sql::mdbsql::*;
 use crate::mdbtools::*;
+use crate::libmdb::fakeglib::g_free;
 use std::os::raw::{c_char, c_int, c_void};
 
 /// Operator-precedence sentinels matching bison `%left`/`%right`.
@@ -157,7 +158,7 @@ impl Parser {
                     return;
                 }
                 mdb_sql_open(self.mdb, db);
-                libc::free(db as *mut c_void);
+                g_free(db as *mut c_void);
             }
             DISCONNECT => {
                 self.advance();
@@ -204,10 +205,10 @@ impl Parser {
             if mdb_sql_add_limit(self.mdb, num.name, 1) != 0 {
                 self.yyerror(c"Percent values must be between 0 and 100".as_ptr());
             }
-            libc::free(num.name as *mut c_void);
+            g_free(num.name as *mut c_void);
         } else {
             mdb_sql_add_limit(self.mdb, num.name, 0);
-            libc::free(num.name as *mut c_void);
+            g_free(num.name as *mut c_void);
         }
     }
 
@@ -235,7 +236,7 @@ impl Parser {
         } else {
             mdb_sql_add_limit(self.mdb, num.name, 0);
         }
-        libc::free(num.name as *mut c_void);
+        g_free(num.name as *mut c_void);
     }
 
     /// sarg_list with operator precedence (bison: `%left OR`, `%left AND`,
@@ -323,7 +324,7 @@ impl Parser {
                     return;
                 }
                 mdb_sql_add_sarg(self.mdb, id.name, op, std::ptr::null_mut());
-                libc::free(id.name as *mut c_void);
+                g_free(id.name as *mut c_void);
                 return;
             }
 
@@ -337,8 +338,8 @@ impl Parser {
                 return;
             }
             mdb_sql_add_sarg(self.mdb, id.name, op, cst);
-            libc::free(id.name as *mut c_void);
-            libc::free(cst as *mut c_void);
+            g_free(id.name as *mut c_void);
+            g_free(cst as *mut c_void);
         } else if is_constant_start(self.tok) {
             // constant operator (identifier | constant)
             let c1 = self.constant();
@@ -361,8 +362,8 @@ impl Parser {
                     other => other,
                 };
                 mdb_sql_add_sarg(self.mdb, id.name, op, c1);
-                libc::free(c1 as *mut c_void);
-                libc::free(id.name as *mut c_void);
+                g_free(c1 as *mut c_void);
+                g_free(id.name as *mut c_void);
             } else {
                 // constant operator constant
                 let c2 = self.constant();
@@ -370,8 +371,8 @@ impl Parser {
                     return;
                 }
                 mdb_sql_eval_expr(self.mdb, c1, op, c2);
-                libc::free(c1 as *mut c_void);
-                libc::free(c2 as *mut c_void);
+                g_free(c1 as *mut c_void);
+                g_free(c2 as *mut c_void);
             }
         } else {
             self.fail();
@@ -437,8 +438,8 @@ impl Parser {
                     return std::ptr::null_mut();
                 }
                 let r = mdb_sql_strptime(self.mdb, c1, c2);
-                libc::free(c1 as *mut c_void);
-                libc::free(c2 as *mut c_void);
+                g_free(c1 as *mut c_void);
+                g_free(c2 as *mut c_void);
                 r
             }
             NUMBER => {
@@ -476,7 +477,7 @@ impl Parser {
             let v = self.lval;
             self.advance();
             mdb_sql_add_table(self.mdb, v.name);
-            libc::free(v.name as *mut c_void);
+            g_free(v.name as *mut c_void);
         } else {
             self.fail();
         }
@@ -523,7 +524,7 @@ impl Parser {
             let v = self.lval;
             self.advance();
             mdb_sql_add_column(self.mdb, v.name);
-            libc::free(v.name as *mut c_void);
+            g_free(v.name as *mut c_void);
         } else {
             self.fail();
         }

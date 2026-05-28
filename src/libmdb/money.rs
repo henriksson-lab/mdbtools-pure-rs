@@ -2,6 +2,7 @@
 
 use std::os::raw::{c_char, c_int, c_uchar, c_uint};
 use crate::mdbtools::*;
+use crate::libmdb::fakeglib::g_malloc;
 
 pub const MAX_MONEY_PRECISION: usize = 20;
 pub const MAX_NUMERIC_PRECISION: usize = 40;
@@ -15,6 +16,7 @@ pub const MAX_NUMERIC_PRECISION: usize = 40;
 ///
 /// Returns: the allocated string that has received the value.
 pub unsafe fn mdb_money_to_string(mdb: *mut MdbHandle, start: c_int) -> *mut c_char {
+    let mdb = &*mdb;
     let num_bytes: usize = 8;
     let scale: c_int = 4;
     let mut neg: c_int = 0;
@@ -24,7 +26,7 @@ pub unsafe fn mdb_money_to_string(mdb: *mut MdbHandle, start: c_int) -> *mut c_c
     let mut product: [c_uchar; MAX_MONEY_PRECISION] = [0; MAX_MONEY_PRECISION];
     let mut bytes: [c_uchar; 8] = [0; 8];
 
-    let src = std::slice::from_raw_parts((*mdb).pg_buf.as_ptr().add(start as usize), num_bytes);
+    let src = &mdb.pg_buf[start as usize..start as usize + num_bytes];
     bytes[..num_bytes].copy_from_slice(src);
 
     /* Perform two's complement for negative numbers */
@@ -55,6 +57,7 @@ pub unsafe fn mdb_money_to_string(mdb: *mut MdbHandle, start: c_int) -> *mut c_c
 
 /// char *mdb_numeric_to_string(MdbHandle *mdb, int start, int scale, int prec)
 pub unsafe fn mdb_numeric_to_string(mdb: *mut MdbHandle, start: c_int, _scale: c_int, prec: c_int) -> *mut c_char {
+    let mdb = &*mdb;
     let num_bytes: usize = 16;
     let mut neg: c_int = 0;
     let mut multiplier: [c_uchar; MAX_NUMERIC_PRECISION] = [0; MAX_NUMERIC_PRECISION];
@@ -63,11 +66,11 @@ pub unsafe fn mdb_numeric_to_string(mdb: *mut MdbHandle, start: c_int, _scale: c
     let mut product: [c_uchar; MAX_NUMERIC_PRECISION] = [0; MAX_NUMERIC_PRECISION];
     let mut bytes: [c_uchar; 16] = [0; 16];
 
-    let src = std::slice::from_raw_parts((*mdb).pg_buf.as_ptr().add(start as usize + 1), num_bytes);
+    let src = &mdb.pg_buf[start as usize + 1..start as usize + 1 + num_bytes];
     bytes[..num_bytes].copy_from_slice(src);
 
     /* Negative bit is stored in first byte */
-    if (*mdb).pg_buf[start as usize] & 0x80 != 0 {
+    if mdb.pg_buf[start as usize] & 0x80 != 0 {
         neg = 1;
     }
     for i in 0..num_bytes as c_int {
@@ -134,29 +137,31 @@ unsafe fn array_to_string(array: &[c_uchar], len: usize, scale: c_uint, neg: c_i
     }
 
     /* allocate enough space for all digits + minus sign + decimal point + trailing NULL byte */
-    let s = libc::malloc(len + 3) as *mut c_char;
+    let buf_len = len + 3;
+    let s = g_malloc(buf_len) as *mut c_char;
+    let out: &mut [c_char] = std::slice::from_raw_parts_mut(s, buf_len);
 
     if neg != 0 {
-        *s.add(j) = b'-' as c_char;
+        out[j] = b'-' as c_char;
         j += 1;
     }
 
     if top == 0 {
-        *s.add(j) = b'0' as c_char;
+        out[j] = b'0' as c_char;
         j += 1;
     } else {
         let mut i: usize = top;
         while i > 0 {
             if i as c_uint == scale {
-                *s.add(j) = b'.' as c_char;
+                out[j] = b'.' as c_char;
                 j += 1;
             }
-            *s.add(j) = (array[i - 1] + b'0') as c_char;
+            out[j] = (array[i - 1] + b'0') as c_char;
             j += 1;
             i -= 1;
         }
     }
-    *s.add(j) = b'\0' as c_char;
+    out[j] = b'\0' as c_char;
 
     s
 }

@@ -2,43 +2,23 @@
 //!
 //! Imports a delimited file into an existing table. Opens the database WRITABLE.
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
+use std::fs::File;
+use std::io::{BufRead, BufReader};
 use std::os::raw::{c_char, c_int, c_void};
 
-use crate::mdbtools::*;
-use crate::libmdb::fakeglib::*;
 use crate::libmdb::data::*;
-use crate::libmdb::table::*;
+use crate::libmdb::fakeglib::*;
 use crate::libmdb::file::*;
 use crate::libmdb::index::*;
+use crate::libmdb::table::*;
 use crate::libmdb::write::*;
+use crate::mdbtools::*;
 
 const MAX_ROW_SIZE: usize = 4096;
 
 /// MDB_FULL_VERSION "@PACKAGE@ v@VERSION@"
-const MDB_FULL_VERSION: &[u8] = b"mdbtools v1.0.1\0";
-
-unsafe fn g_malloc(size: usize) -> *mut c_void {
-    libc::malloc(size)
-}
-unsafe fn g_free(ptr: *mut c_void) {
-    libc::free(ptr)
-}
-
-#[inline]
-unsafe fn stdout_file() -> *mut libc_FILE {
-    extern "C" {
-        static mut stdout: *mut libc::FILE;
-    }
-    stdout
-}
-#[inline]
-unsafe fn stderr_file() -> *mut libc_FILE {
-    extern "C" {
-        static mut stderr: *mut libc::FILE;
-    }
-    stderr
-}
+const MDB_FULL_VERSION: &str = "mdbtools v1.0.1";
 
 /// `mdb-import [options] <mdbfile> <table> <csvfile>`
 ///
@@ -69,16 +49,15 @@ pub struct Args {
     rest: Vec<String>,
 }
 
+const USAGE_LINE: &str = "Usage:\n  mdbtools import [OPTION...] <mdbfile> <table> <csvfile> - import data into MDB file";
+
 pub fn run(args: Args) -> i32 {
     unsafe {
         let row: c_int;
         let mdb: *mut MdbHandle;
         let table: *mut MdbTableDef;
         let fields: *mut MdbField;
-        let mut line: [c_char; MAX_ROW_SIZE] = [0; MAX_ROW_SIZE];
         let mut num_fields: c_int;
-        /* doesn't handle tables > 256 columns.  Can that happen? */
-        let r#in: *mut libc_FILE;
         let header_rows: c_int = args.header;
 
         // -d delimiter; default "," (matches C g_strdup(",")).
@@ -87,21 +66,24 @@ pub fn run(args: Args) -> i32 {
 
         // The original counts argc (program name + positionals). With clap the
         // program name is dropped, so argc == 1 + number of positionals.
-        let positionals: Vec<CString> =
-            args.rest.iter().map(|a| CString::new(a.as_str()).unwrap()).collect();
+        let positionals: Vec<CString> = args
+            .rest
+            .iter()
+            .map(|a| CString::new(a.as_str()).unwrap())
+            .collect();
         let argc: c_int = positionals.len() as c_int + 1;
 
         if args.version {
             if argc > 1 {
-                libc::fputs(c"Usage:\n  mdbtools import [OPTION...] <mdbfile> <table> <csvfile> - import data into MDB file\n".as_ptr(), stderr_file());
+                eprintln!("{}", USAGE_LINE);
             }
-            libc::fprintf(stdout_file(), c"%s\n".as_ptr(), MDB_FULL_VERSION.as_ptr() as *const c_char);
+            println!("{}", MDB_FULL_VERSION);
             return (argc > 1) as i32;
         }
 
         if argc != 4 {
-            libc::fputs(c"Wrong number of arguments.\n\n".as_ptr(), stderr_file());
-            libc::fputs(c"Usage:\n  mdbtools import [OPTION...] <mdbfile> <table> <csvfile> - import data into MDB file\n".as_ptr(), stderr_file());
+            eprint!("Wrong number of arguments.\n\n");
+            eprintln!("{}", USAGE_LINE);
             return 1;
         }
 
@@ -112,7 +94,8 @@ pub fn run(args: Args) -> i32 {
 
         table = mdb_read_table_by_name(mdb, positionals[1].as_ptr() as *mut c_char, MDB_TABLE);
         if table.is_null() {
-            libc::fprintf(stderr_file(), c"Table %s not found in database\n".as_ptr(), positionals[1].as_ptr());
+            let tname = positionals[1].to_string_lossy();
+            eprintln!("Table {} not found in database", tname);
             return 1;
         }
         mdb_read_columns(table);
@@ -122,24 +105,37 @@ pub fn run(args: Args) -> i32 {
         /*
          * open the CSV file and read any header rows
          */
-        r#in = libc::fopen(positionals[2].as_ptr(), c"r".as_ptr());
-        if r#in.is_null() {
-            libc::fprintf(stderr_file(), c"Can not open file %s\n".as_ptr(), positionals[2].as_ptr());
-            return 1;
-        }
+        let csv_path = positionals[2].to_string_lossy();
+        let in_file = match File::open(csv_path.as_ref()) {
+            Ok(f) => f,
+            Err(_) => {
+                eprintln!("Can not open file {}", csv_path);
+                return 1;
+            }
+        };
+        let mut in_reader = BufReader::new(in_file);
         for i in 0..header_rows {
-            if libc::fgets(line.as_mut_ptr(), std::mem::size_of_val(&line) as c_int, r#in).is_null() {
-                libc::fprintf(stderr_file(), c"Error while reading header column #%d. Check -H parameter.\n".as_ptr(), i);
+            if read_fgets_line(&mut in_reader, MAX_ROW_SIZE).is_none() {
+                eprintln!("Error while reading header column #{}. Check -H parameter.", i);
                 return 1;
             }
         }
 
         row = 1;
-        fields = libc::calloc((*table).num_cols as usize, std::mem::size_of::<MdbField>()) as *mut MdbField;
-        while !libc::fgets(line.as_mut_ptr(), std::mem::size_of_val(&line) as c_int, r#in).is_null() {
-            num_fields = prep_row(table, line.as_mut_ptr(), fields, delimiter);
+        let _ = row; // mirror C: declared but only incremented in the original (also constant in original; see line below).
+        // C: fields = (MdbField *) g_malloc0(sizeof(MdbField) * table->num_cols);
+        // (Original used calloc.) Use g_malloc0 for zero-init.
+        let table_num_cols = (*table).num_cols;
+        let fields_bytes = std::mem::size_of::<MdbField>() * table_num_cols as usize;
+        fields = g_malloc0(fields_bytes) as *mut MdbField;
+
+        loop {
+            let Some(mut line_bytes) = read_fgets_line(&mut in_reader, MAX_ROW_SIZE) else { break };
+            // Ensure NUL-terminated (the C code passes a C string into prep_row).
+            line_bytes.push(0);
+            num_fields = prep_row(table, line_bytes.as_mut_ptr() as *mut c_char, fields, delimiter);
             if num_fields == 0 {
-                libc::fprintf(stderr_file(), c"Aborting import at row %d\n".as_ptr(), row);
+                eprintln!("Aborting import at row {}", row);
                 return 1;
             }
             /*
@@ -149,7 +145,7 @@ pub fn run(args: Args) -> i32 {
         }
 
         mdb_free_tabledef(table);
-        libc::fclose(r#in);
+        drop(in_reader);
         mdb_close(mdb);
 
         g_free(fields as *mut c_void);
@@ -159,60 +155,143 @@ pub fn run(args: Args) -> i32 {
     }
 }
 
+/// Emulate C's `fgets(line, MAX_ROW_SIZE, in)` semantics: read up to
+/// MAX_ROW_SIZE-1 bytes or up to and including '\n'; return None at EOF
+/// with no bytes read.
+fn read_fgets_line<R: BufRead>(r: &mut R, max: usize) -> Option<Vec<u8>> {
+    let mut buf: Vec<u8> = Vec::new();
+    let cap = max - 1;
+    while buf.len() < cap {
+        let chunk = match r.fill_buf() {
+            Ok(b) if b.is_empty() => break,
+            Ok(b) => b,
+            Err(_) => break,
+        };
+        // Find '\n' or copy remaining capacity.
+        let take = cap - buf.len();
+        if let Some(nl_rel) = chunk.iter().take(take).position(|&b| b == b'\n') {
+            buf.extend_from_slice(&chunk[..=nl_rel]);
+            r.consume(nl_rel + 1);
+            return Some(buf);
+        } else {
+            let n = chunk.len().min(take);
+            buf.extend_from_slice(&chunk[..n]);
+            r.consume(n);
+        }
+    }
+    if buf.is_empty() {
+        None
+    } else {
+        Some(buf)
+    }
+}
+
 /// void free_values(MdbField *fields, int num_fields)
 unsafe fn free_values(fields: *mut MdbField, num_fields: c_int) {
     for i in 0..num_fields {
-        if (*fields.add(i as usize)).is_null == 0 {
-            g_free((*fields.add(i as usize)).value);
+        let field_ref: &MdbField = &*fields.add(i as usize);
+        if field_ref.is_null == 0 {
+            g_free(field_ref.value);
         }
     }
 }
 
+/// Parse leading signed hex digits and return (value, position_of_first_unparsed_byte).
+unsafe fn strtol_hex(s: *const c_char) -> (i64, *const c_char) {
+    let mut p = s;
+    // Skip whitespace.
+    while *p != 0 && (*p as u8).is_ascii_whitespace() {
+        p = p.add(1);
+    }
+    let mut neg = false;
+    if *p as u8 == b'-' {
+        neg = true;
+        p = p.add(1);
+    } else if *p as u8 == b'+' {
+        p = p.add(1);
+    }
+    // Optional 0x/0X prefix.
+    if *p as u8 == b'0' && (*p.add(1) as u8 == b'x' || *p.add(1) as u8 == b'X') {
+        p = p.add(2);
+    }
+    let mut v: i64 = 0;
+    while *p != 0 {
+        let c = *p as u8;
+        let d = if c.is_ascii_digit() {
+            (c - b'0') as i64
+        } else if (b'a'..=b'f').contains(&c) {
+            (c - b'a') as i64 + 10
+        } else if (b'A'..=b'F').contains(&c) {
+            (c - b'A') as i64 + 10
+        } else {
+            break;
+        };
+        v = v.saturating_mul(16).saturating_add(d);
+        p = p.add(1);
+    }
+    if neg { (-v, p) } else { (v, p) }
+}
+
 /// int convert_field(MdbColumn *col, char *s, MdbField *field)
 unsafe fn convert_field(col: *mut MdbColumn, s: *mut c_char, field: *mut MdbField) -> c_int {
-    let mut c: *mut c_char = std::ptr::null_mut();
     let mut any: MdbAny = std::mem::zeroed();
 
-    (*field).colnum = (*col).col_num;
-    (*field).is_fixed = (*col).is_fixed;
-    match (*col).col_type {
+    let col_ref: &MdbColumn = &*col;
+    let field_ref: &mut MdbField = &mut *field;
+    field_ref.colnum = col_ref.col_num;
+    field_ref.is_fixed = col_ref.is_fixed;
+    match col_ref.col_type {
         MDB_TEXT => {
-            (*field).value = g_strdup(s) as *mut c_void;
-            (*field).siz = libc::strlen(s) as c_int;
+            field_ref.value = g_strdup(s) as *mut c_void;
+            // strlen(s) — count to NUL.
+            let mut n = 0usize;
+            while *s.add(n) != 0 {
+                n += 1;
+            }
+            field_ref.siz = n as c_int;
         }
         MDB_BYTE => {
-            any.i = libc::strtol(s, &mut c, 16) as c_int;
-            if *c != 0 { return 1; }
-            (*field).siz = mdb_col_fixed_size(col);
-            (*field).value = g_malloc((*field).siz as usize);
-            *((*field).value as *mut std::os::raw::c_uchar) = any.i as std::os::raw::c_uchar;
+            let (v, end) = strtol_hex(s);
+            any.i = v as c_int;
+            if *end != 0 {
+                return 1;
+            }
+            field_ref.siz = mdb_col_fixed_size(col);
+            field_ref.value = g_malloc(field_ref.siz as usize);
+            *(field_ref.value as *mut std::os::raw::c_uchar) = any.i as std::os::raw::c_uchar;
         }
         MDB_INT => {
-            any.i = libc::strtol(s, &mut c, 16) as c_int;
-            if *c != 0 { return 1; }
-            (*field).siz = mdb_col_fixed_size(col);
-            (*field).value = g_malloc((*field).siz as usize);
-            mdb_put_int16((*field).value, 0, any.i as guint32);
+            let (v, end) = strtol_hex(s);
+            any.i = v as c_int;
+            if *end != 0 {
+                return 1;
+            }
+            field_ref.siz = mdb_col_fixed_size(col);
+            field_ref.value = g_malloc(field_ref.siz as usize);
+            mdb_put_int16(field_ref.value, 0, any.i as guint32);
         }
         MDB_LONGINT => {
-            any.i = libc::strtol(s, &mut c, 16) as c_int;
-            if *c != 0 { return 1; }
-            (*field).siz = mdb_col_fixed_size(col);
-            (*field).value = g_malloc((*field).siz as usize);
-            mdb_put_int32((*field).value, 0, any.i as guint32);
+            let (v, end) = strtol_hex(s);
+            any.i = v as c_int;
+            if *end != 0 {
+                return 1;
+            }
+            field_ref.siz = mdb_col_fixed_size(col);
+            field_ref.value = g_malloc(field_ref.siz as usize);
+            mdb_put_int32(field_ref.value, 0, any.i as guint32);
         }
         MDB_BOOL => {
             if *s == b'1' as c_char {
-                (*field).is_null = 1;
+                field_ref.is_null = 1;
             } else if *s == b'0' as c_char {
-                (*field).is_null = 0;
+                field_ref.is_null = 0;
             } else {
-                libc::fprintf(stderr_file(), c"%c is not a valid value for type BOOLEAN\n".as_ptr(), *s as c_int);
+                eprintln!("{} is not a valid value for type BOOLEAN", *s as u8 as char);
                 return 1;
             }
         }
         _ => {
-            libc::fprintf(stderr_file(), c"Conversion of type %02x not supported yet.\n".as_ptr(), (*col).col_type);
+            eprintln!("Conversion of type {:02x} not supported yet.", col_ref.col_type);
             return 1;
         }
     }
@@ -233,29 +312,40 @@ unsafe fn prep_row(
      */
     g_strdelimit(line, delim, b'\n' as c_char);
     let sarray = g_strsplit(line, c"\n".as_ptr(), 0);
+    let num_cols = (*table).num_cols;
+    let columns = (*table).columns;
     i = 0;
     loop {
         let s = *sarray.add(i as usize);
         if s.is_null() {
             break;
         }
-        if libc::strlen(s) == 0 {
+        // strlen(s)
+        let mut slen: usize = 0;
+        while *s.add(slen) != 0 {
+            slen += 1;
+        }
+        if slen == 0 {
             i += 1;
             continue;
         }
-        if i >= (*table).num_cols {
-            libc::fprintf(stderr_file(), c"Number of columns in file exceeds number in table.\n".as_ptr());
+        if i >= num_cols {
+            eprintln!("Number of columns in file exceeds number in table.");
             g_strfreev(sarray);
             return 0;
         }
-        if *s.add(0) == b'"' as c_char && *s.add(libc::strlen(s) - 1) == b'"' as c_char {
-            *s.add(libc::strlen(s) - 1) = b'\0' as c_char;
-            libc::memmove(s.add(1) as *mut c_void, s as *const c_void, libc::strlen(s));
+        if *s.add(0) == b'"' as c_char && *s.add(slen - 1) == b'"' as c_char {
+            *s.add(slen - 1) = b'\0' as c_char;
+            // memmove(s+1, s, strlen(s)) — preserve original (likely-buggy) semantics
+            // by copying `slen` bytes from `s` to `s+1` (overlapping → ptr::copy).
+            std::ptr::copy(s as *const u8, s.add(1) as *mut u8, slen);
         }
-        libc::printf(c"field = %s\n".as_ptr(), s);
-        let col = g_ptr_array_index((*table).columns, i as usize) as *mut MdbColumn;
+        // "field = %s\n"
+        let s_str = CStr::from_ptr(s).to_string_lossy();
+        println!("field = {}", s_str);
+        let col = g_ptr_array_index(columns, i as usize) as *mut MdbColumn;
         if convert_field(col, s, fields.add(i as usize)) != 0 {
-            libc::fprintf(stderr_file(), c"Format error in column %d\n".as_ptr(), i as c_int + 1);
+            eprintln!("Format error in column {}", i as c_int + 1);
             g_strfreev(sarray);
             return 0;
         }
@@ -266,8 +356,8 @@ unsafe fn prep_row(
     /*
      * verify number of columns in table against number in row
      */
-    if i < (*table).num_cols {
-        libc::fprintf(stderr_file(), c"Row has %d columns, but table has %d\n".as_ptr(), i as c_int, (*table).num_cols);
+    if i < num_cols {
+        eprintln!("Row has {} columns, but table has {}", i, num_cols);
         free_values(fields, i as c_int);
         return 0;
     }

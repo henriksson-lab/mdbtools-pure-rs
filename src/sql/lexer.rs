@@ -342,7 +342,7 @@ impl Lexer {
                 let ilen = len;
                 let bytes = &rem[0..len];
                 // malloc(ilen-1) per the C code; copy interior, collapsing "".
-                let out = libc::malloc(ilen - 1) as *mut c_char;
+                let out = g_malloc(ilen - 1) as *mut c_char;
                 let mut op = 0usize;
                 let mut ip = 1usize;
                 while ip < ilen - 1 {

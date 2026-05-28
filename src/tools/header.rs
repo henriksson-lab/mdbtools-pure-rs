@@ -6,7 +6,10 @@
 //! Ported from `mdbtools/src/util/mdb-header.c` (orphaned reference:
 //! `src/util/mdb-header.rs`).
 
-use std::os::raw::{c_char, c_uint};
+use std::ffi::CStr;
+use std::fs::File;
+use std::io::{BufWriter, Write};
+use std::os::raw::c_uint;
 
 use crate::libmdb::catalog::*;
 use crate::libmdb::fakeglib::*;
@@ -21,18 +24,11 @@ pub struct Args {
     file: String,
 }
 
-unsafe fn stderr_file() -> *mut libc::FILE {
-    extern "C" {
-        static mut stderr: *mut libc::FILE;
-    }
-    stderr
-}
-
 /// void copy_header (FILE *f)
-unsafe fn copy_header(f: *mut libc_FILE) {
-    libc::fprintf(f, b"/******************************************************************/\n\0".as_ptr() as *const c_char);
-    libc::fprintf(f, b"/* THIS IS AN AUTOMATICALLY GENERATED FILE.  DO NOT EDIT IT!!!!!! */\n\0".as_ptr() as *const c_char);
-    libc::fprintf(f, b"/******************************************************************/\n\0".as_ptr() as *const c_char);
+fn copy_header<W: Write>(f: &mut W) {
+    let _ = f.write_all(b"/******************************************************************/\n");
+    let _ = f.write_all(b"/* THIS IS AN AUTOMATICALLY GENERATED FILE.  DO NOT EDIT IT!!!!!! */\n");
+    let _ = f.write_all(b"/******************************************************************/\n");
 }
 
 pub fn run(args: Args) -> i32 {
@@ -43,25 +39,11 @@ pub fn run(args: Args) -> i32 {
         let mdb: *mut MdbHandle;
         let mut entry: *mut MdbCatalogEntry;
         let mut table: *mut MdbTableDef;
-        let mut col: *mut MdbColumn;
-        let typesfile: *mut libc_FILE;
-        let headerfile: *mut libc_FILE;
-        let cfile: *mut libc_FILE;
 
-        libc::fputs(
-            b"mdb-header is deprecated and will disappear in a future version of mdbtools.\n\0"
-                .as_ptr() as *const c_char,
-            stderr_file(),
-        );
-        libc::fputs(
-            b"Please drop us a line if you have any use of it.\n\0".as_ptr() as *const c_char,
-            stderr_file(),
-        );
-        libc::fputs(
-            b"See https://github.com/mdbtools/mdbtools/issues/197\n\0".as_ptr() as *const c_char,
-            stderr_file(),
-        );
-        libc::fputs(b"\n\0".as_ptr() as *const c_char, stderr_file());
+        eprintln!("mdb-header is deprecated and will disappear in a future version of mdbtools.");
+        eprintln!("Please drop us a line if you have any use of it.");
+        eprintln!("See https://github.com/mdbtools/mdbtools/issues/197");
+        eprintln!();
 
         /* open the database */
 
@@ -70,25 +52,25 @@ pub fn run(args: Args) -> i32 {
             return 1;
         }
 
-        typesfile = libc::fopen(
-            b"types.h\0".as_ptr() as *const c_char,
-            b"w\0".as_ptr() as *const c_char,
-        );
-        headerfile = libc::fopen(
-            b"dumptypes.h\0".as_ptr() as *const c_char,
-            b"w\0".as_ptr() as *const c_char,
-        );
-        cfile = libc::fopen(
-            b"dumptypes.c\0".as_ptr() as *const c_char,
-            b"w\0".as_ptr() as *const c_char,
-        );
+        let mut typesfile = match File::create("types.h") {
+            Ok(f) => BufWriter::new(f),
+            Err(_) => return 1,
+        };
+        let mut headerfile = match File::create("dumptypes.h") {
+            Ok(f) => BufWriter::new(f),
+            Err(_) => return 1,
+        };
+        let mut cfile = match File::create("dumptypes.c") {
+            Ok(f) => BufWriter::new(f),
+            Err(_) => return 1,
+        };
 
-        copy_header(typesfile);
-        copy_header(headerfile);
-        libc::fprintf(headerfile, b"#include \"types.h\"\n\0".as_ptr() as *const c_char);
-        copy_header(cfile);
-        libc::fprintf(cfile, b"#include <stdio.h>\n\0".as_ptr() as *const c_char);
-        libc::fprintf(cfile, b"#include \"dumptypes.h\"\n\0".as_ptr() as *const c_char);
+        copy_header(&mut typesfile);
+        copy_header(&mut headerfile);
+        let _ = headerfile.write_all(b"#include \"types.h\"\n");
+        copy_header(&mut cfile);
+        let _ = cfile.write_all(b"#include <stdio.h>\n");
+        let _ = cfile.write_all(b"#include \"dumptypes.h\"\n");
 
         /* read the catalog */
 
@@ -96,48 +78,42 @@ pub fn run(args: Args) -> i32 {
 
         /* loop over each entry in the catalog */
 
-        for ii in 0..(*mdb).num_catalog {
-            entry = g_ptr_array_index((*mdb).catalog, ii as usize) as *mut MdbCatalogEntry;
+        let num_catalog = (*mdb).num_catalog;
+        let catalog = (*mdb).catalog;
+        for ii in 0..num_catalog {
+            entry = g_ptr_array_index(catalog, ii as usize) as *mut MdbCatalogEntry;
 
             if mdb_is_user_table(entry) == 0 {
                 continue;
             }
 
-            let object_name = (*entry).object_name.as_ptr();
+            let object_name_bytes = CStr::from_ptr((*entry).object_name.as_ptr()).to_bytes();
 
-            libc::fprintf(
-                typesfile,
-                b"typedef struct _%s\n\0".as_ptr() as *const c_char,
-                object_name,
-            );
-            libc::fprintf(typesfile, b"{\n\0".as_ptr() as *const c_char);
+            let _ = typesfile.write_all(b"typedef struct _");
+            let _ = typesfile.write_all(object_name_bytes);
+            let _ = typesfile.write_all(b"\n");
+            let _ = typesfile.write_all(b"{\n");
 
-            libc::fprintf(
-                headerfile,
-                b"void dump_%s (%s x);\n\0".as_ptr() as *const c_char,
-                object_name,
-                object_name,
-            );
-            libc::fprintf(
-                cfile,
-                b"void dump_%s (%s x)\n{\n\0".as_ptr() as *const c_char,
-                object_name,
-                object_name,
-            );
-            libc::fprintf(
-                cfile,
-                b"\tfprintf (stdout, \"**************** %s ****************\\n\");\n\0".as_ptr()
-                    as *const c_char,
-                object_name,
-            );
+            let _ = headerfile.write_all(b"void dump_");
+            let _ = headerfile.write_all(object_name_bytes);
+            let _ = headerfile.write_all(b" (");
+            let _ = headerfile.write_all(object_name_bytes);
+            let _ = headerfile.write_all(b" x);\n");
+
+            let _ = cfile.write_all(b"void dump_");
+            let _ = cfile.write_all(object_name_bytes);
+            let _ = cfile.write_all(b" (");
+            let _ = cfile.write_all(object_name_bytes);
+            let _ = cfile.write_all(b" x)\n{\n");
+
+            let _ = cfile.write_all(b"\tfprintf (stdout, \"**************** ");
+            let _ = cfile.write_all(object_name_bytes);
+            let _ = cfile.write_all(b" ****************\\n\");\n");
             table = mdb_read_table(entry);
             if table.is_null() {
-                libc::fprintf(
-                    stderr_file(),
-                    b"Error: Table %s does not exist in this database.\n\0".as_ptr()
-                        as *const c_char,
-                    object_name,
-                );
+                eprint!("Error: Table ");
+                std::io::stderr().write_all(object_name_bytes).ok();
+                eprintln!(" does not exist in this database.");
                 /* Don't bother clean up memory before exit */
                 std::process::exit(1);
             }
@@ -147,62 +123,56 @@ pub fn run(args: Args) -> i32 {
 
             /* loop over the columns, dumping the names and types */
 
-            for k in 0..(*table).num_cols {
-                col = g_ptr_array_index((*table).columns, k as usize) as *mut MdbColumn;
-                libc::fprintf(cfile, b"\tfprintf (stdout, \"x.\0".as_ptr() as *const c_char);
-                for &ch in (*col).name.iter().take_while(|&&c| c != 0) {
-                    libc::fprintf(
-                        cfile,
-                        b"%c\0".as_ptr() as *const c_char,
-                        libc::tolower(ch as std::os::raw::c_int),
-                    );
+            let num_cols = (*table).num_cols;
+            let columns = (*table).columns;
+            for k in 0..num_cols {
+                let col = g_ptr_array_index(columns, k as usize) as *mut MdbColumn;
+                let col_ref: &MdbColumn = &*col;
+                let _ = cfile.write_all(b"\tfprintf (stdout, \"x.");
+                for &ch in col_ref.name.iter().take_while(|&&c| c != 0) {
+                    let lc = (ch as u8).to_ascii_lowercase();
+                    let _ = cfile.write_all(&[lc]);
                 }
-                libc::fprintf(cfile, b" = \");\n\0".as_ptr() as *const c_char);
-                match (*col).col_type {
+                let _ = cfile.write_all(b" = \");\n");
+                match col_ref.col_type {
                     MDB_INT => {
-                        libc::fprintf(typesfile, b"\tint\t\0".as_ptr() as *const c_char);
-                        libc::fprintf(cfile, b"\tdump_int (x.\0".as_ptr() as *const c_char);
+                        let _ = typesfile.write_all(b"\tint\t");
+                        let _ = cfile.write_all(b"\tdump_int (x.");
                     }
                     MDB_LONGINT => {
-                        libc::fprintf(typesfile, b"\tlong\t\0".as_ptr() as *const c_char);
-                        libc::fprintf(cfile, b"\tdump_long (x.\0".as_ptr() as *const c_char);
+                        let _ = typesfile.write_all(b"\tlong\t");
+                        let _ = cfile.write_all(b"\tdump_long (x.");
                     }
                     MDB_TEXT | MDB_MEMO => {
-                        libc::fprintf(typesfile, b"\tchar *\t\0".as_ptr() as *const c_char);
-                        libc::fprintf(cfile, b"\tdump_string (x.\0".as_ptr() as *const c_char);
+                        let _ = typesfile.write_all(b"\tchar *\t");
+                        let _ = cfile.write_all(b"\tdump_string (x.");
                     }
                     _ => {
-                        libc::fprintf(
-                            stderr_file(),
-                            b"ERROR: unsupported type: 0x%02x\n\0".as_ptr() as *const c_char,
-                            (*col).col_type,
-                        );
+                        eprintln!("ERROR: unsupported type: 0x{:02x}", col_ref.col_type);
                         unsupported = 1;
                     }
                 }
-                for &ch in (*col).name.iter().take_while(|&&c| c != 0) {
-                    let lc = libc::tolower(ch as std::os::raw::c_int);
-                    libc::fprintf(typesfile, b"%c\0".as_ptr() as *const c_char, lc);
-                    libc::fprintf(cfile, b"%c\0".as_ptr() as *const c_char, lc);
+                for &ch in col_ref.name.iter().take_while(|&&c| c != 0) {
+                    let lc = (ch as u8).to_ascii_lowercase();
+                    let _ = typesfile.write_all(&[lc]);
+                    let _ = cfile.write_all(&[lc]);
                 }
-                libc::fprintf(typesfile, b";\n\0".as_ptr() as *const c_char);
-                libc::fprintf(cfile, b");\n\0".as_ptr() as *const c_char);
+                let _ = typesfile.write_all(b";\n");
+                let _ = cfile.write_all(b");\n");
             }
 
-            libc::fprintf(
-                typesfile,
-                b"\n} %s ;\n\0".as_ptr() as *const c_char,
-                object_name,
-            );
-            libc::fprintf(typesfile, b"\n\0".as_ptr() as *const c_char);
-            libc::fprintf(cfile, b"}\n\n\0".as_ptr() as *const c_char);
+            let _ = typesfile.write_all(b"\n} ");
+            let _ = typesfile.write_all(object_name_bytes);
+            let _ = typesfile.write_all(b" ;\n");
+            let _ = typesfile.write_all(b"\n");
+            let _ = cfile.write_all(b"}\n\n");
 
             mdb_free_tabledef(table);
         }
 
-        libc::fclose(headerfile);
-        libc::fclose(typesfile);
-        libc::fclose(cfile);
+        drop(headerfile);
+        drop(typesfile);
+        drop(cfile);
 
         mdb_close(mdb);
 

@@ -76,52 +76,12 @@ fn test_mdb_get_version() {
 // ---------------------------------------------------------------------------
 // mdb_buffer_dump
 // ---------------------------------------------------------------------------
-
-/// Run `f` while fd 1 (stdout) is redirected to a temp file, then return what
-/// was written. `mdb_buffer_dump` uses C `fprintf(stdout, ...)`, so we flush
-/// the C stdio buffer around the redirect.
-unsafe fn capture_stdout<F: FnOnce()>(f: F) -> String {
-    extern "C" {
-        static mut stdout: *mut libc::FILE;
-    }
-    use std::io::{Read, Seek, SeekFrom};
-
-    let mut tmp = std::env::temp_dir();
-    tmp.push(format!("mdb_buffer_dump_{}.txt", std::process::id()));
-    let cpath = std::ffi::CString::new(tmp.to_str().unwrap()).unwrap();
-
-    libc::fflush(stdout);
-    let saved = libc::dup(1);
-    assert!(saved >= 0, "dup(1) failed");
-    let fd = libc::open(
-        cpath.as_ptr(),
-        libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC,
-        0o644,
-    );
-    assert!(fd >= 0, "open temp file failed");
-    libc::dup2(fd, 1);
-
-    f();
-
-    libc::fflush(stdout);
-    libc::dup2(saved, 1);
-    libc::close(saved);
-    libc::close(fd);
-
-    let mut s = String::new();
-    let mut file = std::fs::File::open(&tmp).expect("reopen temp file");
-    file.seek(SeekFrom::Start(0)).ok();
-    file.read_to_string(&mut s).expect("read temp file");
-    let _ = std::fs::remove_file(&tmp);
-    s
-}
+//
+// `mdb_buffer_dump` now takes `&mut dyn Write`, so we hand it a `Vec<u8>`
+// directly: no fd 1 capture / process re-exec gymnastics are needed.
 
 #[test]
 fn test_mdb_buffer_dump_format() {
-    if !in_capture_child() {
-        assert!(run_isolated("test_mdb_buffer_dump_format"), "isolated capture run failed");
-        return;
-    }
     let _io = io_guard();
     // 20 bytes: 16 printable on the first row, then 4 bytes (2 unprintable,
     // 0xff unprintable, 'A' printable) on the second, short, row.
@@ -133,11 +93,11 @@ fn test_mdb_buffer_dump_format() {
     buf.extend_from_slice(&[0x00, 0x01, 0xff, b'A']);
     assert_eq!(buf.len(), 20);
 
-    let out = unsafe {
-        capture_stdout(|| {
-            mdb_buffer_dump(buf.as_ptr() as *const c_void, 0, buf.len());
-        })
-    };
+    let mut out_buf: Vec<u8> = Vec::new();
+    unsafe {
+        mdb_buffer_dump(&mut out_buf, buf.as_ptr() as *const c_void, 0, buf.len());
+    }
+    let out = String::from_utf8_lossy(&out_buf).into_owned();
 
     // Reconstruct the exact bytes the C dump.c would emit.
     //

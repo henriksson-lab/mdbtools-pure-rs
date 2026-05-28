@@ -2,6 +2,7 @@
 //!
 //! Lists tables (and other catalog entries) in an MDB database.
 
+use std::ffi::CStr;
 use std::os::raw::{c_char, c_int};
 
 use crate::libmdb::catalog::*;
@@ -11,19 +12,11 @@ use crate::libmdb::table::*;
 use crate::mdbtools::*;
 
 /// `#define MDB_FULL_VERSION "@PACKAGE@ v@VERSION@"` -> "mdbtools v1.0.1"
-const MDB_FULL_VERSION: &[u8] = b"mdbtools v1.0.1\0";
+const MDB_FULL_VERSION: &str = "mdbtools v1.0.1";
 
-unsafe fn stderr_file() -> *mut libc::FILE {
-    extern "C" {
-        static mut stderr: *mut libc::FILE;
-    }
-    stderr
-}
-unsafe fn stdout_file() -> *mut libc::FILE {
-    extern "C" {
-        static mut stdout: *mut libc::FILE;
-    }
-    stdout
+/// Lossy borrow of a NUL-terminated C string as a borrowed &str.
+unsafe fn cstr<'a>(p: *const c_char) -> std::borrow::Cow<'a, str> {
+    CStr::from_ptr(p).to_string_lossy()
 }
 
 /// struct type_struct { char *name; int value; }
@@ -98,23 +91,14 @@ pub struct Args {
 pub fn run(args: Args) -> i32 {
     unsafe {
         if args.version {
-            libc::fprintf(
-                stdout_file(),
-                b"%s\n\0".as_ptr() as *const c_char,
-                MDB_FULL_VERSION.as_ptr() as *const c_char,
-            );
+            println!("{}", MDB_FULL_VERSION);
             std::process::exit(args.file.is_some() as i32);
         }
 
         // C requires argc == 2 (program + file).
         let Some(file) = args.file else {
-            libc::fputs(
-                b"Wrong number of arguments.\n\n\0".as_ptr() as *const c_char,
-                stderr_file(),
-            );
-            let vt_c =
-                std::ffi::CString::new(format!("Valid types are: {}\n", valid_types())).unwrap();
-            libc::fputs(vt_c.as_ptr(), stderr_file());
+            eprint!("Wrong number of arguments.\n\n");
+            eprintln!("Valid types are: {}", valid_types());
             std::process::exit(1);
         };
 
@@ -128,9 +112,8 @@ pub fn run(args: Args) -> i32 {
             Some(s) => match get_obj_type(s) {
                 Some(v) => v,
                 None => {
-                    libc::fprintf(stderr_file(), b"Invalid type name.\n\0".as_ptr() as *const c_char);
-                    let vt_c = std::ffi::CString::new(format!("Valid types are: {}\n", valid_types())).unwrap();
-                    libc::fputs(vt_c.as_ptr(), stderr_file());
+                    eprintln!("Invalid type name.");
+                    eprintln!("Valid types are: {}", valid_types());
                     std::process::exit(1);
                 }
             },
@@ -138,33 +121,31 @@ pub fn run(args: Args) -> i32 {
         };
 
         // delimiter defaults to " " (a non-NULL string).
-        let delimiter_c =
-            std::ffi::CString::new(args.delimiter.unwrap_or_else(|| " ".to_string())).unwrap();
-        let delimiter = delimiter_c.as_ptr();
+        let delimiter: String = args.delimiter.unwrap_or_else(|| " ".to_string());
 
         let file_c = std::ffi::CString::new(file).unwrap();
 
         /* open the database */
         let mdb = mdb_open(file_c.as_ptr() as *mut c_char, MdbFileFlags::MDB_NOFLAGS);
         if mdb.is_null() {
-            libc::fprintf(stderr_file(), b"Couldn't open database.\n\0".as_ptr() as *const c_char);
+            eprintln!("Couldn't open database.");
             std::process::exit(1);
         }
 
         /* read the catalog */
         if mdb_read_catalog(mdb, MDB_ANY).is_null() {
-            libc::fprintf(
-                stderr_file(),
-                b"File does not appear to be an Access database\n\0".as_ptr() as *const c_char,
-            );
+            eprintln!("File does not appear to be an Access database");
             std::process::exit(1);
         }
 
         /* loop over each entry in the catalog */
-        for i in 0..(*mdb).num_catalog {
-            let entry = g_ptr_array_index((*mdb).catalog, i as usize) as *mut MdbCatalogEntry;
+        let num_catalog = (*mdb).num_catalog;
+        let catalog = (*mdb).catalog;
+        for i in 0..num_catalog {
+            let entry = g_ptr_array_index(catalog, i as usize) as *mut MdbCatalogEntry;
+            let entry_ref: &MdbCatalogEntry = &*entry;
 
-            if (*entry).object_type != objtype && objtype != MDB_ANY {
+            if entry_ref.object_type != objtype && objtype != MDB_ANY {
                 continue;
             }
             if skip_sys && mdb_is_system_table(entry) != 0 {
@@ -172,23 +153,21 @@ pub fn run(args: Args) -> i32 {
             }
 
             if show_type {
-                // delimiter is always non-NULL here.
-                libc::puts(delimiter);
-                libc::printf(b"%d \0".as_ptr() as *const c_char, (*entry).object_type);
+                // libc::puts(delimiter) — puts adds a trailing newline.
+                println!("{}", delimiter);
+                // libc::printf("%d ", entry.object_type)
+                print!("{} ", entry_ref.object_type);
             }
+            let name = cstr(entry_ref.object_name.as_ptr());
             if line_break {
-                libc::printf(b"%s\n\0".as_ptr() as *const c_char, (*entry).object_name.as_ptr());
+                println!("{}", name);
             } else {
                 // delimiter non-NULL branch.
-                libc::printf(
-                    b"%s%s\0".as_ptr() as *const c_char,
-                    (*entry).object_name.as_ptr(),
-                    delimiter,
-                );
+                print!("{}{}", name, delimiter);
             }
         }
         if !line_break {
-            libc::fprintf(stdout_file(), b"\n\0".as_ptr() as *const c_char);
+            println!();
         }
 
         mdb_close(mdb);

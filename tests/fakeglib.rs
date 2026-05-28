@@ -217,7 +217,7 @@ fn test_gstring_new_null() {
         let buf = g_string_free(gs, FALSE);
         assert!(!buf.is_null());
         assert_eq!(rstr(buf), "");
-        libc::free(buf as *mut c_void);
+        g_free(buf as *mut c_void);
     }
 }
 
@@ -233,7 +233,7 @@ fn test_g_strdup() {
         assert_eq!(rstr(dup), "hello world");
         // independent allocation
         assert_ne!(dup as *const c_char, src);
-        libc::free(dup as *mut c_void);
+        g_free(dup as *mut c_void);
     }
 }
 
@@ -244,12 +244,12 @@ fn test_g_strndup() {
         // truncate to 5 chars
         let dup = g_strndup(src, 5);
         assert_eq!(rstr(dup), "hello", "truncated to n bytes");
-        libc::free(dup as *mut c_void);
+        g_free(dup as *mut c_void);
 
         // n larger than the string -> full copy, no overrun
         let dup2 = g_strndup(src, 100);
         assert_eq!(rstr(dup2), "hello world");
-        libc::free(dup2 as *mut c_void);
+        g_free(dup2 as *mut c_void);
 
         // null src -> null
         assert!(g_strndup(std::ptr::null(), 5).is_null());
@@ -268,12 +268,12 @@ fn test_g_strconcat() {
         ];
         let cat = g_strconcat(first, &rest);
         assert_eq!(rstr(cat), "foobarbaz");
-        libc::free(cat as *mut c_void);
+        g_free(cat as *mut c_void);
 
         // empty tail (immediate NULL) -> just the first
         let only = g_strconcat(first, &[std::ptr::null()]);
         assert_eq!(rstr(only), "foo");
-        libc::free(only as *mut c_void);
+        g_free(only as *mut c_void);
     }
 }
 
@@ -336,7 +336,7 @@ fn test_g_memdup() {
         // independent: mutating the copy does not touch the source
         *copy.add(0) = 99;
         assert_eq!(data[0], 1, "source unchanged after mutating copy");
-        libc::free(copy as *mut c_void);
+        g_free(copy as *mut c_void);
     }
 }
 

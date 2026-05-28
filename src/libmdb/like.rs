@@ -5,6 +5,32 @@ use crate::libmdb::options::*;
 use crate::libmdb::fakeglib::*;
 use crate::mdbtools::MDB_DEBUG_LIKE;
 
+/// Inline strlen replacement: byte loop scanning until NUL.
+#[inline]
+unsafe fn r_strlen(p: *const c_char) -> usize {
+    let mut n = 0usize;
+    while *p.add(n) != 0 {
+        n += 1;
+    }
+    n
+}
+
+/// Inline strncmp replacement.
+#[inline]
+unsafe fn r_strncmp(a: *const c_char, b: *const c_char, n: usize) -> c_int {
+    for i in 0..n {
+        let ca = *a.add(i) as u8;
+        let cb = *b.add(i) as u8;
+        if ca != cb {
+            return ca as c_int - cb as c_int;
+        }
+        if ca == 0 {
+            return 0;
+        }
+    }
+    0
+}
+
 /// int mdb_like_cmp(char *s, char *r)
 ///
 /// Tests the string @s to see if it matches the search pattern @r.  In the
@@ -28,7 +54,7 @@ pub unsafe fn mdb_like_cmp(s: *mut c_char, r: *mut c_char) -> c_int {
             /* skip any number of characters */
             /* the strlen(s)+1 is important so the next call can */
             /* if there are trailing characters */
-            for i in 0..libc::strlen(s) + 1 {
+            for i in 0..r_strlen(s) + 1 {
                 if mdb_like_cmp(s.add(i), r.add(1)) != 0 {
                     return 1;
                 }
@@ -36,13 +62,13 @@ pub unsafe fn mdb_like_cmp(s: *mut c_char, r: *mut c_char) -> c_int {
             0
         }
         _ => {
-            let rlen = libc::strlen(r);
+            let rlen = r_strlen(r);
             let rslice = std::slice::from_raw_parts(r as *const u8, rlen);
             let i = rslice
                 .iter()
                 .position(|&c| c == b'_' || c == b'%')
                 .unwrap_or(rlen);
-            if libc::strncmp(s, r, i) != 0 {
+            if r_strncmp(s, r, i) != 0 {
                 0
             } else {
                 mdb_debug(
@@ -80,7 +106,7 @@ pub unsafe fn mdb_ilike_cmp(s: *mut c_char, r: *mut c_char) -> c_int {
     let s1 = g_utf8_casefold(s, -1);
     let r1 = g_utf8_casefold(r, -1);
     let result = mdb_like_cmp(s1, r1);
-    libc::free(s1 as *mut c_void);
-    libc::free(r1 as *mut c_void);
+    g_free(s1 as *mut c_void);
+    g_free(r1 as *mut c_void);
     result
 }

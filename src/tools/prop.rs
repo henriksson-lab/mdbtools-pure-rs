@@ -6,6 +6,7 @@
 //! `src/util/mdb-prop.rs`).
 //! Positionals: `<database> <object name> [<prop col>]` (propcol default "LvProp").
 
+use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_void};
 
 use crate::libmdb::data::*;
@@ -16,7 +17,7 @@ use crate::libmdb::table::*;
 use crate::mdbtools::*;
 
 /// `#define MDB_FULL_VERSION "@PACKAGE@ v@VERSION@"` -> "mdbtools v1.0.1"
-const MDB_FULL_VERSION: &[u8] = b"mdbtools v1.0.1\0";
+const MDB_FULL_VERSION: &str = "mdbtools v1.0.1";
 
 #[derive(clap::Args, Debug)]
 // clap's `propagate_version` would inject a `--version` here that prints the
@@ -33,21 +34,33 @@ pub struct Args {
     args: Vec<String>,
 }
 
-unsafe fn stderr_file() -> *mut libc::FILE {
-    extern "C" {
-        static mut stderr: *mut libc::FILE;
+/// The original GOption help text, written to stderr on usage errors.
+const HELP_TEXT: &str = "Usage:\n  mdbtools prop [OPTION\u{2026}] <file> <object name> [<prop col>] - display properties of an object in an Access database\n\nHelp Options:\n  -h, --help        Show help options\n\nApplication Options:\n  --version         Show mdbtools version and exit\n\n";
+
+/// Helper: byte length of a NUL-terminated C string at `ptr`.
+unsafe fn cstr_len(ptr: *const c_char) -> usize {
+    let mut n = 0usize;
+    while *ptr.add(n) != 0 {
+        n += 1;
     }
-    stderr
-}
-unsafe fn stdout_file() -> *mut libc::FILE {
-    extern "C" {
-        static mut stdout: *mut libc::FILE;
-    }
-    stdout
+    n
 }
 
-/// The original GOption help text, written to stderr on usage errors.
-const HELP_TEXT: &[u8] = b"Usage:\n  mdbtools prop [OPTION\xe2\x80\xa6] <file> <object name> [<prop col>] - display properties of an object in an Access database\n\nHelp Options:\n  -h, --help        Show help options\n\nApplication Options:\n  --version         Show mdbtools version and exit\n\n\0";
+/// Byte compare two NUL-terminated C strings (libc::strcmp == 0 equivalent).
+unsafe fn cstr_eq(a: *const c_char, b: *const c_char) -> bool {
+    let mut i = 0usize;
+    loop {
+        let ca = *a.add(i) as u8;
+        let cb = *b.add(i) as u8;
+        if ca != cb {
+            return false;
+        }
+        if ca == 0 {
+            return true;
+        }
+        i += 1;
+    }
+}
 
 pub fn run(args: Args) -> i32 {
     unsafe {
@@ -58,21 +71,14 @@ pub fn run(args: Args) -> i32 {
 
         if print_mdbver {
             if argc > 1 {
-                libc::fputs(HELP_TEXT.as_ptr() as *const c_char, stderr_file());
+                eprint!("{}", HELP_TEXT);
             }
-            libc::fprintf(
-                stdout_file(),
-                b"%s\n\0".as_ptr() as *const c_char,
-                MDB_FULL_VERSION.as_ptr() as *const c_char,
-            );
+            println!("{}", MDB_FULL_VERSION);
             return (argc > 1) as i32;
         }
         if argc != 3 && argc != 4 {
-            libc::fputs(
-                b"Wrong number of arguments.\n\n\0".as_ptr() as *const c_char,
-                stderr_file(),
-            );
-            libc::fputs(HELP_TEXT.as_ptr() as *const c_char, stderr_file());
+            eprint!("Wrong number of arguments.\n\n");
+            eprint!("{}", HELP_TEXT);
             return 1;
         }
 
@@ -115,16 +121,17 @@ pub fn run(args: Args) -> i32 {
             MDB_ANY,
         );
         if table.is_null() {
-            libc::free(table_name as *mut c_void);
-            libc::free(prop_col_name as *mut c_void);
+            g_free(table_name as *mut c_void);
+            g_free(prop_col_name as *mut c_void);
             mdb_close(mdb);
             return 1;
         }
         mdb_read_columns(table);
         mdb_rewind_table(table);
 
-        let name: *mut c_char = libc::malloc((*mdb).bind_size) as *mut c_char;
-        let buf: *mut c_void = libc::malloc((*mdb).bind_size);
+        let bind_size = (*mdb).bind_size;
+        let name: *mut c_char = g_malloc(bind_size) as *mut c_char;
+        let buf: *mut c_void = g_malloc(bind_size);
         mdb_bind_column_by_name(
             table,
             b"Name\0".as_ptr() as *mut gchar,
@@ -133,53 +140,53 @@ pub fn run(args: Args) -> i32 {
         );
         let col_num: c_int = mdb_bind_column_by_name(table, prop_col_name, buf, std::ptr::null_mut());
         if col_num < 1 {
-            libc::free(name as *mut c_void);
-            libc::free(buf);
+            g_free(name as *mut c_void);
+            g_free(buf);
             mdb_free_tabledef(table);
-            libc::free(table_name as *mut c_void);
+            g_free(table_name as *mut c_void);
             mdb_close(mdb);
-            libc::printf(
-                b"Column %s not found in MSysObjects!\n\0".as_ptr() as *const c_char,
-                prop_col_name,
-            );
-            libc::free(prop_col_name as *mut c_void);
+            // "Column %s not found in MSysObjects!\n"
+            let s = CStr::from_ptr(prop_col_name).to_string_lossy();
+            println!("Column {} not found in MSysObjects!", s);
+            g_free(prop_col_name as *mut c_void);
             return 1;
         }
 
         let mut found = 0;
         while mdb_fetch_row(table) != 0 {
-            if libc::strcmp(name, table_name) == 0 {
+            if cstr_eq(name, table_name) {
                 found = 1;
                 break;
             }
         }
+        // Silence unused-warning for cstr_len if not used elsewhere.
+        let _ = cstr_len;
 
         if found != 0 {
-            let col = g_ptr_array_index((*table).columns, (col_num - 1) as usize) as *mut MdbColumn;
+            let columns = (*table).columns;
+            let col = g_ptr_array_index(columns, (col_num - 1) as usize) as *mut MdbColumn;
             let mut size: usize = 0;
             let kkd = mdb_ole_read_full(mdb, col, &mut size);
             if size != 0 {
                 dump_kkd(mdb, kkd, size);
             } else {
-                libc::printf(b"No properties.\n\0".as_ptr() as *const c_char);
+                println!("No properties.");
             }
-            libc::free(kkd);
+            g_free(kkd);
         }
 
-        libc::free(name as *mut c_void);
-        libc::free(buf);
+        g_free(name as *mut c_void);
+        g_free(buf);
         mdb_free_tabledef(table);
         mdb_close(mdb);
-        libc::free(table_name as *mut c_void);
+        g_free(table_name as *mut c_void);
 
         if found == 0 {
-            libc::printf(
-                b"Object %s not found in database file!\n\0".as_ptr() as *const c_char,
-                prop_col_name,
-            );
+            let s = CStr::from_ptr(prop_col_name).to_string_lossy();
+            println!("Object {} not found in database file!", s);
         }
 
-        libc::free(prop_col_name as *mut c_void);
+        g_free(prop_col_name as *mut c_void);
 
         (found == 0) as i32
     }
@@ -191,8 +198,11 @@ unsafe fn dump_kkd(mdb: *mut MdbHandle, kkd: *mut c_void, len: usize) {
     if aprops.is_null() {
         return;
     }
-    for i in 0..(*aprops).len {
+    let stdout = std::io::stdout();
+    let mut lock = stdout.lock();
+    let aprops_len = (*aprops).len;
+    for i in 0..aprops_len {
         let props = g_ptr_array_index(aprops, i as usize) as *mut MdbProperties;
-        mdb_dump_props(props, stdout_file(), 1);
+        mdb_dump_props(props, &mut lock, 1);
     }
 }

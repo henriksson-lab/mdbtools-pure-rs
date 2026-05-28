@@ -1,5 +1,7 @@
 //! Translation of `src/libmdb/props.c`
 
+use std::ffi::CStr;
+use std::io::Write;
 use std::os::raw::{c_char, c_int, c_void};
 use crate::mdbtools::*;
 use crate::libmdb::fakeglib::*;
@@ -9,11 +11,20 @@ use crate::libmdb::iconv::mdb_unicode2ascii;
 use crate::libmdb::data::mdb_col_to_string;
 use crate::libmdb::options::{mdb_debug, mdb_get_option};
 
-unsafe fn stderr_file() -> *mut libc::FILE {
-    extern "C" {
-        static mut stderr: *mut libc::FILE;
+/// `strcmp(a, b)` — byte-wise NUL-terminated C string compare.
+unsafe fn cstr_eq(a: *const c_char, b: *const c_char) -> bool {
+    let mut p = a as *const u8;
+    let mut q = b as *const u8;
+    loop {
+        if *p != *q {
+            return false;
+        }
+        if *p == 0 {
+            return true;
+        }
+        p = p.add(1);
+        q = q.add(1);
     }
-    stderr
 }
 
 /// g_str_hash callback (matches GHashFunc)
@@ -44,12 +55,14 @@ unsafe fn mdb_read_props_list(mdb: *mut MdbHandle, kkd: *mut gchar, len: c_int) 
         let record_len: guint32 = mdb_get_int16(kkd as *mut c_void, pos) as guint32;
         pos += 2;
         if mdb_get_option(MDB_DEBUG_PROPS as std::os::raw::c_ulong) != 0 {
-            libc::fprintf(stderr_file(), b"%02d \0".as_ptr() as *const c_char, i);
+            eprint!("{:02} ", i);
             i += 1;
-            mdb_buffer_dump(kkd as *const c_void, (pos - 2) as std::os::raw::c_long, (record_len + 2) as usize);
+            let stdout = std::io::stdout();
+            let mut lock = stdout.lock();
+            mdb_buffer_dump(&mut lock, kkd as *const c_void, (pos - 2) as std::os::raw::c_long, (record_len + 2) as usize);
         }
         /* worst case scenario is 3 bytes out per byte in */
-        let name = libc::malloc((3 * record_len + 1) as usize) as *mut gchar;
+        let name = g_malloc((3 * record_len + 1) as usize) as *mut gchar;
         mdb_unicode2ascii(
             mdb,
             kkd.add(pos as usize) as *const c_char,
@@ -67,8 +80,8 @@ unsafe fn mdb_read_props_list(mdb: *mut MdbHandle, kkd: *mut gchar, len: c_int) 
 
 /// static void free_hash_entry(gpointer key, gpointer value, gpointer user_data)
 unsafe extern "C" fn free_hash_entry(key: gpointer, value: gpointer, _user_data: gpointer) {
-    libc::free(key);
-    libc::free(value);
+    g_free(key);
+    g_free(value);
 }
 
 /// void mdb_free_props(MdbProperties *props)
@@ -76,20 +89,22 @@ pub unsafe fn mdb_free_props(props: *mut MdbProperties) {
     if props.is_null() {
         return;
     }
+    // Bind-once for read access to the fields.
+    let p: &MdbProperties = &*props;
 
-    if !(*props).name.is_null() {
-        libc::free((*props).name as *mut c_void);
+    if !p.name.is_null() {
+        g_free(p.name as *mut c_void);
     }
-    if !(*props).hash.is_null() {
-        g_hash_table_foreach((*props).hash, Some(free_hash_entry), std::ptr::null_mut());
-        g_hash_table_destroy((*props).hash);
+    if !p.hash.is_null() {
+        g_hash_table_foreach(p.hash, Some(free_hash_entry), std::ptr::null_mut());
+        g_hash_table_destroy(p.hash);
     }
-    libc::free(props as *mut c_void);
+    g_free(props as *mut c_void);
 }
 
 /// static void do_g_free(gpointer ptr, gpointer user_data)
 unsafe extern "C" fn do_g_free(ptr: gpointer, _user_data: gpointer) {
-    libc::free(ptr);
+    g_free(ptr);
 }
 
 /// static void free_names(GPtrArray *names)
@@ -100,8 +115,7 @@ unsafe fn free_names(names: *mut GPtrArray) {
 
 /// MdbProperties *mdb_alloc_props(void)
 pub unsafe fn mdb_alloc_props() -> *mut MdbProperties {
-    // g_malloc0(sizeof(MdbProperties)) == calloc(1, ...)
-    libc::calloc(1, std::mem::size_of::<MdbProperties>()) as *mut MdbProperties
+    g_malloc0(std::mem::size_of::<MdbProperties>()) as *mut MdbProperties
 }
 
 /// static MdbProperties *mdb_read_props(MdbHandle *mdb, GPtrArray *names, gchar *kkd, int len)
@@ -116,7 +130,7 @@ unsafe fn mdb_read_props(mdb: *mut MdbHandle, names: *mut GPtrArray, kkd: *mut g
     pos += 2;
     let props: *mut MdbProperties = mdb_alloc_props();
     if name_len != 0 {
-        (*props).name = libc::malloc((3 * name_len + 1) as usize) as *mut gchar;
+        (*props).name = g_malloc((3 * name_len + 1) as usize) as *mut gchar;
         mdb_unicode2ascii(
             mdb,
             kkd.add(pos as usize) as *const c_char,
@@ -151,7 +165,7 @@ unsafe fn mdb_read_props(mdb: *mut MdbHandle, names: *mut GPtrArray, kkd: *mut g
         );
         let name = g_ptr_array_index(names, elem as usize) as *mut gchar;
         if mdb_get_option(MDB_DEBUG_PROPS as std::os::raw::c_ulong) != 0 {
-            libc::fprintf(stderr_file(), b"%02d \0".as_ptr() as *const c_char, i);
+            eprint!("{:02} ", i);
             i += 1;
             mdb_debug(
                 MDB_DEBUG_PROPS,
@@ -163,13 +177,15 @@ unsafe fn mdb_read_props(mdb: *mut MdbHandle, names: *mut GPtrArray, kkd: *mut g
                     dtype as usize as *const c_void,
                 ],
             );
-            mdb_buffer_dump(value as *const c_void, 0, dsize as usize);
+            let stdout = std::io::stdout();
+            let mut lock = stdout.lock();
+            mdb_buffer_dump(&mut lock, value as *const c_void, 0, dsize as usize);
         }
         if dtype == MDB_MEMO {
             dtype = MDB_TEXT;
         } else if dtype == MDB_BINARY
             && dsize == 16
-            && libc::strcmp(name, b"GUID\0".as_ptr() as *const c_char) == 0
+            && cstr_eq(name, b"GUID\0".as_ptr() as *const c_char)
         {
             dtype = MDB_REPID;
         }
@@ -199,38 +215,52 @@ unsafe fn mdb_read_props(mdb: *mut MdbHandle, names: *mut GPtrArray, kkd: *mut g
                 mdb_col_to_string(mdb, kkd as *mut c_void, pos + 8, dtype, dsize) as *mut c_void,
             );
         }
-        libc::free(value as *mut c_void);
+        g_free(value as *mut c_void);
         pos += record_len as c_int;
     }
     props
 }
 
 /// static void print_keyvalue(gpointer key, gpointer value, gpointer outfile)
+///
+/// `outfile` is a `*mut &mut dyn Write` (a pointer to a trait-object reference).
+/// We cast back inside the callback.
 unsafe extern "C" fn print_keyvalue(key: gpointer, value: gpointer, outfile: gpointer) {
-    libc::fprintf(
-        outfile as *mut libc::FILE,
-        b"\t%s: %s\n\0".as_ptr() as *const c_char,
-        key as *const gchar,
-        value as *const gchar,
-    );
+    let outfile = &mut *(outfile as *mut &mut dyn Write);
+    let k = if key.is_null() {
+        String::new()
+    } else {
+        CStr::from_ptr(key as *const c_char).to_string_lossy().into_owned()
+    };
+    let v = if value.is_null() {
+        String::new()
+    } else {
+        CStr::from_ptr(value as *const c_char).to_string_lossy().into_owned()
+    };
+    let _ = writeln!(outfile, "\t{}: {}", k, v);
 }
 
 /// void mdb_dump_props(MdbProperties *props, FILE *outfile, int show_name)
-pub unsafe fn mdb_dump_props(props: *mut MdbProperties, outfile: *mut libc_FILE, show_name: c_int) {
+pub unsafe fn mdb_dump_props(props: *mut MdbProperties, outfile: &mut dyn Write, show_name: c_int) {
+    let p: &MdbProperties = &*props;
     if show_name != 0 {
-        libc::fprintf(
-            outfile,
-            b"name: %s\n\0".as_ptr() as *const c_char,
-            if !(*props).name.is_null() {
-                (*props).name as *const c_char
-            } else {
-                b"(none)\0".as_ptr() as *const c_char
-            },
-        );
+        let name_s = if !p.name.is_null() {
+            CStr::from_ptr(p.name as *const c_char).to_string_lossy().into_owned()
+        } else {
+            "(none)".to_string()
+        };
+        let _ = writeln!(outfile, "name: {}", name_s);
     }
-    g_hash_table_foreach((*props).hash, Some(print_keyvalue), outfile as *mut c_void);
+    // The hash callback takes a `gpointer` user_data; we pass a pointer to our
+    // trait-object reference so the callback can write into the same sink.
+    let mut sink: &mut dyn Write = outfile;
+    g_hash_table_foreach(
+        p.hash,
+        Some(print_keyvalue),
+        (&mut sink) as *mut &mut dyn Write as *mut c_void,
+    );
     if show_name != 0 {
-        libc::fputc('\n' as c_int, outfile);
+        let _ = writeln!(outfile);
     }
 }
 
@@ -248,11 +278,13 @@ pub unsafe fn mdb_kkd_to_props(mdb: *mut MdbHandle, buffer: *mut c_void, len: us
         &[buffer as *const c_void],
     );
 
-    if libc::strcmp(b"KKD\0".as_ptr() as *const c_char, buffer as *const c_char) != 0
-        && libc::strcmp(b"MR2\0".as_ptr() as *const c_char, buffer as *const c_char) != 0
+    if !cstr_eq(b"KKD\0".as_ptr() as *const c_char, buffer as *const c_char)
+        && !cstr_eq(b"MR2\0".as_ptr() as *const c_char, buffer as *const c_char)
     {
-        libc::fprintf(stderr_file(), b"Unrecognized format.\n\0".as_ptr() as *const c_char);
-        mdb_buffer_dump(buffer, 0, len);
+        eprintln!("Unrecognized format.");
+        let stdout = std::io::stdout();
+        let mut lock = stdout.lock();
+        mdb_buffer_dump(&mut lock, buffer, 0, len);
         return std::ptr::null_mut();
     }
 
@@ -281,7 +313,7 @@ pub unsafe fn mdb_kkd_to_props(mdb: *mut MdbHandle, buffer: *mut c_void, len: us
             }
             0x00 | 0x01 | 0x02 => {
                 if names.is_null() {
-                    libc::fprintf(stderr_file(), b"sequence error!\n\0".as_ptr() as *const c_char);
+                    eprintln!("sequence error!");
                 } else {
                     let props = mdb_read_props(
                         mdb,
@@ -294,11 +326,7 @@ pub unsafe fn mdb_kkd_to_props(mdb: *mut MdbHandle, buffer: *mut c_void, len: us
                 }
             }
             _ => {
-                libc::fprintf(
-                    stderr_file(),
-                    b"Unknown record type %d\n\0".as_ptr() as *const c_char,
-                    record_type as c_int,
-                );
+                eprintln!("Unknown record type {}", record_type as c_int);
             }
         }
         pos += record_len as usize;

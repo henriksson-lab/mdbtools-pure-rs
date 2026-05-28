@@ -12,17 +12,17 @@ pub struct RC4_KEY {
 }
 
 /// static void RC4_set_key(RC4_KEY *key, int key_data_len, unsigned char *key_data_ptr)
-unsafe fn RC4_set_key(key: *mut RC4_KEY, key_data_len: c_int, key_data_ptr: *mut c_uchar) {
+unsafe fn RC4_set_key(key: &mut RC4_KEY, key_data_len: c_int, key_data_ptr: *mut c_uchar) {
     let mut index1: c_uchar = 0;
     let mut index2: c_uchar = 0;
     let key_data = std::slice::from_raw_parts(key_data_ptr, key_data_len as usize);
-    let state = &mut (*key).state;
+    let state = &mut key.state;
 
     for (counter, s) in state.iter_mut().enumerate() {
         *s = counter as c_uchar;
     }
-    (*key).x = 0;
-    (*key).y = 0;
+    key.x = 0;
+    key.y = 0;
     for counter in 0..256usize {
         index2 = ((key_data[index1 as usize] as c_int
             + state[counter] as c_int
@@ -39,10 +39,10 @@ unsafe fn RC4_set_key(key: *mut RC4_KEY, key_data_len: c_int, key_data_ptr: *mut
 /// this algorithm does 'encrypt in place' instead of inbuff/outbuff
 /// note also: encryption and decryption use same routine
 /// implementation supplied by (Adam Back) at <adam at cypherspace dot org>
-unsafe fn RC4(key: *mut RC4_KEY, buffer_len: c_int, buff: *mut c_uchar) {
-    let mut x: c_uchar = (*key).x;
-    let mut y: c_uchar = (*key).y;
-    let state = &mut (*key).state;
+unsafe fn RC4(key: &mut RC4_KEY, buffer_len: c_int, buff: *mut c_uchar) {
+    let mut x: c_uchar = key.x;
+    let mut y: c_uchar = key.y;
+    let state = &mut key.state;
     let buf = std::slice::from_raw_parts_mut(buff, buffer_len as usize);
     let mut counter: i16 = 0;
     while (counter as c_int) < buffer_len {
@@ -54,8 +54,8 @@ unsafe fn RC4(key: *mut RC4_KEY, buffer_len: c_int, buff: *mut c_uchar) {
         buf[counter as usize] ^= state[xor_index as usize];
         counter += 1;
     }
-    (*key).x = x;
-    (*key).y = y;
+    key.x = x;
+    key.y = y;
 }
 
 /// void mdbi_rc4(unsigned char *key, guint32 key_len, unsigned char *buf, guint32 buf_len)

@@ -33,40 +33,26 @@ unsafe fn cstr(p: *const c_char) -> String {
     }
 }
 
-/// Run `mdb_print_schema` into a temp FILE* and return the captured text.
+/// Run `mdb_print_schema` into a `Vec<u8>` and return the captured text.
+///
+/// (Pre-refactor this drove fd 1 via fopen+fclose; the dump functions now
+/// take `&mut dyn Write`, so we just use a Vec writer.)
 unsafe fn capture_schema(
     mdb: *mut MdbHandle,
     tabname: *mut c_char,
     export_options: guint32,
 ) -> String {
-    // unique temp path per call so concurrent test binaries don't collide
-    let path = std::env::temp_dir().join(format!(
-        "mdb_schema_{}_{}.sql",
-        std::process::id(),
-        SCHEMA_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    let path_c = CString::new(path.to_str().unwrap()).unwrap();
-
-    let f = libc::fopen(path_c.as_ptr(), c"w+".as_ptr());
-    assert!(!f.is_null(), "fopen for schema capture failed");
-
+    let mut buf: Vec<u8> = Vec::new();
     let rc = mdb_print_schema(
         mdb,
-        f as *mut libc_FILE,
+        &mut buf,
         tabname,
         std::ptr::null_mut(),
         export_options,
     );
     assert_eq!(rc, 1, "mdb_print_schema reported failure");
-    libc::fflush(f);
-    libc::fclose(f);
-
-    let out = std::fs::read_to_string(&path).expect("read back temp schema file");
-    let _ = std::fs::remove_file(&path);
-    out
+    String::from_utf8_lossy(&buf).into_owned()
 }
-
-static SCHEMA_SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// Whole-db schema must contain CREATE TABLE for the well-known Northwind tables.
 #[test]

@@ -98,53 +98,18 @@ unsafe fn scan_all_rows(table: *mut MdbTableDef, cap: usize) -> usize {
     rows
 }
 
-/// Run `f` while fd 1 (stdout) is redirected to a temp file, then return what
-/// was written. `mdb_dump_stats` uses C `fprintf(stdout, ...)`, so we flush the
-/// C stdio buffer around the redirect.
-unsafe fn capture_stdout<F: FnOnce()>(f: F) -> String {
-    extern "C" {
-        static mut stdout: *mut libc::FILE;
-    }
-    use std::io::{Read, Seek, SeekFrom};
-
-    let mut tmp = std::env::temp_dir();
-    tmp.push(format!("mdb_dump_stats_{}.txt", std::process::id()));
-    let cpath = CString::new(tmp.to_str().unwrap()).unwrap();
-
-    libc::fflush(stdout);
-    let saved = libc::dup(1);
-    assert!(saved >= 0, "dup(1) failed");
-    let fd = libc::open(
-        cpath.as_ptr(),
-        libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC,
-        0o644,
-    );
-    assert!(fd >= 0, "open temp file failed");
-    libc::dup2(fd, 1);
-
-    f();
-
-    libc::fflush(stdout);
-    libc::dup2(saved, 1);
-    libc::close(saved);
-    libc::close(fd);
-
-    let mut s = String::new();
-    let mut file = std::fs::File::open(&tmp).expect("reopen temp file");
-    file.seek(SeekFrom::Start(0)).ok();
-    file.read_to_string(&mut s).expect("read temp file");
-    let _ = std::fs::remove_file(&tmp);
-    strip_harness(&s)
+/// `mdb_dump_stats` now writes to any `std::io::Write`, so we just hand it a
+/// `Vec<u8>` — no fd 1 capture / process re-exec gymnastics needed.
+unsafe fn capture_dump<F: FnOnce(&mut Vec<u8>)>(f: F) -> String {
+    let mut buf: Vec<u8> = Vec::new();
+    f(&mut buf);
+    String::from_utf8_lossy(&buf).into_owned()
 }
 
 /// STATS: scanning a table with collection on must increment `pg_reads`, and
 /// turning it off must stop further increments. Also dump stats to a temp file.
 #[test]
 fn test_stats_counts_page_reads() {
-    if !in_capture_child() {
-        assert!(run_isolated("test_stats_counts_page_reads"), "isolated capture run failed");
-        return;
-    }
     let _io = io_guard();
     unsafe {
         let (mdb, table) = open_table("Orders");
@@ -165,9 +130,8 @@ fn test_stats_counts_page_reads() {
         );
         assert_eq!((*(*mdb).stats).collect, TRUE, "collect should still be on");
 
-        // Capture mdb_dump_stats output (it writes to stdout) into a temp file
-        // by temporarily redirecting fd 1, then confirm the expected text.
-        let dumped = capture_stdout(|| mdb_dump_stats(mdb));
+        // Capture mdb_dump_stats output into a Vec<u8> via &mut dyn Write.
+        let dumped = capture_dump(|w| mdb_dump_stats(mdb, w));
         eprintln!("mdb_dump_stats produced: {dumped:?}");
         assert!(
             dumped.contains("Physical Page Reads:"),
@@ -206,7 +170,8 @@ fn test_dump_stats_without_collection_is_noop() {
         assert!(!mdb.is_null());
         assert!((*mdb).stats.is_null(), "stats should be NULL on a fresh handle");
         // Must not crash / dereference NULL.
-        mdb_dump_stats(mdb);
+        let mut sink: Vec<u8> = Vec::new();
+        mdb_dump_stats(mdb, &mut sink);
         mdb_stats_off(mdb); // also a no-op on NULL stats
         mdb_close(mdb);
     }

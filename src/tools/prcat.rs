@@ -20,6 +20,28 @@ use crate::mdbtools::*;
 use crate::libmdb::file::*;
 use crate::libmdb::catalog::*;
 
+/// Lenient C-style atoi: skip leading whitespace, accept optional sign, then
+/// read decimal digits until non-digit. Garbage / missing args yield 0, matching
+/// the original byte-identical behavior.
+fn c_atoi(s: &str) -> i32 {
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    let mut neg = false;
+    if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
+        neg = bytes[i] == b'-';
+        i += 1;
+    }
+    let mut n: i32 = 0;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        n = n.wrapping_mul(10).wrapping_add((bytes[i] - b'0') as i32);
+        i += 1;
+    }
+    if neg { n.wrapping_neg() } else { n }
+}
+
 #[derive(clap::Args, Debug)]
 pub struct Args {
     /// Database file
@@ -32,18 +54,16 @@ pub struct Args {
 pub fn run(args: Args) -> i32 {
     let db = CString::new(args.database).unwrap();
     // atoi() (not a strict parse): garbage and missing args both yield 0, so
-    // keep libc::atoi to stay byte-identical to the C tool.
+    // mirror that with a hand-rolled lenient parse for byte-identical output.
     let obj_type = match &args.objtype {
-        Some(s) => {
-            let cs = CString::new(s.as_str()).unwrap();
-            unsafe { libc::atoi(cs.as_ptr()) }
-        }
+        Some(s) => c_atoi(s),
         None => MDB_TABLE,
     };
 
     unsafe {
         let mdb = mdb_open(db.as_ptr() as *mut c_char, MdbFileFlags::MDB_NOFLAGS);
-        mdb_dump_catalog(mdb, obj_type);
+        let mut out = std::io::stdout().lock();
+        mdb_dump_catalog(mdb, &mut out, obj_type);
         mdb_close(mdb);
     }
 

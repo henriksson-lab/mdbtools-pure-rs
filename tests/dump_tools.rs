@@ -81,43 +81,14 @@ unsafe fn cstr_to_string(p: *const c_char) -> String {
     CStr::from_ptr(p).to_string_lossy().into_owned()
 }
 
-/// Run `f` while fd 1 (stdout) is redirected to a temp file, then return what
-/// was written. The dump functions use C `fprintf(stdout, ...)` / `printf`, so
-/// we flush the C stdio buffer around the redirect. (Mirrors map_stats.rs.)
-unsafe fn capture_stdout<F: FnOnce()>(tag: &str, f: F) -> String {
-    extern "C" {
-        static mut stdout: *mut libc::FILE;
-    }
-    use std::io::{Read, Seek, SeekFrom};
-
-    let mut tmp = std::env::temp_dir();
-    tmp.push(format!("mdb_dump_tools_{}_{}.txt", tag, std::process::id()));
-    let cpath = CString::new(tmp.to_str().unwrap()).unwrap();
-
-    libc::fflush(stdout);
-    let saved = libc::dup(1);
-    assert!(saved >= 0, "dup(1) failed");
-    let fd = libc::open(
-        cpath.as_ptr(),
-        libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC,
-        0o644,
-    );
-    assert!(fd >= 0, "open temp file failed");
-    libc::dup2(fd, 1);
-
-    f();
-
-    libc::fflush(stdout);
-    libc::dup2(saved, 1);
-    libc::close(saved);
-    libc::close(fd);
-
-    let mut s = String::new();
-    let mut file = std::fs::File::open(&tmp).expect("reopen temp file");
-    file.seek(SeekFrom::Start(0)).ok();
-    file.read_to_string(&mut s).expect("read temp file");
-    let _ = std::fs::remove_file(&tmp);
-    strip_harness(&s)
+/// Run `f` with a fresh `Vec<u8>` writer (passed in as `&mut dyn Write` to the
+/// dump function) and return the captured text. The library-side dump
+/// functions now accept any `std::io::Write` sink, so no fd 1 redirect /
+/// process re-exec is needed.
+unsafe fn capture_dump<F: FnOnce(&mut Vec<u8>)>(_tag: &str, f: F) -> String {
+    let mut buf: Vec<u8> = Vec::new();
+    f(&mut buf);
+    String::from_utf8_lossy(&buf).into_owned()
 }
 
 // ---------------------------------------------------------------------------
@@ -131,16 +102,12 @@ unsafe fn capture_stdout<F: FnOnce()>(tag: &str, f: F) -> String {
 /// field, and the definition page as 6-digit zero-padded hex.
 #[test]
 fn test_dump_catalog_table() {
-    if !in_capture_child() {
-        assert!(run_isolated("test_dump_catalog_table"), "isolated capture run failed");
-        return;
-    }
     let _io = io_guard();
     unsafe {
         let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
         assert!(!mdb.is_null(), "mdb_open returned NULL");
 
-        let out = capture_stdout("cat_table", || mdb_dump_catalog(mdb, MDB_TABLE));
+        let out = capture_dump("cat_table", |w| mdb_dump_catalog(mdb, w, MDB_TABLE));
         eprintln!("--- mdb_dump_catalog(MDB_TABLE) ---\n{out}");
 
         // Every emitted line follows the "Type: .. Name: .. Page: .." format and,
@@ -186,17 +153,13 @@ fn test_dump_catalog_table() {
 /// or "Unknown ...") and the entry count is >= the MDB_TABLE-only count.
 #[test]
 fn test_dump_catalog_any() {
-    if !in_capture_child() {
-        assert!(run_isolated("test_dump_catalog_any"), "isolated capture run failed");
-        return;
-    }
     let _io = io_guard();
     unsafe {
         let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
         assert!(!mdb.is_null());
 
-        let table_out = capture_stdout("cat_t", || mdb_dump_catalog(mdb, MDB_TABLE));
-        let any_out = capture_stdout("cat_any", || mdb_dump_catalog(mdb, MDB_ANY));
+        let table_out = capture_dump("cat_t", |w| mdb_dump_catalog(mdb, w, MDB_TABLE));
+        let any_out = capture_dump("cat_any", |w| mdb_dump_catalog(mdb, w, MDB_ANY));
         eprintln!("--- mdb_dump_catalog(MDB_ANY) ---\n{any_out}");
 
         let table_lines = table_out.lines().filter(|l| !l.trim().is_empty()).count();
@@ -244,10 +207,6 @@ fn test_dump_catalog_any() {
 /// Customers in nwind.mdb: def page 77, 91 rows, 11 columns, 5 indices.
 #[test]
 fn test_table_dump_customers() {
-    if !in_capture_child() {
-        assert!(run_isolated("test_table_dump_customers"), "isolated capture run failed");
-        return;
-    }
     let _io = io_guard();
     unsafe {
         let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
@@ -259,7 +218,7 @@ fn test_table_dump_customers() {
         let entry = mdb_get_catalogentry_by_name(mdb, name.as_ptr());
         assert!(!entry.is_null(), "Customers catalog entry not found");
 
-        let out = capture_stdout("tbl_cust", || mdb_table_dump(entry));
+        let out = capture_dump("tbl_cust", |w| mdb_table_dump(entry, w));
         eprintln!("--- mdb_table_dump(Customers) ---\n{out}");
 
         // Header block, exact text from table.c.

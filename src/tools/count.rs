@@ -2,7 +2,7 @@
 //!
 //! Prints the number of records in a table.
 
-use std::os::raw::{c_char, c_int, c_uint};
+use std::os::raw::{c_char, c_void};
 
 use crate::libmdb::catalog::*;
 use crate::libmdb::fakeglib::*;
@@ -11,19 +11,27 @@ use crate::libmdb::table::*;
 use crate::mdbtools::*;
 
 /// `#define MDB_FULL_VERSION "@PACKAGE@ v@VERSION@"` -> "mdbtools v1.0.1"
-const MDB_FULL_VERSION: &[u8] = b"mdbtools v1.0.1\0";
+const MDB_FULL_VERSION: &str = "mdbtools v1.0.1";
 
-unsafe fn stderr_file() -> *mut libc::FILE {
-    extern "C" {
-        static mut stderr: *mut libc::FILE;
+/// Pure-Rust replacement for `libc::strcasecmp(a, b) == 0`.
+unsafe fn cstr_eq_ignore_ascii_case(a: *const c_char, b: *const c_char) -> bool {
+    let mut i = 0usize;
+    loop {
+        let ca = *a.add(i) as u8;
+        let cb = *b.add(i) as u8;
+        if ca.to_ascii_lowercase() != cb.to_ascii_lowercase() {
+            return false;
+        }
+        if ca == 0 {
+            return true;
+        }
+        i += 1;
     }
-    stderr
 }
-unsafe fn stdout_file() -> *mut libc::FILE {
-    extern "C" {
-        static mut stdout: *mut libc::FILE;
-    }
-    stdout
+
+/// Copy a NUL-terminated C string into a Rust String (lossy).
+unsafe fn cstr_to_string(p: *const c_char) -> String {
+    std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned()
 }
 
 // `mdb-count` has a long-only `--version` flag (no short). clap reserves
@@ -49,28 +57,21 @@ pub fn run(args: Args) -> i32 {
     unsafe {
         // C `print_mdbver`: argc > 1 means any positional was given.
         if args.version {
-            libc::fprintf(
-                stdout_file(),
-                b"%s\n\0".as_ptr() as *const c_char,
-                MDB_FULL_VERSION.as_ptr() as *const c_char,
-            );
+            println!("{}", MDB_FULL_VERSION);
             let extra = args.file.is_some() || args.table.is_some();
             std::process::exit(extra as i32);
         }
 
         // C requires argc == 3 (program + file + table).
         let (Some(file), Some(table_arg)) = (args.file, args.table) else {
-            libc::fputs(
-                b"Wrong number of arguments.\n\n\0".as_ptr() as *const c_char,
-                stderr_file(),
-            );
+            eprint!("Wrong number of arguments.\n\n");
             return 1;
         };
 
         let file_c = std::ffi::CString::new(file).unwrap();
 
-        // g_locale_to_utf8 of the table argument (bracketed by setlocale).
-        let locale = libc::setlocale(libc::LC_CTYPE, b"\0".as_ptr() as *const c_char);
+        // g_locale_to_utf8 of the table argument. We standardize on UTF-8
+        // (no setlocale calls needed).
         let table_c = std::ffi::CString::new(table_arg).unwrap();
         let mut error: *mut GError = std::ptr::null_mut();
         let table_name = g_locale_to_utf8(
@@ -80,13 +81,9 @@ pub fn run(args: Args) -> i32 {
             std::ptr::null_mut(),
             &mut error,
         );
-        libc::setlocale(libc::LC_CTYPE, locale);
         if table_name.is_null() {
-            libc::fprintf(
-                stderr_file(),
-                b"Error converting table argument: %s\n\0".as_ptr() as *const c_char,
-                (*error).message,
-            );
+            let msg = cstr_to_string((*error).message);
+            eprintln!("Error converting table argument: {}", msg);
             return 1;
         }
 
@@ -100,18 +97,18 @@ pub fn run(args: Args) -> i32 {
         }
 
         let mut found = 0;
-        for i in 0..(*mdb).num_catalog {
+        let num_catalog = (*mdb).num_catalog;
+        let catalog = (*mdb).catalog;
+        for i in 0..num_catalog {
             let entry =
-                g_ptr_array_index((*mdb).catalog, i as usize) as *mut MdbCatalogEntry;
-            if (*entry).object_type == MDB_TABLE
-                && libc::strcasecmp((*entry).object_name.as_ptr(), table_name) == 0
+                g_ptr_array_index(catalog, i as usize) as *mut MdbCatalogEntry;
+            let entry_ref: &MdbCatalogEntry = &*entry;
+            if entry_ref.object_type == MDB_TABLE
+                && cstr_eq_ignore_ascii_case(entry_ref.object_name.as_ptr(), table_name)
             {
                 let table = mdb_read_table(entry);
-                libc::fprintf(
-                    stdout_file(),
-                    b"%d\n\0".as_ptr() as *const c_char,
-                    (*table).num_rows,
-                );
+                let table_ref: &MdbTableDef = &*table;
+                println!("{}", table_ref.num_rows);
                 found = 1;
                 break;
             }
@@ -119,16 +116,18 @@ pub fn run(args: Args) -> i32 {
 
         // check was found:
         if found == 0 {
-            libc::fprintf(
-                stderr_file(),
-                b"No table named %s found (among %d tables in file).\n\0".as_ptr()
-                    as *const c_char,
-                table_name,
-                (*mdb).num_catalog,
+            let name = cstr_to_string(table_name);
+            eprintln!(
+                "No table named {} found (among {} tables in file).",
+                name,
+                num_catalog
             );
+            // Free allocated table_name before returning.
+            g_free(table_name as *mut c_void);
             return 1;
         }
 
+        g_free(table_name as *mut c_void);
         mdb_close(mdb);
         0
     }

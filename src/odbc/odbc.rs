@@ -19,22 +19,99 @@ pub const NUM_TYPE_INFO_COLS: usize = 19;
 pub const MAX_TYPE_INFO: usize = 11;
 
 // ---------------------------------------------------------------------------
-// local glib-ish helpers not present in fakeglib
+// local helpers — small inline replacements for the libc calls the C code
+// originally used.
 // ---------------------------------------------------------------------------
-unsafe fn g_malloc0(size: usize) -> *mut c_void {
-    libc::calloc(1, size)
-}
-unsafe fn g_free(ptr: *mut c_void) {
-    libc::free(ptr);
-}
+
+/// ASCII case-insensitive C-string compare.
 unsafe fn g_ascii_strcasecmp(s1: *const c_char, s2: *const c_char) -> c_int {
-    libc::strcasecmp(s1, s2)
-}
-unsafe fn stderr_ptr() -> *mut libc::FILE {
-    extern "C" {
-        static mut stderr: *mut libc::FILE;
+    let mut i = 0usize;
+    loop {
+        let ca = (*s1.add(i) as u8).to_ascii_lowercase();
+        let cb = (*s2.add(i) as u8).to_ascii_lowercase();
+        if ca != cb {
+            return ca as c_int - cb as c_int;
+        }
+        if ca == 0 {
+            return 0;
+        }
+        i += 1;
     }
-    stderr
+}
+
+/// strlen for a C string.
+#[inline]
+unsafe fn r_strlen(p: *const c_char) -> usize {
+    let mut n = 0usize;
+    while *p.add(n) != 0 {
+        n += 1;
+    }
+    n
+}
+
+/// strcmp.
+#[inline]
+unsafe fn r_strcmp(a: *const c_char, b: *const c_char) -> c_int {
+    let mut i = 0usize;
+    loop {
+        let ca = *a.add(i) as u8;
+        let cb = *b.add(i) as u8;
+        if ca != cb {
+            return ca as c_int - cb as c_int;
+        }
+        if ca == 0 {
+            return 0;
+        }
+        i += 1;
+    }
+}
+
+/// strcpy — copy NUL-terminated `src` (including the NUL) into `dst`.
+#[inline]
+unsafe fn r_strcpy(dst: *mut c_char, src: *const c_char) {
+    let n = r_strlen(src);
+    std::ptr::copy_nonoverlapping(src as *const u8, dst as *mut u8, n + 1);
+}
+
+/// snprintf for the trivial `"%s"` case — copy `src` into `dst` truncating to
+/// `size-1` bytes, NUL-terminating. Returns the would-be full length per
+/// libc snprintf semantics.
+#[inline]
+unsafe fn r_snprintf_s(dst: *mut c_char, size: usize, src: *const c_char) -> c_int {
+    let total = r_strlen(src);
+    if !dst.is_null() && size > 0 {
+        let copy = total.min(size.saturating_sub(1));
+        if copy > 0 {
+            std::ptr::copy_nonoverlapping(src as *const u8, dst as *mut u8, copy);
+        }
+        *dst.add(copy) = 0;
+    }
+    total as c_int
+}
+
+/// snprintf for the `"%.*s"` case — copy first `precision` bytes of `src`
+/// (excluding any NUL inside that span) into `dst`, NUL-terminating.
+#[inline]
+unsafe fn r_snprintf_precision_s(
+    dst: *mut c_char,
+    size: usize,
+    precision: c_int,
+    src: *const c_char,
+) -> c_int {
+    let prec = if precision < 0 { 0 } else { precision as usize };
+    // The original `%.*s` only outputs up to `prec` bytes (or until NUL).
+    let mut total = 0usize;
+    while total < prec && *src.add(total) != 0 {
+        total += 1;
+    }
+    if !dst.is_null() && size > 0 {
+        let copy = total.min(size.saturating_sub(1));
+        if copy > 0 {
+            std::ptr::copy_nonoverlapping(src as *const u8, dst as *mut u8, copy);
+        }
+        *dst.add(copy) = 0;
+    }
+    total as c_int
 }
 
 //#define TRACE(x) fprintf(stderr,"Function %s\n", x);
@@ -91,42 +168,56 @@ const VERSION: &[u8] = b"1.0.1\0";
 /// static void LogHandleError(struct _hdbc* dbc, const char* format, ...);
 unsafe fn LogHandleError(dbc: *mut _hdbc, format: *const c_char, varargs: &[*const c_void]) {
     // variadic in C: vsnprintf(dbc->lastError, sizeof(dbc->lastError), format, argp);
-    let buf = (*dbc).lastError.as_mut_ptr();
-    let size = std::mem::size_of_val(&(*dbc).lastError);
+    let dbc_ref: &mut _hdbc = &mut *dbc;
+    let buf = dbc_ref.lastError.as_mut_ptr();
+    let size = std::mem::size_of_val(&dbc_ref.lastError);
     odbc_vsnprintf(buf, size, format, varargs);
 }
 
 /// static void LogStatementError(struct _hstmt* stmt, const char* format, ...);
 unsafe fn LogStatementError(stmt: *mut _hstmt, format: *const c_char, varargs: &[*const c_void]) {
     // variadic in C: vsnprintf(stmt->lastError, sizeof(stmt->lastError), format, argp);
-    let buf = (*stmt).lastError.as_mut_ptr();
-    let size = std::mem::size_of_val(&(*stmt).lastError);
+    let stmt_ref: &mut _hstmt = &mut *stmt;
+    let buf = stmt_ref.lastError.as_mut_ptr();
+    let size = std::mem::size_of_val(&stmt_ref.lastError);
     odbc_vsnprintf(buf, size, format, varargs);
 }
 
 /// Best-effort variadic helper standing in for vsnprintf with the captured args.
 unsafe fn odbc_vsnprintf(buf: *mut c_char, size: usize, format: *const c_char, varargs: &[*const c_void]) {
-    // Faithful best-effort: forward the captured pointer-sized varargs to snprintf.
-    match varargs.len() {
-        0 => { libc::snprintf(buf, size, format); }
-        1 => { libc::snprintf(buf, size, format, varargs[0]); }
-        2 => { libc::snprintf(buf, size, format, varargs[0], varargs[1]); }
-        3 => { libc::snprintf(buf, size, format, varargs[0], varargs[1], varargs[2]); }
-        _ => { libc::snprintf(buf, size, format, varargs[0], varargs[1], varargs[2], varargs[3]); }
+    // Render via the in-tree pure-Rust printf-subset formatter (supports %s,
+    // %d, %.*s, %x, etc — the only specifiers used here).
+    let rendered = g_strdup_printf(format, varargs);
+    if rendered.is_null() {
+        if !buf.is_null() && size > 0 {
+            *buf = 0;
+        }
+        return;
     }
+    if !buf.is_null() && size > 0 {
+        let n = r_strlen(rendered);
+        let copy = n.min(size.saturating_sub(1));
+        if copy > 0 {
+            std::ptr::copy_nonoverlapping(rendered as *const u8, buf as *mut u8, copy);
+        }
+        *buf.add(copy) = 0;
+    }
+    g_free(rendered as *mut c_void);
 }
 
 /// static SQLRETURN do_connect (SQLHDBC hdbc, char *database);
 unsafe fn do_connect(hdbc: SQLHDBC, database: *mut c_char) -> SQLRETURN {
-    let dbc = hdbc as *mut _hdbc;
+    let dbc: &_hdbc = &*(hdbc as *mut _hdbc);
+    let sqlconn = dbc.sqlconn;
 
-    if !mdb_sql_open((*dbc).sqlconn, database).is_null() {
+    if !mdb_sql_open(sqlconn, database).is_null() {
+        let mdb = (*sqlconn).mdb;
         // ODBC requires ISO format dates, see
         // https://docs.microsoft.com/en-us/sql/relational-databases/native-client-odbc-date-time/datetime-data-type-conversions-odbc?view=sql-server-ver15
-        mdb_set_date_fmt((*(*dbc).sqlconn).mdb, c"%F %H:%M:%S".as_ptr());
-        mdb_set_shortdate_fmt((*(*dbc).sqlconn).mdb, c"%F".as_ptr());
+        mdb_set_date_fmt(mdb, c"%F %H:%M:%S".as_ptr());
+        mdb_set_shortdate_fmt(mdb, c"%F".as_ptr());
         // Match formatting of REPID type values to MS Access ODBC driver
-        mdb_set_repid_fmt((*(*dbc).sqlconn).mdb, MdbUuidFormat::MDB_NOBRACES_4_2_2_2_6);
+        mdb_set_repid_fmt(mdb, MdbUuidFormat::MDB_NOBRACES_4_2_2_2_6);
         SQL_SUCCESS
     } else {
         SQL_ERROR
@@ -134,32 +225,82 @@ unsafe fn do_connect(hdbc: SQLHDBC, database: *mut c_char) -> SQLRETURN {
 }
 
 /// size_t _mdb_odbc_ascii2unicode(struct _hdbc* dbc, const char *_in, size_t _in_len, SQLWCHAR *_out, size_t _out_count);
+///
+/// Originally went UTF-8 -> wchar_t (via mbstowcs in the "C.UTF-8" locale)
+/// then downcast each wchar_t to SQLWCHAR (16-bit). Equivalently this is a
+/// UTF-8 -> UTF-16 conversion where any non-BMP codepoint is emitted as a
+/// surrogate pair (this matches what wcstombs would have produced).
 pub unsafe fn _mdb_odbc_ascii2unicode(
-    dbc: *mut _hdbc,
+    _dbc: *mut _hdbc,
     _in: *const c_char,
     _in_len: usize,
     _out: *mut SQLWCHAR,
     _out_count: usize,
 ) -> usize {
-    extern "C" {
-        fn mbstowcs(dest: *mut libc::wchar_t, src: *const c_char, n: libc::size_t) -> libc::size_t;
+    if _out.is_null() || _out_count == 0 {
+        return 0;
     }
-    let w = libc::malloc(_out_count * std::mem::size_of::<libc::wchar_t>()) as *mut libc::wchar_t;
-    let count: usize;
-    // Non-Windows: locale_t oldlocale = uselocale(dbc->locale); count = mbstowcs(...); uselocale(oldlocale);
-    let oldlocale = libc::uselocale((*dbc).locale as libc::locale_t);
-    count = mbstowcs(w, _in, _out_count);
-    libc::uselocale(oldlocale);
+    let mut produced: usize = 0;
     let mut i = 0usize;
-    while i < count {
-        *_out.add(i) = *w.add(i) as SQLWCHAR;
-        i += 1;
+    // mbstowcs stops at the first NUL — match that here.
+    while *_in.add(i) != 0 {
+        // Decode one UTF-8 codepoint starting at byte index `i`.
+        let b0 = *_in.add(i) as u8;
+        let (cp, len) = if b0 < 0x80 {
+            (b0 as u32, 1usize)
+        } else if (b0 & 0xE0) == 0xC0 {
+            let b1 = *_in.add(i + 1) as u8;
+            ((((b0 & 0x1F) as u32) << 6) | (b1 & 0x3F) as u32, 2)
+        } else if (b0 & 0xF0) == 0xE0 {
+            let b1 = *_in.add(i + 1) as u8;
+            let b2 = *_in.add(i + 2) as u8;
+            (
+                (((b0 & 0x0F) as u32) << 12)
+                    | (((b1 & 0x3F) as u32) << 6)
+                    | (b2 & 0x3F) as u32,
+                3,
+            )
+        } else if (b0 & 0xF8) == 0xF0 {
+            let b1 = *_in.add(i + 1) as u8;
+            let b2 = *_in.add(i + 2) as u8;
+            let b3 = *_in.add(i + 3) as u8;
+            (
+                (((b0 & 0x07) as u32) << 18)
+                    | (((b1 & 0x3F) as u32) << 12)
+                    | (((b2 & 0x3F) as u32) << 6)
+                    | (b3 & 0x3F) as u32,
+                4,
+            )
+        } else {
+            // Invalid lead byte — skip it (mirrors mbstowcs returning (size_t)-1
+            // but in practice the C code never feeds invalid bytes).
+            (0xFFFD, 1)
+        };
+        i += len;
+
+        if cp <= 0xFFFF {
+            if produced >= _out_count {
+                break;
+            }
+            *_out.add(produced) = cp as SQLWCHAR;
+            produced += 1;
+        } else {
+            // Surrogate pair encoding.
+            if produced + 2 > _out_count {
+                break;
+            }
+            let v = cp - 0x10000;
+            let hi = 0xD800 + (v >> 10);
+            let lo = 0xDC00 + (v & 0x3FF);
+            *_out.add(produced) = hi as SQLWCHAR;
+            *_out.add(produced + 1) = lo as SQLWCHAR;
+            produced += 2;
+        }
     }
-    libc::free(w as *mut c_void);
-    if count < _out_count {
-        *_out.add(count) = 0;
+    if produced < _out_count {
+        *_out.add(produced) = 0;
     }
-    count
+    produced
 }
 
 /// SQLRETURN SQL_API SQLDriverConnect(SQLHDBC hdbc, SQLHWND hwnd, SQLCHAR *szConnStrIn, SQLSMALLINT cbConnStrIn, SQLCHAR *szConnStrOut, SQLSMALLINT cbConnStrOutMax, SQLSMALLINT *pcbConnStrOut, SQLUSMALLINT fDriverCompletion);
@@ -173,29 +314,25 @@ pub unsafe fn SQLDriverConnect(
     pcbConnStrOut: *mut SQLSMALLINT,
     fDriverCompletion: SQLUSMALLINT,
 ) -> SQLRETURN {
-    let mut database: *mut c_char;
-    let params: *mut ConnectParams;
-    let ret: SQLRETURN;
-
     TRACE!("SQLDriverConnect");
-    libc::strcpy((*(hdbc as *mut _hdbc)).lastError.as_mut_ptr(), c"".as_ptr());
-
-    params = (*(hdbc as *mut _hdbc)).params;
+    let params: *mut ConnectParams = {
+        let dbc: &mut _hdbc = &mut *(hdbc as *mut _hdbc);
+        r_strcpy(dbc.lastError.as_mut_ptr(), c"".as_ptr());
+        dbc.params
+    };
 
     if !ExtractDSN(params, szConnStrIn as *const gchar).is_null() {
         SetConnectString(params, szConnStrIn as *const gchar);
-        database = GetConnectParam(params, c"Database".as_ptr());
+        let database: *mut c_char = GetConnectParam(params, c"Database".as_ptr());
         if database.is_null() {
             LogHandleError(hdbc as *mut _hdbc, c"Could not find Database parameter in '%s'".as_ptr(), &[szConnStrIn as *const c_void]);
             return SQL_ERROR;
         }
-        ret = do_connect(hdbc, database);
-        return ret;
+        return do_connect(hdbc, database);
     }
-    database = ExtractDBQ(params, szConnStrIn as *const gchar);
+    let database: *mut c_char = ExtractDBQ(params, szConnStrIn as *const gchar);
     if !database.is_null() {
-        ret = do_connect(hdbc, database);
-        return ret;
+        return do_connect(hdbc, database);
     }
     LogHandleError(hdbc as *mut _hdbc, c"Could not find DSN nor DBQ in connect string '%s'".as_ptr(), &[szConnStrIn as *const c_void]);
     SQL_ERROR
@@ -456,19 +593,22 @@ pub unsafe fn SQLBindParameter(
 
 /// SQLRETURN SQL_API SQLAllocConnect(SQLHENV henv, SQLHDBC *phdbc);
 pub unsafe fn SQLAllocConnect(henv: SQLHENV, phdbc: *mut SQLHDBC) -> SQLRETURN {
-    let env: *mut _henv;
-    let dbc: *mut _hdbc;
-
     TRACE!("SQLAllocConnect");
-    env = henv as *mut _henv;
-    dbc = g_malloc0(std::mem::size_of::<_hdbc>()) as *mut _hdbc;
-    (*dbc).henv = env;
-    g_ptr_array_add((*env).connections, dbc as *mut c_void);
-    (*dbc).params = NewConnectParams();
-    (*dbc).statements = g_ptr_array_new();
-    (*dbc).sqlconn = mdb_sql_init();
-    // Non-Windows: dbc->locale = newlocale(LC_CTYPE_MASK, "C.UTF-8", NULL);
-    (*dbc).locale = libc::newlocale(libc::LC_CTYPE_MASK, c"C.UTF-8".as_ptr(), std::ptr::null_mut()) as mdb_locale_t;
+    let env: *mut _henv = henv as *mut _henv;
+    let dbc: *mut _hdbc = g_malloc0(std::mem::size_of::<_hdbc>()) as *mut _hdbc;
+    {
+        let d: &mut _hdbc = &mut *dbc;
+        d.henv = env;
+        g_ptr_array_add((*env).connections, dbc as *mut c_void);
+        d.params = NewConnectParams();
+        d.statements = g_ptr_array_new();
+        d.sqlconn = mdb_sql_init();
+        // The original C used newlocale("C.UTF-8") to scope mbstowcs/wcstombs
+        // (which we no longer call). We keep the field non-null as a sentinel so
+        // any caller that previously checked `dbc->locale != NULL` still sees
+        // something there, but it's now an opaque tag — never dereferenced.
+        d.locale = 1usize as mdb_locale_t;
+    }
     *phdbc = dbc as SQLHDBC;
 
     SQL_SUCCESS
@@ -476,10 +616,8 @@ pub unsafe fn SQLAllocConnect(henv: SQLHENV, phdbc: *mut SQLHDBC) -> SQLRETURN {
 
 /// SQLRETURN SQL_API SQLAllocEnv(SQLHENV *phenv);
 pub unsafe fn SQLAllocEnv(phenv: *mut SQLHENV) -> SQLRETURN {
-    let env: *mut _henv;
-
     TRACE!("SQLAllocEnv");
-    env = g_malloc0(std::mem::size_of::<_henv>()) as *mut _henv;
+    let env: *mut _henv = g_malloc0(std::mem::size_of::<_henv>()) as *mut _henv;
     (*env).connections = g_ptr_array_new();
     *phenv = env as SQLHENV;
     SQL_SUCCESS
@@ -487,17 +625,16 @@ pub unsafe fn SQLAllocEnv(phenv: *mut SQLHENV) -> SQLRETURN {
 
 /// SQLRETURN SQL_API SQLAllocStmt(SQLHDBC hdbc, SQLHSTMT *phstmt);
 pub unsafe fn SQLAllocStmt(hdbc: SQLHDBC, phstmt: *mut SQLHSTMT) -> SQLRETURN {
-    let dbc: *mut _hdbc;
-    let stmt: *mut _hstmt;
-
     TRACE!("SQLAllocStmt");
-    dbc = hdbc as *mut _hdbc;
-
-    stmt = g_malloc0(std::mem::size_of::<_hstmt>()) as *mut _hstmt;
-    (*stmt).hdbc = dbc;
-    g_ptr_array_add((*dbc).statements, stmt as *mut c_void);
-    (*stmt).sql = mdb_sql_init();
-    (*(*stmt).sql).mdb = mdb_clone_handle((*(*dbc).sqlconn).mdb);
+    let dbc: *mut _hdbc = hdbc as *mut _hdbc;
+    let stmt: *mut _hstmt = g_malloc0(std::mem::size_of::<_hstmt>()) as *mut _hstmt;
+    {
+        let s: &mut _hstmt = &mut *stmt;
+        s.hdbc = dbc;
+        g_ptr_array_add((*dbc).statements, stmt as *mut c_void);
+        s.sql = mdb_sql_init();
+        (*s.sql).mdb = mdb_clone_handle((*(*dbc).sqlconn).mdb);
+    }
 
     *phstmt = stmt as SQLHSTMT;
     SQL_SUCCESS
@@ -536,12 +673,10 @@ pub unsafe fn SQLBindCol(
     pcbValue: *mut SQLLEN,
 ) -> SQLRETURN {
     let stmt = hstmt as *mut _hstmt;
-    let mut cur: *mut _sql_bind_info;
-    let newitem: *mut _sql_bind_info;
 
     TRACE!("SQLBindCol");
     /* find available item in list */
-    cur = (*stmt).bind_head;
+    let mut cur: *mut _sql_bind_info = (*stmt).bind_head;
     while !cur.is_null() {
         if (*cur).column_number == icol as c_int {
             break;
@@ -550,18 +685,22 @@ pub unsafe fn SQLBindCol(
     }
     /* if this is a repeat */
     if !cur.is_null() {
-        (*cur).column_bindtype = fCType as c_int;
-        (*cur).column_lenbind = pcbValue;
-        (*cur).column_bindlen = cbValueMax;
-        (*cur).varaddr = rgbValue as *mut c_char;
+        let c: &mut _sql_bind_info = &mut *cur;
+        c.column_bindtype = fCType as c_int;
+        c.column_lenbind = pcbValue;
+        c.column_bindlen = cbValueMax;
+        c.varaddr = rgbValue as *mut c_char;
     } else {
         /* didn't find it create a new one */
-        newitem = g_malloc0(std::mem::size_of::<_sql_bind_info>()) as *mut _sql_bind_info;
-        (*newitem).column_number = icol as c_int;
-        (*newitem).column_bindtype = fCType as c_int;
-        (*newitem).column_bindlen = cbValueMax;
-        (*newitem).column_lenbind = pcbValue;
-        (*newitem).varaddr = rgbValue as *mut c_char;
+        let newitem: *mut _sql_bind_info = g_malloc0(std::mem::size_of::<_sql_bind_info>()) as *mut _sql_bind_info;
+        {
+            let n: &mut _sql_bind_info = &mut *newitem;
+            n.column_number = icol as c_int;
+            n.column_bindtype = fCType as c_int;
+            n.column_bindlen = cbValueMax;
+            n.column_lenbind = pcbValue;
+            n.varaddr = rgbValue as *mut c_char;
+        }
         /* if there's no head yet */
         if (*stmt).bind_head.is_null() {
             (*stmt).bind_head = newitem;
@@ -594,25 +733,22 @@ pub unsafe fn SQLConnect(
     szAuthStr: *mut SQLCHAR,
     cbAuthStr: SQLSMALLINT,
 ) -> SQLRETURN {
-    let database: *mut c_char;
-    let params: *mut ConnectParams;
-    let ret: SQLRETURN;
-
     TRACE!("SQLConnect");
-    libc::strcpy((*(hdbc as *mut _hdbc)).lastError.as_mut_ptr(), c"".as_ptr());
-
-    params = (*(hdbc as *mut _hdbc)).params;
+    let params: *mut ConnectParams = {
+        let dbc: &mut _hdbc = &mut *(hdbc as *mut _hdbc);
+        r_strcpy(dbc.lastError.as_mut_ptr(), c"".as_ptr());
+        dbc.params
+    };
 
     (*params).dsnName = g_string_assign((*params).dsnName, szDSN as *const gchar);
 
-    database = GetConnectParam(params, c"Database".as_ptr());
+    let database: *mut c_char = GetConnectParam(params, c"Database".as_ptr());
     if database.is_null() {
         LogHandleError(hdbc as *mut _hdbc, c"Could not find Database parameter in '%s'".as_ptr(), &[szDSN as *const c_void]);
         return SQL_ERROR;
     }
 
-    ret = do_connect(hdbc, database);
-    ret
+    do_connect(hdbc, database)
 }
 
 /// SQLRETURN SQL_API SQLDescribeCol(SQLHSTMT hstmt, SQLUSMALLINT icol, SQLCHAR *szColName, SQLSMALLINT cbColNameMax, SQLSMALLINT *pcbColName, SQLSMALLINT *pfSqlType, SQLULEN *pcbColDef, SQLSMALLINT *pibScale, SQLSMALLINT *pfNullable);
@@ -627,51 +763,48 @@ pub unsafe fn SQLDescribeCol(
     pibScale: *mut SQLSMALLINT,
     pfNullable: *mut SQLSMALLINT,
 ) -> SQLRETURN {
-    let mut i: c_int;
-    let stmt = hstmt as *mut _hstmt;
-    let sql: *mut MdbSQL = (*stmt).sql;
-    let sqlcol: *mut MdbSQLColumn;
-    let mut col: *mut MdbColumn = std::ptr::null_mut();
-    let table: *mut MdbTableDef;
-    let mut ret: SQLRETURN;
-
     TRACE!("SQLDescribeCol");
-    if (icol as c_int) < 1 || icol as c_uint > (*sql).num_columns {
-        libc::strcpy((*stmt).sqlState.as_mut_ptr(), c"07009".as_ptr()); // Invalid descriptor index
+    let stmt: *mut _hstmt = hstmt as *mut _hstmt;
+    let sql: *mut MdbSQL = (*stmt).sql;
+    let sql_ref: &MdbSQL = &*sql;
+    if (icol as c_int) < 1 || icol as c_uint > sql_ref.num_columns {
+        r_strcpy((*stmt).sqlState.as_mut_ptr(), c"07009".as_ptr()); // Invalid descriptor index
         return SQL_ERROR;
     }
-    sqlcol = g_ptr_array_index((*sql).columns, (icol - 1) as usize) as *mut MdbSQLColumn;
-    table = (*sql).cur_table;
-    i = 0;
-    while (i as c_uint) < (*table).num_cols {
-        col = g_ptr_array_index((*table).columns, i as usize) as *mut MdbColumn;
-        if g_ascii_strcasecmp((*sqlcol).name, (*col).name.as_ptr()) == 0 {
+    let sqlcol: &MdbSQLColumn = &*(g_ptr_array_index(sql_ref.columns, (icol - 1) as usize) as *const MdbSQLColumn);
+    let table: *mut MdbTableDef = sql_ref.cur_table;
+    let table_ref: &MdbTableDef = &*table;
+    let mut col: *mut MdbColumn = std::ptr::null_mut();
+    let mut i: c_int = 0;
+    while (i as c_uint) < table_ref.num_cols {
+        col = g_ptr_array_index(table_ref.columns, i as usize) as *mut MdbColumn;
+        if g_ascii_strcasecmp(sqlcol.name, (*col).name.as_ptr()) == 0 {
             break;
         }
         i += 1;
     }
-    if i as c_uint == (*table).num_cols {
-        libc::fprintf(stderr_ptr(), c"Column %s lost\n".as_ptr(), (*sqlcol).name);
-        libc::strcpy((*stmt).sqlState.as_mut_ptr(), c"07009".as_ptr()); // Invalid descriptor index
+    if i as c_uint == table_ref.num_cols {
+        eprintln!("Column {} lost", std::ffi::CStr::from_ptr(sqlcol.name).to_string_lossy());
+        r_strcpy((*stmt).sqlState.as_mut_ptr(), c"07009".as_ptr()); // Invalid descriptor index
         return SQL_ERROR;
     }
 
-    ret = SQL_SUCCESS;
+    let mut ret: SQLRETURN = SQL_SUCCESS;
     if !pcbColName.is_null() {
-        *pcbColName = libc::strlen((*sqlcol).name) as SQLSMALLINT;
+        *pcbColName = r_strlen(sqlcol.name) as SQLSMALLINT;
     }
     if !szColName.is_null() {
         if cbColNameMax < 0 {
-            libc::strcpy((*stmt).sqlState.as_mut_ptr(), c"HY090".as_ptr()); // Invalid string or buffer length
+            r_strcpy((*stmt).sqlState.as_mut_ptr(), c"HY090".as_ptr()); // Invalid string or buffer length
             return SQL_ERROR;
         }
-        if libc::snprintf(szColName as *mut c_char, cbColNameMax as libc::size_t, c"%s".as_ptr(), (*sqlcol).name) + 1 > cbColNameMax as c_int {
-            libc::strcpy((*stmt).sqlState.as_mut_ptr(), c"01004".as_ptr()); // String data, right truncated
+        if r_snprintf_s(szColName as *mut c_char, cbColNameMax as usize, sqlcol.name) + 1 > cbColNameMax as c_int {
+            r_strcpy((*stmt).sqlState.as_mut_ptr(), c"01004".as_ptr()); // String data, right truncated
             ret = SQL_SUCCESS_WITH_INFO;
         }
     }
     if !pfSqlType.is_null() {
-        *pfSqlType = _odbc_get_client_type(col);
+        *pfSqlType = _odbc_get_client_type(&*col);
     }
     if !pcbColDef.is_null() {
         *pcbColDef = (*col).col_size as SQLULEN;
@@ -697,69 +830,64 @@ pub unsafe fn SQLColAttributes(
     pcbDesc: *mut SQLSMALLINT,
     pfDesc: *mut SQLLEN,
 ) -> SQLRETURN {
-    let mut i: c_int;
-    let stmt: *mut _hstmt;
-    let sql: *mut MdbSQL;
-    let sqlcol: *mut MdbSQLColumn;
-    let mut col: *mut MdbColumn = std::ptr::null_mut();
-    let table: *mut MdbTableDef;
-    let mut ret: SQLRETURN;
-
     TRACE!("SQLColAttributes");
-    stmt = hstmt as *mut _hstmt;
-    sql = (*stmt).sql;
+    let stmt: *mut _hstmt = hstmt as *mut _hstmt;
+    let sql: *mut MdbSQL = (*stmt).sql;
 
     /* dont check column index for these */
     match fDescType {
         SQL_COLUMN_COUNT | SQL_DESC_COUNT => {
-            *pfDesc = (*(*stmt).sql).num_columns as SQLLEN;
+            *pfDesc = (*sql).num_columns as SQLLEN;
             return SQL_SUCCESS;
         }
         _ => {}
     }
 
-    if (icol as c_int) < 1 || icol as c_uint > (*sql).num_columns {
-        libc::strcpy((*stmt).sqlState.as_mut_ptr(), c"07009".as_ptr()); // Invalid descriptor index
+    let sql_ref: &MdbSQL = &*sql;
+    if (icol as c_int) < 1 || icol as c_uint > sql_ref.num_columns {
+        r_strcpy((*stmt).sqlState.as_mut_ptr(), c"07009".as_ptr()); // Invalid descriptor index
         return SQL_ERROR;
     }
 
     /* find the column */
-    sqlcol = g_ptr_array_index((*sql).columns, (icol - 1) as usize) as *mut MdbSQLColumn;
-    table = (*sql).cur_table;
-    i = 0;
-    while (i as c_uint) < (*table).num_cols {
-        col = g_ptr_array_index((*table).columns, i as usize) as *mut MdbColumn;
-        if g_ascii_strcasecmp((*sqlcol).name, (*col).name.as_ptr()) == 0 {
+    let sqlcol: &MdbSQLColumn = &*(g_ptr_array_index(sql_ref.columns, (icol - 1) as usize) as *const MdbSQLColumn);
+    let table: *mut MdbTableDef = sql_ref.cur_table;
+    let table_ref: &MdbTableDef = &*table;
+    let mut col: *mut MdbColumn = std::ptr::null_mut();
+    let mut i: c_int = 0;
+    while (i as c_uint) < table_ref.num_cols {
+        col = g_ptr_array_index(table_ref.columns, i as usize) as *mut MdbColumn;
+        if g_ascii_strcasecmp(sqlcol.name, (*col).name.as_ptr()) == 0 {
             break;
         }
         i += 1;
     }
-    if i as c_uint == (*table).num_cols {
-        libc::strcpy((*stmt).sqlState.as_mut_ptr(), c"07009".as_ptr()); // Invalid descriptor index
+    if i as c_uint == table_ref.num_cols {
+        r_strcpy((*stmt).sqlState.as_mut_ptr(), c"07009".as_ptr()); // Invalid descriptor index
         return SQL_ERROR;
     }
 
     // fprintf(stderr,"fDescType = %d\n", fDescType);
-    ret = SQL_SUCCESS;
+    let mut ret: SQLRETURN = SQL_SUCCESS;
     match fDescType {
         SQL_COLUMN_NAME | SQL_DESC_NAME | SQL_COLUMN_LABEL /* = SQL_DESC_LABEL */ => {
             if cbDescMax < 0 {
-                libc::strcpy((*stmt).sqlState.as_mut_ptr(), c"HY090".as_ptr()); // Invalid string or buffer length
+                r_strcpy((*stmt).sqlState.as_mut_ptr(), c"HY090".as_ptr()); // Invalid string or buffer length
                 return SQL_ERROR;
             }
-            if libc::snprintf(rgbDesc as *mut c_char, cbDescMax as libc::size_t, c"%s".as_ptr(), (*sqlcol).name) + 1 > cbDescMax as c_int {
-                libc::strcpy((*stmt).sqlState.as_mut_ptr(), c"01004".as_ptr()); // String data, right truncated
+            if r_snprintf_s(rgbDesc as *mut c_char, cbDescMax as usize, sqlcol.name) + 1 > cbDescMax as c_int {
+                r_strcpy((*stmt).sqlState.as_mut_ptr(), c"01004".as_ptr()); // String data, right truncated
                 ret = SQL_SUCCESS_WITH_INFO;
             }
         }
         SQL_COLUMN_TYPE /* =SQL_DESC_CONCISE_TYPE */ => {
             //*pfDesc = SQL_CHAR;
-            *pfDesc = _odbc_get_client_type(col) as SQLLEN;
+            *pfDesc = _odbc_get_client_type(&*col) as SQLLEN;
         }
         SQL_COLUMN_TYPE_NAME => {
-            let type_name = _odbc_get_client_type_name(col);
+            let type_name = _odbc_get_client_type_name(&*col);
             if !type_name.is_null() {
-                *pcbDesc = libc::snprintf(rgbDesc as *mut c_char, cbDescMax as libc::size_t, c"%s".as_ptr(), type_name) as SQLSMALLINT;
+                *pcbDesc = r_snprintf_s(rgbDesc as *mut c_char, cbDescMax as usize, type_name) as SQLSMALLINT;
             }
         }
         SQL_COLUMN_LENGTH => {}
@@ -781,7 +909,7 @@ pub unsafe fn SQLColAttributes(
             *pfDesc = SQL_ATTR_READONLY;
         }
         _ => {
-            libc::strcpy((*stmt).sqlState.as_mut_ptr(), c"HYC00".as_ptr()); // Driver not capable
+            r_strcpy((*stmt).sqlState.as_mut_ptr(), c"HYC00".as_ptr()); // Driver not capable
             ret = SQL_ERROR;
         }
     }
@@ -790,16 +918,16 @@ pub unsafe fn SQLColAttributes(
 
 /// SQLRETURN SQL_API SQLDisconnect(SQLHDBC hdbc);
 pub unsafe fn SQLDisconnect(hdbc: SQLHDBC) -> SQLRETURN {
-    let dbc: *mut _hdbc;
-
     TRACE!("SQLDisconnect");
 
-    dbc = hdbc as *mut _hdbc;
+    let dbc: *mut _hdbc = hdbc as *mut _hdbc;
+    let statements = (*dbc).statements;
+    let sqlconn = (*dbc).sqlconn;
     // Automatically close all statements:
-    while (*(*dbc).statements).len != 0 {
-        SQLFreeStmt(g_ptr_array_index((*dbc).statements, 0) as SQLHSTMT, SQL_DROP);
+    while (*statements).len != 0 {
+        SQLFreeStmt(g_ptr_array_index(statements, 0) as SQLHSTMT, SQL_DROP);
     }
-    mdb_sql_close((*dbc).sqlconn);
+    mdb_sql_close(sqlconn);
 
     SQL_SUCCESS
 }
@@ -832,11 +960,11 @@ pub unsafe fn SQLError(
     }
 
     if !state.is_null() {
-        libc::strcpy(szSqlState as *mut c_char, state);
+        r_strcpy(szSqlState as *mut c_char, state);
     }
 
     if !src.is_null() && *src != 0 {
-        let l = libc::snprintf(szErrorMsg as *mut c_char, cbErrorMsgMax as libc::size_t, c"%s".as_ptr(), src);
+        let l = r_snprintf_s(szErrorMsg as *mut c_char, cbErrorMsgMax as usize, src);
         if !pcbErrorMsg.is_null() {
             *pcbErrorMsg = l as SQLSMALLINT;
         }
@@ -845,7 +973,7 @@ pub unsafe fn SQLError(
         }
 
         result = SQL_SUCCESS;
-        libc::strcpy(src, c"".as_ptr());
+        r_strcpy(src, c"".as_ptr());
     }
 
     result
@@ -853,19 +981,20 @@ pub unsafe fn SQLError(
 
 /// SQLRETURN SQL_API SQLExecute(SQLHSTMT hstmt);
 pub unsafe fn SQLExecute(hstmt: SQLHSTMT) -> SQLRETURN {
-    let stmt = hstmt as *mut _hstmt;
-
     TRACE!("SQLExecute");
+    let stmt: *mut _hstmt = hstmt as *mut _hstmt;
 
     /* fprintf(stderr,"query = %s\n",stmt->query); */
-    _odbc_fix_literals(stmt);
+    _odbc_fix_literals(&mut *stmt);
 
-    mdb_sql_reset((*stmt).sql);
+    let sql = (*stmt).sql;
+    let query_ptr = (*stmt).query.as_ptr();
+    mdb_sql_reset(sql);
 
-    mdb_sql_run_query((*stmt).sql, (*stmt).query.as_ptr());
-    if mdb_sql_has_error((*stmt).sql) != 0 {
+    mdb_sql_run_query(sql, query_ptr);
+    if mdb_sql_has_error(sql) != 0 {
         LogStatementError(stmt, c"Couldn't parse SQL\n".as_ptr(), &[]);
-        mdb_sql_reset((*stmt).sql);
+        mdb_sql_reset(sql);
         SQL_ERROR
     } else {
         SQL_SUCCESS
@@ -884,44 +1013,43 @@ pub unsafe fn SQLExecDirect(
 
 /// static void unbind_columns(struct _hstmt *stmt);
 unsafe fn unbind_columns(stmt: *mut _hstmt) {
-    let mut cur: *mut _sql_bind_info;
-    let mut next: *mut _sql_bind_info;
-
     TRACE!("unbind_columns");
-
+    let s: &mut _hstmt = &mut *stmt;
     //Free the memory allocated for bound columns
-    cur = (*stmt).bind_head;
+    let mut cur: *mut _sql_bind_info = s.bind_head;
     while !cur.is_null() {
-        next = (*cur).next;
+        let next: *mut _sql_bind_info = (*cur).next;
         g_free(cur as *mut c_void);
         cur = next;
     }
-    (*stmt).bind_head = std::ptr::null_mut();
+    s.bind_head = std::ptr::null_mut();
 }
 
 /// SQLRETURN SQLFetch(SQLHSTMT hstmt);
 pub unsafe fn SQLFetch(hstmt: SQLHSTMT) -> SQLRETURN {
-    let stmt = hstmt as *mut _hstmt;
-    let mut cur = (*stmt).bind_head;
     TRACE!("SQLFetch");
+    let stmt: *mut _hstmt = hstmt as *mut _hstmt;
+    let sql = (*stmt).sql;
+    let mut cur: *mut _sql_bind_info = (*stmt).bind_head;
 
-    if (*(*stmt).sql).limit >= 0 && (*stmt).rows_affected == (*(*stmt).sql).limit {
+    if (*sql).limit >= 0 && (*stmt).rows_affected == (*sql).limit {
         return SQL_NO_DATA_FOUND;
     }
-    if mdb_fetch_row((*(*stmt).sql).cur_table) != 0 {
+    if mdb_fetch_row((*sql).cur_table) != 0 {
         let mut final_retval: SQLRETURN = SQL_SUCCESS;
         while !cur.is_null() && (final_retval == SQL_SUCCESS || final_retval == SQL_SUCCESS_WITH_INFO) {
             /* log error ? */
             let mut lenbind: SQLLEN = 0;
-            let this_retval = SQLGetData(hstmt, (*cur).column_number as SQLUSMALLINT, (*cur).column_bindtype as SQLSMALLINT,
-                    (*cur).varaddr as SQLPOINTER, (*cur).column_bindlen, &mut lenbind);
-            if !(*cur).column_lenbind.is_null() {
-                *(*cur).column_lenbind = lenbind;
+            let c: &_sql_bind_info = &*cur;
+            let this_retval = SQLGetData(hstmt, c.column_number as SQLUSMALLINT, c.column_bindtype as SQLSMALLINT,
+                    c.varaddr as SQLPOINTER, c.column_bindlen, &mut lenbind);
+            if !c.column_lenbind.is_null() {
+                *c.column_lenbind = lenbind;
             }
             if this_retval != SQL_SUCCESS {
                 final_retval = this_retval;
             }
-            cur = (*cur).next;
+            cur = c.next;
         }
         (*stmt).rows_affected += 1;
         (*stmt).pos = 0;
@@ -933,29 +1061,27 @@ pub unsafe fn SQLFetch(hstmt: SQLHSTMT) -> SQLRETURN {
 
 /// SQLRETURN SQL_API SQLFreeConnect(SQLHDBC hdbc);
 pub unsafe fn SQLFreeConnect(hdbc: SQLHDBC) -> SQLRETURN {
-    let dbc = hdbc as *mut _hdbc;
-    let env: *mut _henv;
-
     TRACE!("SQLFreeConnect");
+    let dbc: *mut _hdbc = hdbc as *mut _hdbc;
+    let env: *mut _henv = (*dbc).henv;
+    let statements = (*dbc).statements;
+    let params = (*dbc).params;
+    let sqlconn = (*dbc).sqlconn;
 
-    env = (*dbc).henv;
-
-    if (*(*dbc).statements).len != 0 {
+    if (*statements).len != 0 {
         // Function sequence error
-        libc::strcpy((*dbc).sqlState.as_mut_ptr(), c"HY010".as_ptr());
+        r_strcpy((*dbc).sqlState.as_mut_ptr(), c"HY010".as_ptr());
         return SQL_ERROR;
     }
     if g_ptr_array_remove((*env).connections, dbc as gpointer) == 0 {
         return SQL_INVALID_HANDLE;
     }
 
-    FreeConnectParams((*dbc).params);
-    g_ptr_array_free((*dbc).statements, TRUE);
-    mdb_sql_exit((*dbc).sqlconn);
-    // Non-Windows: if (dbc->locale) freelocale(dbc->locale);
-    if !(*dbc).locale.is_null() {
-        libc::freelocale((*dbc).locale as libc::locale_t);
-    }
+    FreeConnectParams(params);
+    g_ptr_array_free(statements, TRUE);
+    mdb_sql_exit(sqlconn);
+    // dbc->locale is now an opaque non-null sentinel — nothing to free.
+    (*dbc).locale = std::ptr::null_mut();
     g_free(dbc as *mut c_void);
 
     SQL_SUCCESS
@@ -963,16 +1089,16 @@ pub unsafe fn SQLFreeConnect(hdbc: SQLHDBC) -> SQLRETURN {
 
 /// SQLRETURN SQL_API SQLFreeEnv(SQLHENV henv);
 pub unsafe fn SQLFreeEnv(henv: SQLHENV) -> SQLRETURN {
-    let env = henv as *mut _henv;
-
     TRACE!("SQLFreeEnv");
+    let env: *mut _henv = henv as *mut _henv;
+    let connections = (*env).connections;
 
-    if (*(*env).connections).len != 0 {
+    if (*connections).len != 0 {
         // Function sequence error
-        libc::strcpy((*env).sqlState.as_mut_ptr(), c"HY010".as_ptr());
+        r_strcpy((*env).sqlState.as_mut_ptr(), c"HY010".as_ptr());
         return SQL_ERROR;
     }
-    g_ptr_array_free((*env).connections, TRUE);
+    g_ptr_array_free(connections, TRUE);
     g_free(env as *mut c_void);
 
     SQL_SUCCESS
@@ -980,17 +1106,18 @@ pub unsafe fn SQLFreeEnv(henv: SQLHENV) -> SQLRETURN {
 
 /// SQLRETURN SQL_API SQLFreeStmt(SQLHSTMT hstmt, SQLUSMALLINT fOption);
 pub unsafe fn SQLFreeStmt(hstmt: SQLHSTMT, fOption: SQLUSMALLINT) -> SQLRETURN {
-    let stmt = hstmt as *mut _hstmt;
-    let dbc = (*stmt).hdbc as *mut _hdbc;
-
     TRACE!("SQLFreeStmt");
-    libc::free((*stmt).ole_str as *mut c_void);
+    let stmt: *mut _hstmt = hstmt as *mut _hstmt;
+    let dbc: *mut _hdbc = (*stmt).hdbc as *mut _hdbc;
+
+    g_free((*stmt).ole_str as *mut c_void);
     (*stmt).ole_str = std::ptr::null_mut();
     if fOption == SQL_DROP {
         if g_ptr_array_remove((*dbc).statements, stmt as gpointer) == 0 {
             return SQL_INVALID_HANDLE;
         }
-        mdb_sql_exit((*stmt).sql);
+        let sql = (*stmt).sql;
+        mdb_sql_exit(sql);
         unbind_columns(stmt);
         g_free(stmt as *mut c_void);
     } else if fOption == SQL_CLOSE {
@@ -1048,10 +1175,9 @@ pub unsafe fn SQLGetCursorName(
 
 /// SQLRETURN SQL_API SQLNumResultCols(SQLHSTMT hstmt, SQLSMALLINT *pccol);
 pub unsafe fn SQLNumResultCols(hstmt: SQLHSTMT, pccol: *mut SQLSMALLINT) -> SQLRETURN {
-    let stmt = hstmt as *mut _hstmt;
-
     TRACE!("SQLNumResultCols");
-    *pccol = (*(*stmt).sql).num_columns as SQLSMALLINT;
+    let stmt: &_hstmt = &*(hstmt as *mut _hstmt);
+    *pccol = (*stmt.sql).num_columns as SQLSMALLINT;
     SQL_SUCCESS
 }
 
@@ -1061,22 +1187,21 @@ pub unsafe fn SQLPrepare(
     szSqlStr: *mut SQLCHAR,
     cbSqlStr: SQLINTEGER,
 ) -> SQLRETURN {
-    let stmt = hstmt as *mut _hstmt;
+    TRACE!("SQLPrepare");
+    let stmt: &mut _hstmt = &mut *(hstmt as *mut _hstmt);
     let sqllen = _odbc_get_string_size(cbSqlStr, szSqlStr);
 
-    TRACE!("SQLPrepare");
-
-    libc::snprintf((*stmt).query.as_mut_ptr(), std::mem::size_of_val(&(*stmt).query), c"%.*s".as_ptr(), sqllen, szSqlStr as *mut c_char);
+    let size = std::mem::size_of_val(&stmt.query);
+    r_snprintf_precision_s(stmt.query.as_mut_ptr(), size, sqllen, szSqlStr as *mut c_char);
 
     SQL_SUCCESS
 }
 
 /// SQLRETURN SQL_API SQLRowCount(SQLHSTMT hstmt, SQLLEN *pcrow);
 pub unsafe fn SQLRowCount(hstmt: SQLHSTMT, pcrow: *mut SQLLEN) -> SQLRETURN {
-    let stmt = hstmt as *mut _hstmt;
-
     TRACE!("SQLRowCount");
-    *pcrow = (*stmt).rows_affected as SQLLEN;
+    let stmt: &_hstmt = &*(hstmt as *mut _hstmt);
+    *pcrow = stmt.rows_affected as SQLLEN;
     SQL_SUCCESS
 }
 
@@ -1169,11 +1294,16 @@ pub unsafe fn SQLColumns(
     mdb_sql_add_temp_col(sql, ttable, 17, c"IS_NULLABLE".as_ptr() as *mut c_char, MDB_TEXT, 254, 0);
     mdb_temp_columns_end(ttable);
 
-    for i in 0..(*mdb).num_catalog {
-        entry = g_ptr_array_index((*mdb).catalog, i as usize) as *mut MdbCatalogEntry;
+    let num_catalog = (*mdb).num_catalog;
+    let catalog = (*mdb).catalog;
+    for i in 0..num_catalog {
+        entry = g_ptr_array_index(catalog, i as usize) as *mut MdbCatalogEntry;
         /* TODO: Do more advanced matching */
-        if (*entry).object_type != MDB_TABLE || g_ascii_strcasecmp(szTableName as *mut c_char, (*entry).object_name.as_ptr()) != 0 {
-            continue;
+        {
+            let e: &MdbCatalogEntry = &*entry;
+            if e.object_type != MDB_TABLE || g_ascii_strcasecmp(szTableName as *mut c_char, e.object_name.as_ptr()) != 0 {
+                continue;
+            }
         }
         table = mdb_read_table(entry);
         if table.is_null() {
@@ -1184,16 +1314,19 @@ pub unsafe fn SQLColumns(
             LogStatementError(stmt, c"Could not read columns of table '%s'".as_ptr(), &[szTableName as *const c_void]);
             return SQL_ERROR;
         }
-        for j in 0..(*table).num_cols {
-            col = g_ptr_array_index((*table).columns, j as usize) as *mut MdbColumn;
+        let num_cols = (*table).num_cols;
+        let table_columns = (*table).columns;
+        let table_name_ptr = (*table).name.as_ptr();
+        for j in 0..num_cols {
+            col = g_ptr_array_index(table_columns, j as usize) as *mut MdbColumn;
 
-            ts2 = mdb_ascii2unicode(mdb, (*table).name.as_ptr(), 0, t2.as_mut_ptr() as *mut c_char, std::mem::size_of_val(&t2)) as c_uint;
+            ts2 = mdb_ascii2unicode(mdb, table_name_ptr, 0, t2.as_mut_ptr() as *mut c_char, std::mem::size_of_val(&t2)) as c_uint;
             ts3 = mdb_ascii2unicode(mdb, (*col).name.as_ptr(), 0, t3.as_mut_ptr() as *mut c_char, std::mem::size_of_val(&t3)) as c_uint;
-            ts5 = mdb_ascii2unicode(mdb, _odbc_get_client_type_name(col), 0, t5.as_mut_ptr() as *mut c_char, std::mem::size_of_val(&t5)) as c_uint;
+            ts5 = mdb_ascii2unicode(mdb, _odbc_get_client_type_name(&*col), 0, t5.as_mut_ptr() as *mut c_char, std::mem::size_of_val(&t5)) as c_uint;
 
             nullable = SQL_NO_NULLS;
-            datatype = _odbc_get_client_type(col);
-            sqldatatype = _odbc_get_client_type(col);
+            datatype = _odbc_get_client_type(&*col);
+            sqldatatype = _odbc_get_client_type(&*col);
             ordinal = (j + 1) as SQLINTEGER;
 
             /* Set all fields to NULL */
@@ -1239,37 +1372,32 @@ pub unsafe fn SQLGetData(
     cbValueMax: SQLLEN,
     pcbValue: *mut SQLLEN,
 ) -> SQLRETURN {
-    let stmt: *mut _hstmt;
-    let sql: *mut MdbSQL;
-    let mdb: *mut MdbHandle;
-    let sqlcol: *mut MdbSQLColumn;
-    let mut col: *mut MdbColumn = std::ptr::null_mut();
-    let table: *mut MdbTableDef;
-    let mut i: c_int;
+    TRACE!("SQLGetData");
+    let stmt: *mut _hstmt = hstmt as *mut _hstmt;
+    let sql: *mut MdbSQL = (*stmt).sql;
+    let mdb: *mut MdbHandle = (*sql).mdb;
     let intValue: c_int;
     let mut fCType = fCType;
 
-    TRACE!("SQLGetData");
-    stmt = hstmt as *mut _hstmt;
-    sql = (*stmt).sql;
-    mdb = (*sql).mdb;
-
-    if (icol as c_int) < 1 || icol as c_uint > (*sql).num_columns {
-        libc::strcpy((*stmt).sqlState.as_mut_ptr(), c"07009".as_ptr());
+    let sql_ref: &MdbSQL = &*sql;
+    if (icol as c_int) < 1 || icol as c_uint > sql_ref.num_columns {
+        r_strcpy((*stmt).sqlState.as_mut_ptr(), c"07009".as_ptr());
         return SQL_ERROR;
     }
 
-    sqlcol = g_ptr_array_index((*sql).columns, (icol - 1) as usize) as *mut MdbSQLColumn;
-    table = (*sql).cur_table;
-    i = 0;
-    while (i as c_uint) < (*table).num_cols {
-        col = g_ptr_array_index((*table).columns, i as usize) as *mut MdbColumn;
-        if g_ascii_strcasecmp((*sqlcol).name, (*col).name.as_ptr()) == 0 {
+    let sqlcol: &MdbSQLColumn = &*(g_ptr_array_index(sql_ref.columns, (icol - 1) as usize) as *const MdbSQLColumn);
+    let table: *mut MdbTableDef = sql_ref.cur_table;
+    let table_ref: &MdbTableDef = &*table;
+    let mut col: *mut MdbColumn = std::ptr::null_mut();
+    let mut i: c_int = 0;
+    while (i as c_uint) < table_ref.num_cols {
+        col = g_ptr_array_index(table_ref.columns, i as usize) as *mut MdbColumn;
+        if g_ascii_strcasecmp(sqlcol.name, (*col).name.as_ptr()) == 0 {
             break;
         }
         i += 1;
     }
-    if i as c_uint == (*table).num_cols {
+    if i as c_uint == table_ref.num_cols {
         return SQL_ERROR;
     }
 
@@ -1279,7 +1407,7 @@ pub unsafe fn SQLGetData(
     }
 
     if rgbValue.is_null() {
-        libc::strcpy((*stmt).sqlState.as_mut_ptr(), c"HY009".as_ptr());
+        r_strcpy((*stmt).sqlState.as_mut_ptr(), c"HY009".as_ptr());
         return SQL_ERROR;
     }
 
@@ -1309,7 +1437,7 @@ pub unsafe fn SQLGetData(
         /* When NULL data is retrieved, non-null pcbValue is
            required */
         if pcbValue.is_null() {
-            libc::strcpy((*stmt).sqlState.as_mut_ptr(), c"22002".as_ptr());
+            r_strcpy((*stmt).sqlState.as_mut_ptr(), c"22002".as_ptr());
             return SQL_ERROR;
         }
         *pcbValue = SQL_NULL_DATA;
@@ -1329,13 +1457,13 @@ pub unsafe fn SQLGetData(
             cur = (*cur).next;
         }
         if !found {
-            libc::strcpy((*stmt).sqlState.as_mut_ptr(), c"07009".as_ptr());
+            r_strcpy((*stmt).sqlState.as_mut_ptr(), c"07009".as_ptr());
             return SQL_ERROR;
         }
     }
     // found_bound_type:
     if fCType == SQL_C_DEFAULT {
-        fCType = _odbc_get_client_type(col);
+        fCType = _odbc_get_client_type(&*col);
     }
     if fCType == SQL_C_CHAR || fCType == SQL_C_WCHAR {
         return get_data_to_c_char(hstmt, stmt, mdb, col, fCType, rgbValue, cbValueMax, pcbValue);
@@ -1351,7 +1479,7 @@ pub unsafe fn SQLGetData(
             match fCType {
                 SQL_C_UTINYINT => {
                     if intValue < 0 || intValue > u8::MAX as c_int {
-                        libc::strcpy((*stmt).sqlState.as_mut_ptr(), c"22003".as_ptr()); // Numeric value out of range
+                        r_strcpy((*stmt).sqlState.as_mut_ptr(), c"22003".as_ptr()); // Numeric value out of range
                         return SQL_ERROR;
                     }
                     *(rgbValue as *mut SQLCHAR) = intValue as SQLCHAR;
@@ -1361,7 +1489,7 @@ pub unsafe fn SQLGetData(
                 }
                 SQL_C_TINYINT | SQL_C_STINYINT => {
                     if intValue < i8::MIN as c_int || intValue > i8::MAX as c_int {
-                        libc::strcpy((*stmt).sqlState.as_mut_ptr(), c"22003".as_ptr()); // Numeric value out of range
+                        r_strcpy((*stmt).sqlState.as_mut_ptr(), c"22003".as_ptr()); // Numeric value out of range
                         return SQL_ERROR;
                     }
                     *(rgbValue as *mut SQLSCHAR) = intValue as SQLSCHAR;
@@ -1371,7 +1499,7 @@ pub unsafe fn SQLGetData(
                 }
                 SQL_C_USHORT | SQL_C_SHORT => {
                     if intValue < 0 || intValue > u16::MAX as c_int {
-                        libc::strcpy((*stmt).sqlState.as_mut_ptr(), c"22003".as_ptr()); // Numeric value out of range
+                        r_strcpy((*stmt).sqlState.as_mut_ptr(), c"22003".as_ptr()); // Numeric value out of range
                         return SQL_ERROR;
                     }
                     *(rgbValue as *mut SQLSMALLINT) = intValue as SQLSMALLINT;
@@ -1381,7 +1509,7 @@ pub unsafe fn SQLGetData(
                 }
                 SQL_C_SSHORT => {
                     if intValue < i16::MIN as c_int || intValue > i16::MAX as c_int {
-                        libc::strcpy((*stmt).sqlState.as_mut_ptr(), c"22003".as_ptr()); // Numeric value out of range
+                        r_strcpy((*stmt).sqlState.as_mut_ptr(), c"22003".as_ptr()); // Numeric value out of range
                         return SQL_ERROR;
                     }
                     *(rgbValue as *mut SQLSMALLINT) = intValue as SQLSMALLINT;
@@ -1392,7 +1520,7 @@ pub unsafe fn SQLGetData(
                 SQL_C_ULONG => {
                     // (intValue<0 || intValue>UINT_MAX) - intValue is int so >UINT_MAX impossible
                     if intValue < 0 {
-                        libc::strcpy((*stmt).sqlState.as_mut_ptr(), c"22003".as_ptr()); // Numeric value out of range
+                        r_strcpy((*stmt).sqlState.as_mut_ptr(), c"22003".as_ptr()); // Numeric value out of range
                         return SQL_ERROR;
                     }
                     *(rgbValue as *mut SQLUINTEGER) = intValue as SQLUINTEGER;
@@ -1408,7 +1536,7 @@ pub unsafe fn SQLGetData(
                     }
                 }
                 _ => {
-                    libc::strcpy((*stmt).sqlState.as_mut_ptr(), c"HYC00".as_ptr()); // Not implemented
+                    r_strcpy((*stmt).sqlState.as_mut_ptr(), c"HYC00".as_ptr()); // Not implemented
                     return SQL_ERROR;
                 }
             }
@@ -1434,11 +1562,11 @@ pub unsafe fn SQLGetData(
                 | SQL_C_BINARY | SQL_C_INTERVAL_YEAR_TO_MONTH | SQL_C_INTERVAL_DAY_TO_HOUR
                 | SQL_C_INTERVAL_DAY_TO_MINUTE | SQL_C_INTERVAL_DAY_TO_SECOND
                 | SQL_C_INTERVAL_HOUR_TO_MINUTE | SQL_C_INTERVAL_HOUR_TO_SECOND => {
-                    libc::strcpy((*stmt).sqlState.as_mut_ptr(), c"HYC00".as_ptr()); // Not implemented
+                    r_strcpy((*stmt).sqlState.as_mut_ptr(), c"HYC00".as_ptr()); // Not implemented
                     return SQL_ERROR;
                 }
                 _ => {
-                    libc::strcpy((*stmt).sqlState.as_mut_ptr(), c"07006".as_ptr()); // Not allowed
+                    r_strcpy((*stmt).sqlState.as_mut_ptr(), c"07006".as_ptr()); // Not allowed
                     return SQL_ERROR;
                 }
             }
@@ -1458,18 +1586,18 @@ pub unsafe fn SQLGetData(
                 | SQL_C_INTERVAL_DAY_TO_HOUR | SQL_C_INTERVAL_DAY_TO_MINUTE
                 | SQL_C_INTERVAL_DAY_TO_SECOND | SQL_C_INTERVAL_HOUR_TO_MINUTE
                 | SQL_C_INTERVAL_HOUR_TO_SECOND => {
-                    libc::strcpy((*stmt).sqlState.as_mut_ptr(), c"HYC00".as_ptr()); // Not implemented
+                    r_strcpy((*stmt).sqlState.as_mut_ptr(), c"HYC00".as_ptr()); // Not implemented
                     return SQL_ERROR;
                 }
                 _ => {
-                    libc::strcpy((*stmt).sqlState.as_mut_ptr(), c"07006".as_ptr()); // Not allowed
+                    r_strcpy((*stmt).sqlState.as_mut_ptr(), c"07006".as_ptr()); // Not allowed
                     return SQL_ERROR;
                 }
             }
         }
         // #if ODBCVER >= 0x0300 -- returns text if old odbc
         MDB_DATETIME => {
-            let mut tmp_t: libc::tm = std::mem::zeroed();
+            let mut tmp_t: Tm = Tm::default();
             mdb_date_to_tm(mdb_get_double((*mdb).pg_buf.as_mut_ptr() as *mut c_void, (*col).cur_value_start), &mut tmp_t);
 
             if mdb_col_is_shortdate(col) != 0 {
@@ -1499,12 +1627,12 @@ pub unsafe fn SQLGetData(
         }
         MDB_OLE => {
             if cbValueMax < 0 {
-                libc::strcpy((*stmt).sqlState.as_mut_ptr(), c"HY090".as_ptr()); // Invalid string or buffer length
+                r_strcpy((*stmt).sqlState.as_mut_ptr(), c"HY090".as_ptr()); // Invalid string or buffer length
                 return SQL_ERROR;
             }
             if (*stmt).pos == 0 {
                 if !(*stmt).ole_str.is_null() {
-                    libc::free((*stmt).ole_str as *mut c_void);
+                    g_free((*stmt).ole_str as *mut c_void);
                 }
                 (*stmt).ole_str = mdb_ole_read_full(mdb, col, &mut (*stmt).ole_len) as *mut c_char;
             }
@@ -1527,15 +1655,15 @@ pub unsafe fn SQLGetData(
             let total_size_remaining = (*stmt).ole_len as c_int - (*stmt).pos;
             let parts_remain = (cbValueMax as c_int) < total_size_remaining;
             let size_to_read_this_part = if parts_remain { cbValueMax as c_int } else { total_size_remaining };
-            libc::memcpy(rgbValue, (*stmt).ole_str.add((*stmt).pos as usize) as *const c_void, size_to_read_this_part as usize);
+            std::ptr::copy_nonoverlapping((*stmt).ole_str.add((*stmt).pos as usize) as *const u8, rgbValue as *mut u8, size_to_read_this_part as usize);
 
             if parts_remain {
                 (*stmt).pos += cbValueMax as c_int;
-                libc::strcpy((*stmt).sqlState.as_mut_ptr(), c"01004".as_ptr()); // truncated
+                r_strcpy((*stmt).sqlState.as_mut_ptr(), c"01004".as_ptr()); // truncated
                 return SQL_SUCCESS_WITH_INFO;
             }
             (*stmt).pos = (*stmt).ole_len as c_int;
-            libc::free((*stmt).ole_str as *mut c_void);
+            g_free((*stmt).ole_str as *mut c_void);
             (*stmt).ole_str = std::ptr::null_mut();
         }
         _ => {
@@ -1559,7 +1687,7 @@ unsafe fn get_data_to_c_char(
     pcbValue: *mut SQLLEN,
 ) -> SQLRETURN {
     if cbValueMax < 0 {
-        libc::strcpy((*stmt).sqlState.as_mut_ptr(), c"HY090".as_ptr()); // Invalid string or buffer length
+        r_strcpy((*stmt).sqlState.as_mut_ptr(), c"HY090".as_ptr()); // Invalid string or buffer length
         return SQL_ERROR;
     }
     let mut str_: *mut c_char;
@@ -1570,25 +1698,25 @@ unsafe fn get_data_to_c_char(
         str_ = mdb_col_to_string(mdb, (*mdb).pg_buf.as_mut_ptr() as *mut c_void,
                 (*col).cur_value_start, (*col).col_type, (*col).cur_value_len);
     }
-    let mut len: usize = libc::strlen(str_);
+    let mut len: usize = r_strlen(str_);
     let mut charsize: usize = 1;
     if fCType == SQL_C_WCHAR {
         charsize = std::mem::size_of::<SQLWCHAR>();
-        wstr = libc::calloc(len + 1, charsize) as *mut SQLWCHAR;
+        wstr = g_malloc0((len + 1) * charsize) as *mut SQLWCHAR;
         len = _mdb_odbc_ascii2unicode((*(hstmt as *mut _hstmt)).hdbc, str_, len, wstr, len + 1);
     }
 
     if (*stmt).pos as usize >= len {
-        libc::free(wstr as *mut c_void);
-        libc::free(str_ as *mut c_void);
+        g_free(wstr as *mut c_void);
+        g_free(str_ as *mut c_void);
         return SQL_NO_DATA;
     }
     if !pcbValue.is_null() {
         *pcbValue = ((len - (*stmt).pos as usize) * charsize) as SQLLEN;
     }
     if cbValueMax == 0 {
-        libc::free(wstr as *mut c_void);
-        libc::free(str_ as *mut c_void);
+        g_free(wstr as *mut c_void);
+        g_free(str_ as *mut c_void);
         return SQL_SUCCESS_WITH_INFO;
     }
 
@@ -1597,21 +1725,21 @@ unsafe fn get_data_to_c_char(
     let characters_to_read_this_part = if parts_remain { (cbValueMax as c_int) / charsize as c_int - 1 } else { total_characters_remaining };
 
     if !wstr.is_null() {
-        libc::memcpy(rgbValue, wstr.add((*stmt).pos as usize) as *const c_void, characters_to_read_this_part as usize * std::mem::size_of::<SQLWCHAR>());
+        std::ptr::copy_nonoverlapping(wstr.add((*stmt).pos as usize) as *const u8, rgbValue as *mut u8, characters_to_read_this_part as usize * std::mem::size_of::<SQLWCHAR>());
         *(rgbValue as *mut SQLWCHAR).add(characters_to_read_this_part as usize) = b'\0' as SQLWCHAR;
     } else {
-        libc::memcpy(rgbValue, str_.add((*stmt).pos as usize) as *const c_void, characters_to_read_this_part as usize);
+        std::ptr::copy_nonoverlapping(str_.add((*stmt).pos as usize) as *const u8, rgbValue as *mut u8, characters_to_read_this_part as usize);
         *(rgbValue as *mut SQLCHAR).add(characters_to_read_this_part as usize) = b'\0';
     }
 
-    libc::free(wstr as *mut c_void);
+    g_free(wstr as *mut c_void);
     wstr = std::ptr::null_mut();
-    libc::free(str_ as *mut c_void);
+    g_free(str_ as *mut c_void);
     str_ = std::ptr::null_mut();
 
     if parts_remain {
         (*stmt).pos += characters_to_read_this_part;
-        libc::strcpy((*stmt).sqlState.as_mut_ptr(), c"01004".as_ptr()); // truncated
+        r_strcpy((*stmt).sqlState.as_mut_ptr(), c"01004".as_ptr()); // truncated
         return SQL_SUCCESS_WITH_INFO;
     }
     (*stmt).pos = len as c_int;
@@ -1634,7 +1762,7 @@ pub unsafe fn SQLGetFunctions(
     TRACE!("SQLGetFunctions");
     match fFunction {
         SQL_API_ODBC3_ALL_FUNCTIONS => {
-            libc::memset(pfExists as *mut c_void, 0, SQL_API_ODBC3_ALL_FUNCTIONS_SIZE);
+            std::ptr::write_bytes(pfExists as *mut u8, 0, SQL_API_ODBC3_ALL_FUNCTIONS_SIZE);
             _set_func_exists(pfExists, SQL_API_SQLALLOCCONNECT);
             _set_func_exists(pfExists, SQL_API_SQLALLOCENV);
             _set_func_exists(pfExists, SQL_API_SQLALLOCHANDLE);
@@ -1694,7 +1822,7 @@ pub unsafe fn SQLGetFunctions(
             _set_func_exists(pfExists, SQL_API_SQLTRANSACT);
         }
         SQL_API_ALL_FUNCTIONS => {
-            libc::memset(pfExists as *mut c_void, 0, 100); // 100 by spec
+            std::ptr::write_bytes(pfExists as *mut u8, 0, 100); // 100 by spec
             _set_func_exists(pfExists, SQL_API_SQLALLOCCONNECT);
             _set_func_exists(pfExists, SQL_API_SQLALLOCENV);
             _set_func_exists(pfExists, SQL_API_SQLALLOCSTMT);
@@ -1790,7 +1918,7 @@ pub unsafe fn SQLGetInfo(
         }
         SQL_CATALOG_NAME_SEPARATOR => {
             if !rgbInfoValue.is_null() {
-                libc::memcpy(rgbInfoValue, c".".as_ptr() as *const c_void, 1);
+                *(rgbInfoValue as *mut u8) = b'.';
             }
             if !pcbInfoValue.is_null() {
                 *pcbInfoValue = 1;
@@ -1806,7 +1934,7 @@ pub unsafe fn SQLGetInfo(
         }
         SQL_IDENTIFIER_QUOTE_CHAR => {
             if !rgbInfoValue.is_null() {
-                libc::memcpy(rgbInfoValue, c"\"".as_ptr() as *const c_void, 1);
+                *(rgbInfoValue as *mut u8) = b'"';
             }
             if !pcbInfoValue.is_null() {
                 *pcbInfoValue = 1;
@@ -1814,7 +1942,7 @@ pub unsafe fn SQLGetInfo(
         }
         SQL_DBMS_NAME => {
             if !rgbInfoValue.is_null() {
-                libc::snprintf(rgbInfoValue as *mut c_char, cbInfoValueMax as libc::size_t, c"%s".as_ptr(), c"MDBTOOLS".as_ptr());
+                r_snprintf_s(rgbInfoValue as *mut c_char, cbInfoValueMax as usize, c"MDBTOOLS".as_ptr());
             }
             if !pcbInfoValue.is_null() {
                 *pcbInfoValue = b"MDBTOOLS\0".len() as SQLSMALLINT;
@@ -1822,7 +1950,7 @@ pub unsafe fn SQLGetInfo(
         }
         SQL_DBMS_VER => {
             if !rgbInfoValue.is_null() {
-                libc::snprintf(rgbInfoValue as *mut c_char, cbInfoValueMax as libc::size_t, c"%s".as_ptr(), VERSION.as_ptr() as *const c_char);
+                r_snprintf_s(rgbInfoValue as *mut c_char, cbInfoValueMax as usize, VERSION.as_ptr() as *const c_char);
             }
             if !pcbInfoValue.is_null() {
                 *pcbInfoValue = VERSION.len() as SQLSMALLINT;
@@ -1832,7 +1960,7 @@ pub unsafe fn SQLGetInfo(
             if !pcbInfoValue.is_null() {
                 *pcbInfoValue = 0;
             }
-            libc::strcpy((*(hdbc as *mut _hdbc)).sqlState.as_mut_ptr(), c"HYC00".as_ptr());
+            r_strcpy((*(hdbc as *mut _hdbc)).sqlState.as_mut_ptr(), c"HYC00".as_ptr());
             return SQL_ERROR;
         }
     }
@@ -2041,14 +2169,17 @@ pub unsafe fn SQLTables(
     mdb_temp_columns_end(ttable);
 
     /* TODO: Sort the return list by TYPE, CAT, SCHEM, NAME */
-    for i in 0..(*mdb).num_catalog {
-        entry = g_ptr_array_index((*mdb).catalog, i as usize) as *mut MdbCatalogEntry;
+    let num_catalog = (*mdb).num_catalog;
+    let catalog = (*mdb).catalog;
+    for i in 0..num_catalog {
+        entry = g_ptr_array_index(catalog, i as usize) as *mut MdbCatalogEntry;
+        let entry_ref: &MdbCatalogEntry = &*entry;
 
         if mdb_is_user_table(entry) != 0 {
             ttype = 0;
         } else if mdb_is_system_table(entry) != 0 {
             ttype = 1;
-        } else if (*entry).object_type == MDB_QUERY {
+        } else if entry_ref.object_type == MDB_QUERY {
             ttype = 2;
         } else {
             continue;
@@ -2059,7 +2190,7 @@ pub unsafe fn SQLTables(
             FILL_FIELD(&mut fields[j as usize], std::ptr::null_mut(), 0);
         }
 
-        ts2 = mdb_ascii2unicode(mdb, (*entry).object_name.as_ptr(), 0, t2.as_mut_ptr() as *mut c_char, std::mem::size_of_val(&t2)) as c_uint;
+        ts2 = mdb_ascii2unicode(mdb, entry_ref.object_name.as_ptr(), 0, t2.as_mut_ptr() as *mut c_char, std::mem::size_of_val(&t2)) as c_uint;
         ts3 = mdb_ascii2unicode(mdb, table_types[ttype as usize], 0, t3.as_mut_ptr() as *mut c_char, std::mem::size_of_val(&t3)) as c_uint;
 
         FILL_FIELD(&mut fields[2], t2.as_mut_ptr() as *mut c_void, ts2 as c_int);
@@ -2090,7 +2221,7 @@ pub unsafe fn SQLDataSources(
 }
 
 /// static int _odbc_fix_literals(struct _hstmt *stmt);
-unsafe fn _odbc_fix_literals(stmt: *mut _hstmt) -> c_int {
+unsafe fn _odbc_fix_literals(stmt: &mut _hstmt) -> c_int {
     let mut tmp: [c_char; 4096] = std::mem::zeroed();
     let mut s: *mut c_char;
     let mut d: *mut c_char;
@@ -2100,7 +2231,7 @@ unsafe fn _odbc_fix_literals(stmt: *mut _hstmt) -> c_int {
     let mut find_end: c_int = 0;
     let mut quote_char: c_char = b'\0' as c_char;
 
-    s = (*stmt).query.as_mut_ptr();
+    s = stmt.query.as_mut_ptr();
     d = tmp.as_mut_ptr();
     while *s != 0 && d < tmp.as_mut_ptr().add(std::mem::size_of_val(&tmp)) {
         if quoted == 0 && (*s == b'"' as c_char || *s == b'\'' as c_char) {
@@ -2135,7 +2266,8 @@ unsafe fn _odbc_fix_literals(stmt: *mut _hstmt) -> c_int {
         }
     }
 
-    libc::snprintf((*stmt).query.as_mut_ptr(), std::mem::size_of_val(&(*stmt).query), c"%.*s".as_ptr(), (d as isize - tmp.as_mut_ptr() as isize) as c_int, tmp.as_ptr());
+    let size = std::mem::size_of_val(&stmt.query);
+    r_snprintf_precision_s(stmt.query.as_mut_ptr(), size, (d as isize - tmp.as_mut_ptr() as isize) as c_int, tmp.as_ptr());
 
     0
 }
@@ -2146,15 +2278,15 @@ unsafe fn _odbc_get_string_size(size: c_int, str_: *mut SQLCHAR) -> c_int {
         return 0;
     }
     if size == SQL_NTS {
-        return libc::strlen(str_ as *const c_char) as c_int;
+        return r_strlen(str_ as *const c_char) as c_int;
     } else {
         return size;
     }
 }
 
 /// static SQLSMALLINT _odbc_get_client_type(MdbColumn *col);
-unsafe fn _odbc_get_client_type(col: *mut MdbColumn) -> SQLSMALLINT {
-    match (*col).col_type {
+unsafe fn _odbc_get_client_type(col: &MdbColumn) -> SQLSMALLINT {
+    match col.col_type {
         MDB_BOOL => return SQL_BIT,
         MDB_BYTE => return SQL_TINYINT,
         MDB_INT => return SQL_SMALLINT,
@@ -2164,8 +2296,8 @@ unsafe fn _odbc_get_client_type(col: *mut MdbColumn) -> SQLSMALLINT {
         MDB_DOUBLE => return SQL_DOUBLE,
         MDB_DATETIME => {
             // #if ODBCVER >= 0x0300
-            let format = mdb_col_get_prop(col, c"Format".as_ptr());
-            if !format.is_null() && libc::strcmp(format, c"Short Date".as_ptr()) == 0 {
+            let format = mdb_col_get_prop(col as *const MdbColumn as *mut MdbColumn, c"Format".as_ptr());
+            if !format.is_null() && r_strcmp(format, c"Short Date".as_ptr()) == 0 {
                 return SQL_TYPE_DATE;
             } else {
                 return SQL_TYPE_TIMESTAMP;
@@ -2182,8 +2314,8 @@ unsafe fn _odbc_get_client_type(col: *mut MdbColumn) -> SQLSMALLINT {
 }
 
 /// static const char * _odbc_get_client_type_name(MdbColumn *col);
-unsafe fn _odbc_get_client_type_name(col: *mut MdbColumn) -> *const c_char {
-    match (*col).col_type {
+unsafe fn _odbc_get_client_type_name(col: &MdbColumn) -> *const c_char {
+    match col.col_type {
         MDB_BOOL => return c"BOOL".as_ptr(),
         MDB_BYTE => return c"BYTE".as_ptr(),
         MDB_INT => return c"INT".as_ptr(),
@@ -2200,7 +2332,7 @@ unsafe fn _odbc_get_client_type_name(col: *mut MdbColumn) -> *const c_char {
         MDB_NUMERIC => return c"NUMERIC".as_ptr(),
         MDB_COMPLEX => return c"COMPLEX".as_ptr(),
         _ => {
-            libc::fprintf(stderr_ptr(), c"Unknown type for column %s: %d\n".as_ptr(), (*col).name.as_ptr(), (*col).col_type);
+            eprintln!("Unknown type for column {}: {}", std::ffi::CStr::from_ptr(col.name.as_ptr()).to_string_lossy(), col.col_type);
         }
     }
     std::ptr::null()

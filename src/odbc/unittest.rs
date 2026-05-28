@@ -3,19 +3,14 @@
 //! This is the standalone ODBC test program. The original `main` is translated
 //! as `unittest_main` because `main` is not permitted in a library module.
 
+use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_long};
-use crate::mdbtools::*;
-use crate::libmdb::fakeglib::*;
 use crate::odbc::mdbodbc::*;
 use crate::odbc::odbc::{
     SQLAllocConnect, SQLAllocEnv, SQLAllocStmt, SQLBindCol, SQLColAttributes, SQLDriverConnect,
     SQLError, SQLExecute, SQLFetch, SQLFreeStmt, SQLNumResultCols, SQLPrepare,
     SQLSetConnectOption,
 };
-
-extern "C" {
-    static mut stderr: *mut libc::FILE;
-}
 
 pub const SALES_PERSON_LEN: usize = 2;
 pub const STATUS_LEN: usize = 6;
@@ -49,6 +44,12 @@ pub static mut hdbc: HDBC = std::ptr::null_mut();
 /// SQLHSTMT hstmt;
 pub static mut hstmt: SQLHSTMT = std::ptr::null_mut();
 
+/// Helper: render a C-string array (NUL-terminated, may be ASCII text from
+/// SQLError) as a borrowed `&str` for printing.
+unsafe fn cstr_to_str<'a>(p: *const SQLCHAR) -> std::borrow::Cow<'a, str> {
+    CStr::from_ptr(p as *const c_char).to_string_lossy()
+}
+
 /// static void printStatementError(HSTMT hstmt, char *msg);
 unsafe fn printStatementError(hstmt_: HSTMT, msg: *mut c_char) { // param renamed (shadows static `hstmt`)
     let mut szSqlState: [UCHAR; 6] = [0; 6];
@@ -67,12 +68,37 @@ unsafe fn printStatementError(hstmt_: HSTMT, msg: *mut c_char) { // param rename
         &mut wErrorMsg,
     );
 
-    libc::fprintf(
-        stderr,
-        c"%s\n%s\n%s\n".as_ptr(),
-        msg,
-        szSqlState.as_ptr(),
-        szErrorMsg.as_ptr(),
+    eprintln!(
+        "{}\n{}\n{}",
+        CStr::from_ptr(msg).to_string_lossy(),
+        cstr_to_str(szSqlState.as_ptr()),
+        cstr_to_str(szErrorMsg.as_ptr()),
+    );
+}
+
+/// Helper: render a SQLError diagnostic to stderr with a label.
+unsafe fn print_diag(label: &str, henv_: HENV, hdbc_: HDBC, hstmt_: SQLHSTMT) {
+    let mut szSqlState: [UCHAR; 6] = [0; 6];
+    let mut szErrorMsg: [UCHAR; SQL_MAX_MESSAGE_LENGTH] = [0; SQL_MAX_MESSAGE_LENGTH];
+    let mut dwNativeError: SQLINTEGER = 0;
+    let mut wErrorMsg: SWORD = 0;
+
+    SQLError(
+        henv_,
+        hdbc_,
+        hstmt_,
+        szSqlState.as_mut_ptr(),
+        &mut dwNativeError,
+        szErrorMsg.as_mut_ptr(),
+        (SQL_MAX_MESSAGE_LENGTH - 1) as SQLSMALLINT,
+        &mut wErrorMsg,
+    );
+
+    eprintln!(
+        "{}\n{}\n{}",
+        label,
+        cstr_to_str(szSqlState.as_ptr()),
+        cstr_to_str(szErrorMsg.as_ptr()),
     );
 }
 
@@ -82,87 +108,24 @@ pub unsafe fn unittest_main(_argc: c_int, _argv: *mut *mut c_char) -> c_int {
 
     retcode = SQLAllocEnv(&mut henv);
     if retcode != SQL_SUCCESS {
-        libc::fprintf(stderr, c"SQLAllocEnv failed: %d\n".as_ptr(), retcode as c_int);
+        eprintln!("SQLAllocEnv failed: {}", retcode as c_int);
         return 1;
     }
 
     if SQLAllocConnect(henv, &mut hdbc) != SQL_SUCCESS {
-        let mut szSqlState: [UCHAR; 6] = [0; 6];
-        let mut szErrorMsg: [UCHAR; SQL_MAX_MESSAGE_LENGTH] = [0; SQL_MAX_MESSAGE_LENGTH];
-        let mut dwNativeError: SQLINTEGER = 0;
-        let mut wErrorMsg: SWORD = 0;
-
-        SQLError(
-            henv,
-            SQL_NULL_HDBC,
-            SQL_NULL_HSTMT,
-            szSqlState.as_mut_ptr(),
-            &mut dwNativeError,
-            szErrorMsg.as_mut_ptr(),
-            (SQL_MAX_MESSAGE_LENGTH - 1) as SQLSMALLINT,
-            &mut wErrorMsg,
-        );
-
-        libc::fprintf(
-            stderr,
-            c"problem with SQLAllocConnect\n%s\n%s\n".as_ptr(),
-            szSqlState.as_ptr(),
-            szErrorMsg.as_ptr(),
-        );
+        print_diag("problem with SQLAllocConnect", henv, SQL_NULL_HDBC, SQL_NULL_HSTMT);
         return 1;
     }
 
     retcode = SQLSetConnectOption(hdbc, SQL_ACCESS_MODE, SQL_MODE_READ_ONLY as SQLULEN);
     if retcode != SQL_SUCCESS && retcode != SQL_SUCCESS_WITH_INFO {
-        let mut szSqlState: [UCHAR; 6] = [0; 6];
-        let mut szErrorMsg: [UCHAR; SQL_MAX_MESSAGE_LENGTH] = [0; SQL_MAX_MESSAGE_LENGTH];
-        let mut dwNativeError: SQLINTEGER = 0;
-        let mut wErrorMsg: SWORD = 0;
-
-        SQLError(
-            SQL_NULL_HENV,
-            hdbc,
-            SQL_NULL_HSTMT,
-            szSqlState.as_mut_ptr(),
-            &mut dwNativeError,
-            szErrorMsg.as_mut_ptr(),
-            (SQL_MAX_MESSAGE_LENGTH - 1) as SQLSMALLINT,
-            &mut wErrorMsg,
-        );
-
-        libc::fprintf(
-            stderr,
-            c"problem with SQLSetConnectOption\n%s\n%s\n".as_ptr(),
-            szSqlState.as_ptr(),
-            szErrorMsg.as_ptr(),
-        );
+        print_diag("problem with SQLSetConnectOption", SQL_NULL_HENV, hdbc, SQL_NULL_HSTMT);
         return 1;
     }
 
     retcode = SQLSetConnectOption(hdbc, SQL_AUTOCOMMIT, SQL_AUTOCOMMIT_ON as SQLULEN);
     if retcode != SQL_SUCCESS && retcode != SQL_SUCCESS_WITH_INFO {
-        let mut szSqlState: [UCHAR; 6] = [0; 6];
-        let mut szErrorMsg: [UCHAR; SQL_MAX_MESSAGE_LENGTH] = [0; SQL_MAX_MESSAGE_LENGTH];
-        let mut dwNativeError: SQLINTEGER = 0;
-        let mut wErrorMsg: SWORD = 0;
-
-        SQLError(
-            SQL_NULL_HENV,
-            hdbc,
-            SQL_NULL_HSTMT,
-            szSqlState.as_mut_ptr(),
-            &mut dwNativeError,
-            szErrorMsg.as_mut_ptr(),
-            (SQL_MAX_MESSAGE_LENGTH - 1) as SQLSMALLINT,
-            &mut wErrorMsg,
-        );
-
-        libc::fprintf(
-            stderr,
-            c"problem with SQLSetConnectOption\n%s\n%s\n".as_ptr(),
-            szSqlState.as_ptr(),
-            szErrorMsg.as_ptr(),
-        );
+        print_diag("problem with SQLSetConnectOption", SQL_NULL_HENV, hdbc, SQL_NULL_HSTMT);
         return 1;
     }
 
@@ -177,54 +140,12 @@ pub unsafe fn unittest_main(_argc: c_int, _argv: *mut *mut c_char) -> c_int {
         SQL_DRIVER_NOPROMPT,
     );
     if retcode != SQL_SUCCESS && retcode != SQL_SUCCESS_WITH_INFO {
-        let mut szSqlState: [UCHAR; 6] = [0; 6];
-        let mut szErrorMsg: [UCHAR; SQL_MAX_MESSAGE_LENGTH] = [0; SQL_MAX_MESSAGE_LENGTH];
-        let mut dwNativeError: SQLINTEGER = 0;
-        let mut wErrorMsg: SWORD = 0;
-
-        SQLError(
-            SQL_NULL_HENV,
-            hdbc,
-            SQL_NULL_HSTMT,
-            szSqlState.as_mut_ptr(),
-            &mut dwNativeError,
-            szErrorMsg.as_mut_ptr(),
-            (SQL_MAX_MESSAGE_LENGTH - 1) as SQLSMALLINT,
-            &mut wErrorMsg,
-        );
-
-        libc::fprintf(
-            stderr,
-            c"problem with SQLConnect\n%s\n%s\n".as_ptr(),
-            szSqlState.as_ptr(),
-            szErrorMsg.as_ptr(),
-        );
+        print_diag("problem with SQLConnect", SQL_NULL_HENV, hdbc, SQL_NULL_HSTMT);
         return 1;
     }
 
     if SQLAllocStmt(hdbc, &mut hstmt) != SQL_SUCCESS {
-        let mut szSqlState: [UCHAR; 6] = [0; 6];
-        let mut szErrorMsg: [UCHAR; SQL_MAX_MESSAGE_LENGTH] = [0; SQL_MAX_MESSAGE_LENGTH];
-        let mut dwNativeError: SQLINTEGER = 0;
-        let mut wErrorMsg: SWORD = 0;
-
-        SQLError(
-            SQL_NULL_HENV,
-            hdbc,
-            SQL_NULL_HSTMT,
-            szSqlState.as_mut_ptr(),
-            &mut dwNativeError,
-            szErrorMsg.as_mut_ptr(),
-            (SQL_MAX_MESSAGE_LENGTH - 1) as SQLSMALLINT,
-            &mut wErrorMsg,
-        );
-
-        libc::fprintf(
-            stderr,
-            c"problem with SQLAllocStmt\n%s\n%s\n".as_ptr(),
-            szSqlState.as_ptr(),
-            szErrorMsg.as_ptr(),
-        );
+        print_diag("problem with SQLAllocStmt", SQL_NULL_HENV, hdbc, SQL_NULL_HSTMT);
         return 1;
     }
 
@@ -241,31 +162,10 @@ pub unsafe fn unittest_main(_argc: c_int, _argv: *mut *mut c_char) -> c_int {
         let mut szCol1: [UCHAR; 60] = [0; 60];
         let mut length: SQLLEN = 0;
 
-        libc::printf(c"excecuting first statement\n".as_ptr());
+        println!("excecuting first statement");
         retcode = SQLExecute(hstmt);
         if retcode != SQL_SUCCESS {
-            let mut szSqlState: [UCHAR; 6] = [0; 6];
-            let mut szErrorMsg: [UCHAR; SQL_MAX_MESSAGE_LENGTH] = [0; SQL_MAX_MESSAGE_LENGTH];
-            let mut dwNativeError: SQLINTEGER = 0;
-            let mut wErrorMsg: SWORD = 0;
-
-            SQLError(
-                SQL_NULL_HENV,
-                SQL_NULL_HDBC,
-                hstmt,
-                szSqlState.as_mut_ptr(),
-                &mut dwNativeError,
-                szErrorMsg.as_mut_ptr(),
-                (SQL_MAX_MESSAGE_LENGTH - 1) as SQLSMALLINT,
-                &mut wErrorMsg,
-            );
-
-            libc::fprintf(
-                stderr,
-                c"problem with SQLExecute\n%s\n%s\n".as_ptr(),
-                szSqlState.as_ptr(),
-                szErrorMsg.as_ptr(),
-            );
+            print_diag("problem with SQLExecute", SQL_NULL_HENV, SQL_NULL_HDBC, hstmt);
             return 1;
         }
         SQLBindCol(
@@ -294,11 +194,11 @@ pub unsafe fn unittest_main(_argc: c_int, _argv: *mut *mut c_char) -> c_int {
                 break;
             }
             i += 1;
-            libc::printf(
-                c"%d: id = %ld  szCol1 = %s (%d)\n".as_ptr(),
+            println!(
+                "{}: id = {}  szCol1 = {} ({})",
                 i,
                 id_value,
-                szCol1.as_ptr(),
+                cstr_to_str(szCol1.as_ptr()),
                 length as c_int,
             );
         }
@@ -307,7 +207,7 @@ pub unsafe fn unittest_main(_argc: c_int, _argv: *mut *mut c_char) -> c_int {
             return 1;
         }
     }
-    libc::printf(c"Done\n".as_ptr());
+    println!("Done");
 
     /* Test for issue #458: MDB_FLOAT should map to SQL_REAL, not SQL_FLOAT
      * This tests the fix in _odbc_get_client_type() where MDB_FLOAT
@@ -315,7 +215,7 @@ pub unsafe fn unittest_main(_argc: c_int, _argv: *mut *mut c_char) -> c_int {
      * Single-precision floats in MS Access (Single/MDB_FLOAT) must map to
      * SQL_REAL for correct value interpretation.
      */
-    libc::printf(c"\nTesting column type mapping (issue #458)...\n".as_ptr());
+    println!("\nTesting column type mapping (issue #458)...");
 
     /* Reset statement for new query */
     SQLFreeStmt(hstmt, SQL_CLOSE);
@@ -333,10 +233,7 @@ pub unsafe fn unittest_main(_argc: c_int, _argv: *mut *mut c_char) -> c_int {
             let mut numCols: SQLSMALLINT = 0;
             SQLNumResultCols(hstmt, &mut numCols);
 
-            libc::printf(
-                c"Checking column types for Order Details (%d columns):\n".as_ptr(),
-                numCols as c_int,
-            );
+            println!("Checking column types for Order Details ({} columns):", numCols as c_int);
 
             for i in 1..=numCols as c_int {
                 let mut colType: SQLLEN = 0;
@@ -365,50 +262,47 @@ pub unsafe fn unittest_main(_argc: c_int, _argv: *mut *mut c_char) -> c_int {
                     &mut colType,
                 );
 
-                libc::printf(
-                    c"  Column %d (%s): SQL type = %ld".as_ptr(),
+                // Print without a newline first; suffix branches add it.
+                print!(
+                    "  Column {} ({}): SQL type = {}",
                     i,
-                    colName.as_ptr(),
+                    cstr_to_str(colName.as_ptr()),
                     colType as c_long,
                 );
 
                 /* SQL_REAL = 7, SQL_FLOAT = 6, SQL_DOUBLE = 8 */
                 if colType == SQL_REAL as SQLLEN {
-                    libc::printf(c" (SQL_REAL - correct for Single/MDB_FLOAT)\n".as_ptr());
+                    println!(" (SQL_REAL - correct for Single/MDB_FLOAT)");
                 } else if colType == SQL_FLOAT as SQLLEN {
                     /* This would indicate the bug is present */
-                    libc::fprintf(
-                        stderr,
-                        c"\nERROR: Column %s returned SQL_FLOAT (%ld) instead of SQL_REAL (%d)!\n"
-                            .as_ptr(),
-                        colName.as_ptr(),
+                    eprintln!(
+                        "\nERROR: Column {} returned SQL_FLOAT ({}) instead of SQL_REAL ({})!",
+                        cstr_to_str(colName.as_ptr()),
                         colType as c_long,
                         SQL_REAL as c_int,
                     );
-                    libc::fprintf(stderr, c"This indicates issue #458 is not fixed.\n".as_ptr());
+                    eprintln!("This indicates issue #458 is not fixed.");
                     return 1;
                 } else if colType == SQL_DOUBLE as SQLLEN {
-                    libc::printf(c" (SQL_DOUBLE - correct for Double/MDB_DOUBLE)\n".as_ptr());
+                    println!(" (SQL_DOUBLE - correct for Double/MDB_DOUBLE)");
                 } else {
-                    libc::printf(c"\n".as_ptr());
+                    println!();
                 }
             }
-            libc::printf(c"Column type mapping test passed.\n".as_ptr());
+            println!("Column type mapping test passed.");
         } else {
             /* Order Details table might not exist in all test databases */
             printStatementError(
                 hstmt,
                 c"Note: Order Details query failed (table may not exist)".as_ptr() as *mut c_char,
             );
-            libc::printf(
-                c"Skipping column type test (Order Details table not available)\n".as_ptr(),
-            );
+            println!("Skipping column type test (Order Details table not available)");
         }
     } else {
-        libc::printf(c"Skipping column type test (prepare failed)\n".as_ptr());
+        println!("Skipping column type test (prepare failed)");
     }
 
-    libc::printf(c"Done\n".as_ptr());
+    println!("Done");
 
     0
 }

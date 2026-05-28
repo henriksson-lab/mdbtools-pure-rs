@@ -211,7 +211,7 @@ fn test_per_backend_type_mapping() {
     }
 }
 
-/// Capture mdb_print_col output into a temp FILE* and return the bytes written.
+/// Capture mdb_print_col output into a `Vec<u8>` via its `&mut dyn Write` sink.
 unsafe fn capture_print_col(
     col_val: &[u8],
     quote_text: c_int,
@@ -221,16 +221,6 @@ unsafe fn capture_print_col(
     escape_char: Option<&CStr>,
     flags: c_int,
 ) -> Vec<u8> {
-    static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let path = std::env::temp_dir().join(format!(
-        "mdb_printcol_{}_{}.bin",
-        std::process::id(),
-        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    let path_c = CString::new(path.to_str().unwrap()).unwrap();
-    let f = libc::fopen(path_c.as_ptr(), c"w+".as_ptr());
-    assert!(!f.is_null(), "fopen for print_col capture failed");
-
     // mdb_print_col expects a mutable gchar* buffer; make a NUL-terminated copy.
     let mut buf: Vec<c_char> = col_val.iter().map(|&b| b as c_char).collect();
     buf.push(0);
@@ -240,8 +230,9 @@ unsafe fn capture_print_col(
         None => std::ptr::null_mut(),
     };
 
+    let mut out: Vec<u8> = Vec::new();
     mdb_print_col(
-        f as *mut libc_FILE,
+        &mut out,
         buf.as_mut_ptr(),
         quote_text,
         col_type,
@@ -250,11 +241,6 @@ unsafe fn capture_print_col(
         esc_ptr,
         flags,
     );
-    libc::fflush(f);
-    libc::fclose(f);
-
-    let out = std::fs::read(&path).expect("read back print_col output");
-    let _ = std::fs::remove_file(&path);
     out
 }
 

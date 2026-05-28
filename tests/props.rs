@@ -41,21 +41,8 @@ unsafe fn hash_to_pairs(hash: *mut GHashTable) -> Vec<(String, String)> {
     *Box::from_raw(out)
 }
 
-/// Read a FILE opened in "w+" back into a Rust String (rewind + read all).
-unsafe fn read_back_file(f: *mut libc::FILE) -> String {
-    libc::fflush(f);
-    libc::fseek(f, 0, libc::SEEK_SET);
-    let mut bytes = Vec::new();
-    let mut buf = [0u8; 4096];
-    loop {
-        let n = libc::fread(buf.as_mut_ptr() as *mut c_void, 1, buf.len(), f);
-        if n == 0 {
-            break;
-        }
-        bytes.extend_from_slice(&buf[..n]);
-    }
-    String::from_utf8_lossy(&bytes).into_owned()
-}
+// (Old FILE* capture helper is no longer needed: the dump functions now take
+// `&mut dyn Write`, so tests can pass a `Vec<u8>` directly.)
 
 /// 1. Mirror the `mdb-prop` flow: locate the "Customers" object in MSysObjects,
 ///    pull its LvProp OLE blob, parse with `mdb_kkd_to_props`, validate the
@@ -149,15 +136,13 @@ fn test_kkd_to_props_customers_lvprop() {
             all_pairs.iter().map(|(k, _)| k).collect::<Vec<_>>()
         );
 
-        // Dump to a temp FILE (w+) and read the text back.
-        let f = libc::tmpfile();
-        assert!(!f.is_null(), "tmpfile() failed");
+        // Dump to a Vec<u8> via the &mut dyn Write port and read the text back.
+        let mut dump_buf: Vec<u8> = Vec::new();
         for i in 0..(*aprops).len {
             let props = g_ptr_array_index(aprops, i as usize) as *mut MdbProperties;
-            mdb_dump_props(props, f, 1);
+            mdb_dump_props(props, &mut dump_buf, 1);
         }
-        let dump = read_back_file(f);
-        libc::fclose(f);
+        let dump = String::from_utf8_lossy(&dump_buf).into_owned();
         eprintln!("--- mdb_dump_props output ---\n{dump}\n--- end ---");
         assert!(!dump.trim().is_empty(), "mdb_dump_props produced no output");
         // show_name=1 always emits a "name:" header line.

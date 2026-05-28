@@ -3,27 +3,33 @@
 
 use crate::mdbtools::*;
 use crate::libmdb::fakeglib::*;
+use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_long};
-
-extern "C" {
-    static mut stdout: *mut libc::FILE;
-}
 
 /// void dump_int (int i)
 pub unsafe fn dump_int(i: c_int) {
-    libc::fprintf(stdout, c">>%d<<\n".as_ptr(), i);
+    println!(">>{}<<", i);
 }
 
 /// void dump_long (long l)
 pub unsafe fn dump_long(l: c_long) {
-    libc::fprintf(stdout, c">>%ld<<\n".as_ptr(), l);
+    println!(">>{}<<", l);
 }
 
 /// void dump_string (char *s)
 pub unsafe fn dump_string(s: *mut c_char) {
-    if s.is_null() || libc::strlen(s) == 0 {
-        libc::fprintf(stdout, c"(null)\n".as_ptr());
+    // Walk to NUL to compute length without touching libc::strlen.
+    if s.is_null() {
+        println!("(null)");
+        return;
+    }
+    let bytes = CStr::from_ptr(s).to_bytes();
+    if bytes.is_empty() {
+        println!("(null)");
     } else {
-        libc::fprintf(stdout, c">>%s<<\n".as_ptr(), s);
+        // Emit raw bytes (may not be valid UTF-8). Match the original
+        // `%s` formatter, which writes bytes up to the first NUL.
+        let s_view = String::from_utf8_lossy(bytes);
+        println!(">>{}<<", s_view);
     }
 }

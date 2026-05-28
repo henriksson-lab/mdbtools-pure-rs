@@ -6,8 +6,14 @@ description = "A Rust translation of mdbtools, a library for reading MS Access d
 license = "LGPL-2.0-or-later"
 
 [dependencies]
-libc = "0.2"
 clap = { version = "4", features = ["derive"] }
+
+# `libc` is no longer a build-time dependency of the library or binary —
+# the production crate is pure Rust. It is kept as a dev-dependency only
+# because a handful of integration tests still use libc::malloc/free etc.
+# for binding-buffer scaffolding (a typical FFI-test pattern).
+[dev-dependencies]
+libc = "0.2"
 
 # Translation phase: keep the noise down across lib + the unified binary.
 [lints.rust]

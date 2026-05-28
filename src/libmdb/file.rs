@@ -1,5 +1,7 @@
 //! Translation of `src/libmdb/file.c`
 
+use std::ffi::CStr;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::raw::{c_char, c_int, c_void, c_ulong};
 use std::ptr;
 use crate::mdbtools::*;
@@ -17,10 +19,10 @@ use crate::libmdb::catalog::mdb_free_catalog;
 /* local glib-ish helpers not present in fakeglib                      */
 /* ------------------------------------------------------------------ */
 unsafe fn g_malloc0(size: usize) -> *mut c_void {
-    libc::calloc(1, size)
+    crate::libmdb::fakeglib::g_malloc0(size)
 }
 unsafe fn g_free(ptr: *mut c_void) {
-    libc::free(ptr)
+    crate::libmdb::fakeglib::g_free(ptr)
 }
 unsafe fn g_memdup2(src: *const c_void, len: usize) -> *mut c_void {
     g_memdup(src, len)
@@ -76,45 +78,82 @@ pub static mut MdbJet3Constants: MdbFormatConstants = MdbFormatConstants {
 
 /// static char *mdb_find_file(const char *file_name)
 unsafe fn mdb_find_file(file_name: *const c_char) -> *mut c_char {
-    let mut status: libc::stat = std::mem::zeroed();
+    /* Convert the incoming C string to a Path. On unix, paths can be
+     * arbitrary bytes (not necessarily UTF-8), so route through OsStr.
+     * On non-unix we accept whatever to_str() gives us. */
+    fn cstr_to_pathbuf(p: *const c_char) -> Option<std::path::PathBuf> {
+        if p.is_null() {
+            return None;
+        }
+        let cstr = unsafe { CStr::from_ptr(p) };
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let os = std::ffi::OsStr::from_bytes(cstr.to_bytes());
+            Some(std::path::PathBuf::from(os))
+        }
+        #[cfg(not(unix))]
+        {
+            cstr.to_str().ok().map(std::path::PathBuf::from)
+        }
+    }
+
+    let candidate = match cstr_to_pathbuf(file_name) {
+        Some(p) => p,
+        None => return ptr::null_mut(),
+    };
 
     /* try the provided file name first */
-    if libc::stat(file_name, &mut status) == 0 {
+    if std::fs::metadata(&candidate).is_ok() {
         let result = g_strdup(file_name);
         if result.is_null() {
-            libc::fprintf(stderr_file(), c"Can't alloc filename\n".as_ptr());
+            eprintln!("Can't alloc filename");
         }
         return result;
     }
 
     /* Now pull apart $MDBPATH and try those */
-    let mdbpath = libc::getenv(c"MDBPATH".as_ptr());
-    /* no path, can't find file */
-    if mdbpath.is_null() || libc::strlen(mdbpath) == 0 {
-        return ptr::null_mut();
-    }
+    let mdbpath = match std::env::var("MDBPATH") {
+        Ok(s) if !s.is_empty() => s,
+        _ => return ptr::null_mut(),
+    };
 
-    let dir = g_strsplit(mdbpath, c":".as_ptr(), 0);
-    let mut i: usize = 0;
-    while !(*dir.add(i)).is_null() {
-        if libc::strlen(*dir.add(i)) == 0 {
+    let file_bytes = CStr::from_ptr(file_name).to_bytes();
+    for dir in mdbpath.split(':') {
+        if dir.is_empty() {
             continue;
         }
-        let cur = *dir.add(i);
-        i += 1;
-        let tmpfname = g_strconcat(cur, &[c"/".as_ptr(), file_name as *const c_char, ptr::null()]);
-        if libc::stat(tmpfname, &mut status) == 0 {
-            g_strfreev(dir);
-            return tmpfname;
+        // Build dir + "/" + file_name (bytewise so non-UTF-8 file names
+        // survive intact on unix).
+        let mut combined: Vec<u8> = Vec::with_capacity(dir.len() + 1 + file_bytes.len());
+        combined.extend_from_slice(dir.as_bytes());
+        combined.push(b'/');
+        combined.extend_from_slice(file_bytes);
+
+        #[cfg(unix)]
+        let exists = {
+            use std::os::unix::ffi::OsStrExt;
+            std::fs::metadata(std::ffi::OsStr::from_bytes(&combined)).is_ok()
+        };
+        #[cfg(not(unix))]
+        let exists = std::str::from_utf8(&combined)
+            .map(|s| std::fs::metadata(s).is_ok())
+            .unwrap_or(false);
+
+        if exists {
+            // Return as a malloc-allocated C string so the caller's
+            // g_free path stays unchanged.
+            let n = combined.len();
+            let out = g_malloc0(n + 1) as *mut c_char;
+            std::ptr::copy_nonoverlapping(combined.as_ptr(), out as *mut u8, n);
+            return out;
         }
-        g_free(tmpfname as *mut c_void);
     }
-    g_strfreev(dir);
     ptr::null_mut()
 }
 
 /// static MdbHandle *mdb_handle_from_stream(FILE *stream, MdbFileFlags flags)
-unsafe fn mdb_handle_from_stream(stream: *mut libc_FILE, flags: MdbFileFlags) -> *mut MdbHandle {
+unsafe fn mdb_handle_from_stream(stream: *mut MdbStream, flags: MdbFileFlags) -> *mut MdbHandle {
     let mdb = g_malloc0(std::mem::size_of::<MdbHandle>()) as *mut MdbHandle;
     mdb_set_default_backend(mdb, c"access".as_ptr());
     mdb_set_date_fmt(mdb, c"%x %X".as_ptr());
@@ -156,11 +195,7 @@ unsafe fn mdb_handle_from_stream(stream: *mut libc_FILE, flags: MdbFileFlags) ->
             (*mdb).fmt = ptr::addr_of_mut!(MdbJet4Constants);
         }
         _ => {
-            libc::fprintf(
-                stderr_file(),
-                c"Unknown Jet version: %x\n".as_ptr(),
-                (*(*mdb).f).jet_version,
-            );
+            eprintln!("Unknown Jet version: {:x}", (*(*mdb).f).jet_version);
             mdb_close(mdb);
             return ptr::null_mut();
         }
@@ -188,9 +223,9 @@ unsafe fn mdb_handle_from_stream(stream: *mut libc_FILE, flags: MdbFileFlags) ->
     if (*(*mdb).f).jet_version == MDB_VER_JET3 as guint32 {
         /* JET4 needs additional masking with the DB creation date, currently unsupported */
         /* Bug - JET3 supports 20 byte passwords, this is currently just 14 bytes */
-        libc::memcpy(
-            (*(*mdb).f).db_passwd.as_mut_ptr() as *mut c_void,
-            (*mdb).pg_buf.as_ptr().add(0x42) as *const c_void,
+        std::ptr::copy_nonoverlapping(
+            (*mdb).pg_buf.as_ptr().add(0x42),
+            (*(*mdb).f).db_passwd.as_mut_ptr() as *mut u8,
             std::mem::size_of_val(&(*(*mdb).f).db_passwd),
         );
     }
@@ -201,44 +236,64 @@ unsafe fn mdb_handle_from_stream(stream: *mut libc_FILE, flags: MdbFileFlags) ->
 }
 
 /// MdbHandle *mdb_open_buffer(void *buffer, size_t len, MdbFileFlags flags)
+///
+/// In C, this used `fmemopen` to alias the caller's buffer. In the Rust port
+/// we copy `len` bytes from `buffer` into a `Box<[u8]>` and wrap it in a
+/// `Cursor`. Callers are expected to treat the buffer as read-only after this
+/// call (matches the existing `mdb_open_buffer` test usage).
 pub unsafe fn mdb_open_buffer(buffer: *mut c_void, len: usize, flags: MdbFileFlags) -> *mut MdbHandle {
-    /* HAVE_FMEMOPEN */
-    let mode = if (flags as c_int) & (MdbFileFlags::MDB_WRITABLE as c_int) != 0 {
-        c"r+".as_ptr()
-    } else {
-        c"r".as_ptr()
-    };
-    let file = libc::fmemopen(buffer, len, mode);
-    if file.is_null() {
-        libc::fprintf(stderr_file(), c"Couldn't open memory buffer\n".as_ptr());
+    if buffer.is_null() {
+        eprintln!("Couldn't open memory buffer");
         return ptr::null_mut();
     }
-    mdb_handle_from_stream(file, flags)
+    let slice = std::slice::from_raw_parts(buffer as *const u8, len);
+    let owned: Box<[u8]> = slice.to_vec().into_boxed_slice();
+    let stream = Box::new(MdbStream::Mem(std::io::Cursor::new(owned)));
+    mdb_handle_from_stream(Box::into_raw(stream), flags)
 }
 
 /// MdbHandle *mdb_open(const char *filename, MdbFileFlags flags)
 pub unsafe fn mdb_open(filename: *const c_char, flags: MdbFileFlags) -> *mut MdbHandle {
     let filepath = mdb_find_file(filename);
     if filepath.is_null() {
-        libc::fprintf(stderr_file(), c"File not found\n".as_ptr());
+        eprintln!("File not found");
         return ptr::null_mut();
     }
-    let mode = if (flags as c_int) & (MdbFileFlags::MDB_WRITABLE as c_int) != 0 {
-        c"r+".as_ptr()
-    } else {
-        c"r".as_ptr()
+
+    let path_str = match CStr::from_ptr(filepath).to_str() {
+        Ok(s) => s.to_owned(),
+        Err(_) => {
+            // Non-UTF-8 path: fall back to bytes via OsStr (no allocation
+            // failure path here; just bail if the string is empty).
+            eprintln!(
+                "Couldn't open file {}",
+                CStr::from_ptr(filepath).to_string_lossy()
+            );
+            g_free(filepath as *mut c_void);
+            return ptr::null_mut();
+        }
     };
 
-    let file = libc::fopen(filepath, mode);
-    if file.is_null() {
-        libc::fprintf(stderr_file(), c"Couldn't open file %s\n".as_ptr(), filepath);
-        g_free(filepath as *mut c_void);
-        return ptr::null_mut();
-    }
+    let writable = (flags as c_int) & (MdbFileFlags::MDB_WRITABLE as c_int) != 0;
+    let open_res = if writable {
+        std::fs::OpenOptions::new().read(true).write(true).open(&path_str)
+    } else {
+        std::fs::File::open(&path_str)
+    };
+
+    let file = match open_res {
+        Ok(f) => f,
+        Err(_) => {
+            eprintln!("Couldn't open file {}", path_str);
+            g_free(filepath as *mut c_void);
+            return ptr::null_mut();
+        }
+    };
 
     g_free(filepath as *mut c_void);
 
-    mdb_handle_from_stream(file, flags)
+    let stream = Box::new(MdbStream::File(file));
+    mdb_handle_from_stream(Box::into_raw(stream), flags)
 }
 
 /// void mdb_close(MdbHandle *mdb)
@@ -255,7 +310,11 @@ pub unsafe fn mdb_close(mdb: *mut MdbHandle) {
             (*(*mdb).f).refs -= 1;
         } else {
             if !(*(*mdb).f).stream.is_null() {
-                libc::fclose((*(*mdb).f).stream);
+                // Reconstitute the Box we created in `mdb_open` /
+                // `mdb_open_buffer` and drop it. This closes the underlying
+                // `std::fs::File` or releases the in-memory cursor buffer.
+                drop(Box::from_raw((*(*mdb).f).stream));
+                (*(*mdb).f).stream = ptr::null_mut();
             }
             g_free((*mdb).f as *mut c_void);
         }
@@ -273,8 +332,8 @@ pub unsafe fn mdb_clone_handle(mdb: *mut MdbHandle) -> *mut MdbHandle {
 
     /* zero out everything from `catalog` onward (non-cloneable fields) */
     let catalog_off = std::mem::offset_of!(MdbHandle, catalog);
-    libc::memset(
-        ptr::addr_of_mut!((*newmdb).catalog) as *mut c_void,
+    std::ptr::write_bytes(
+        ptr::addr_of_mut!((*newmdb).catalog) as *mut u8,
         0,
         std::mem::size_of::<MdbHandle>() - catalog_off,
     );
@@ -310,68 +369,83 @@ pub unsafe fn mdb_clone_handle(mdb: *mut MdbHandle) -> *mut MdbHandle {
 */
 /// ssize_t mdb_read_pg(MdbHandle *mdb, unsigned long pg)
 pub unsafe fn mdb_read_pg(mdb: *mut MdbHandle, pg: c_ulong) -> isize {
+    // Fast-path early-out reads. Can't hold a &mut across the
+    // `_mdb_read_pg(mdb, ...)` call because it also takes the raw pointer.
     if pg != 0 && (*mdb).cur_pg as c_ulong == pg {
         return (*(*mdb).fmt).pg_size;
     }
 
-    let len = _mdb_read_pg(mdb, (*mdb).pg_buf.as_mut_ptr() as *mut c_void, pg);
+    let pg_buf_ptr = (*mdb).pg_buf.as_mut_ptr() as *mut c_void;
+    let len = _mdb_read_pg(mdb, pg_buf_ptr, pg);
     //fprintf(stderr, "read page %ld type %02x\n", pg, mdb->pg_buf[0]);
-    (*mdb).cur_pg = pg as guint32;
+    let mdb: &mut MdbHandle = &mut *mdb;
+    mdb.cur_pg = pg as guint32;
     /* kan - reset the cur_pos on a new page read */
-    (*mdb).cur_pos = 0; /* kan */
+    mdb.cur_pos = 0; /* kan */
     len
 }
 
 /// ssize_t mdb_read_alt_pg(MdbHandle *mdb, unsigned long pg)
 pub unsafe fn mdb_read_alt_pg(mdb: *mut MdbHandle, pg: c_ulong) -> isize {
-    _mdb_read_pg(mdb, (*mdb).alt_pg_buf.as_mut_ptr() as *mut c_void, pg)
+    let alt_ptr = (*mdb).alt_pg_buf.as_mut_ptr() as *mut c_void;
+    _mdb_read_pg(mdb, alt_ptr, pg)
 }
 
 /// static ssize_t _mdb_read_pg(MdbHandle *mdb, void *pg_buf, unsigned long pg)
 unsafe fn _mdb_read_pg(mdb: *mut MdbHandle, pg_buf: *mut c_void, pg: c_ulong) -> isize {
-    let offset: libc::off_t = (pg as libc::off_t) * ((*(*mdb).fmt).pg_size as libc::off_t);
+    // Bind-once: turn the incoming raw pointers into references so the body
+    // can use field access (`.fmt`, `.f`, `.stats`) rather than `(*(*mdb).…)`.
+    let mdb: &mut MdbHandle = &mut *mdb;
+    let fmt: &MdbFormatConstants = &*mdb.fmt;
+    let f: &MdbFile = &*mdb.f;
+    let pg_size = fmt.pg_size as u64;
+    let offset: u64 = (pg as u64) * pg_size;
+    let stream: &mut MdbStream = &mut *f.stream;
 
-    if libc::fseeko((*(*mdb).f).stream, 0, libc::SEEK_END) == -1 {
-        libc::fprintf(stderr_file(), c"Unable to seek to end of file\n".as_ptr());
+    let end_pos = match stream.seek(SeekFrom::End(0)) {
+        Ok(p) => p,
+        Err(_) => {
+            eprintln!("Unable to seek to end of file");
+            return 0;
+        }
+    };
+    if end_pos < offset {
+        eprintln!("offset {} is beyond EOF", offset);
         return 0;
     }
-    if libc::ftello((*(*mdb).f).stream) < offset {
-        libc::fprintf(
-            stderr_file(),
-            c"offset %lu is beyond EOF\n".as_ptr(),
-            offset as u64,
-        );
-        return 0;
-    }
-    if !(*mdb).stats.is_null() && (*(*mdb).stats).collect != 0 {
-        (*(*mdb).stats).pg_reads += 1;
+    if !mdb.stats.is_null() && (*mdb.stats).collect != 0 {
+        (*mdb.stats).pg_reads += 1;
     }
 
-    if libc::fseeko((*(*mdb).f).stream, offset, libc::SEEK_SET) == -1 {
-        libc::fprintf(stderr_file(), c"Unable to seek to page %lu\n".as_ptr(), pg);
+    if stream.seek(SeekFrom::Start(offset)).is_err() {
+        eprintln!("Unable to seek to page {}", pg);
         return 0;
     }
-    let len = libc::fread(
-        pg_buf,
-        1,
-        (*(*mdb).fmt).pg_size as usize,
-        (*(*mdb).f).stream,
-    );
-    if libc::ferror((*(*mdb).f).stream) != 0 {
-        libc::perror(c"read".as_ptr());
-        return 0;
+    let buf_slice = std::slice::from_raw_parts_mut(pg_buf as *mut u8, pg_size as usize);
+    // `fread` returns the number of bytes actually read (short read at EOF is
+    // NOT an error in C; same here). Loop to fill as much as possible.
+    let mut total: usize = 0;
+    while total < buf_slice.len() {
+        match stream.read(&mut buf_slice[total..]) {
+            Ok(0) => break, // EOF
+            Ok(n) => total += n,
+            Err(e) => {
+                eprintln!("read: {}", e);
+                return 0;
+            }
+        }
     }
-    libc::memset(
-        (pg_buf as *mut u8).add(len) as *mut c_void,
-        0,
-        (*(*mdb).fmt).pg_size as usize - len,
-    );
+    let len = total;
+    // Zero-pad any tail beyond the short read, matching the C version.
+    for b in &mut buf_slice[len..] {
+        *b = 0;
+    }
     /*
      * unencrypt the page if necessary.
      * it might make sense to cache the unencrypted data blocks?
      */
-    if pg != 0 && (*(*mdb).f).db_key != 0 {
-        let tmp_key_i: u32 = (*(*mdb).f).db_key ^ (pg as u32);
+    if pg != 0 && f.db_key != 0 {
+        let tmp_key_i: u32 = f.db_key ^ (pg as u32);
         let mut tmp_key: [u8; 4] = [
             (tmp_key_i & 0xFF) as u8,
             ((tmp_key_i >> 8) & 0xFF) as u8,
@@ -382,32 +456,20 @@ unsafe fn _mdb_read_pg(mdb: *mut MdbHandle, pg_buf: *mut c_void, pg: c_ulong) ->
             tmp_key.as_mut_ptr(),
             tmp_key.len() as guint32,
             pg_buf as *mut u8,
-            (*(*mdb).fmt).pg_size as guint32,
+            fmt.pg_size as guint32,
         );
     }
 
-    (*(*mdb).fmt).pg_size
+    fmt.pg_size
 }
 
 /// void mdb_swap_pgbuf(MdbHandle *mdb)
 pub unsafe fn mdb_swap_pgbuf(mdb: *mut MdbHandle) {
-    let mut tmpbuf: [u8; MDB_PGSIZE] = [0; MDB_PGSIZE];
-
-    libc::memcpy(
-        tmpbuf.as_mut_ptr() as *mut c_void,
-        (*mdb).pg_buf.as_ptr() as *const c_void,
-        MDB_PGSIZE,
-    );
-    libc::memcpy(
-        (*mdb).pg_buf.as_mut_ptr() as *mut c_void,
-        (*mdb).alt_pg_buf.as_ptr() as *const c_void,
-        MDB_PGSIZE,
-    );
-    libc::memcpy(
-        (*mdb).alt_pg_buf.as_mut_ptr() as *mut c_void,
-        tmpbuf.as_ptr() as *const c_void,
-        MDB_PGSIZE,
-    );
+    // Bind-once: `mdb` becomes a safe `&mut MdbHandle`. The two pg_buf arrays
+    // are `#[repr(C)]` fixed-size fields, so we can use `std::mem::swap` on
+    // them directly through the reference.
+    let mdb: &mut MdbHandle = &mut *mdb;
+    std::mem::swap(&mut mdb.pg_buf, &mut mdb.alt_pg_buf);
 }
 
 /// unsigned char mdb_get_byte(void *buf, int offset)
@@ -417,11 +479,12 @@ pub unsafe fn mdb_get_byte(buf: *mut c_void, offset: c_int) -> std::os::raw::c_u
 
 /// unsigned char mdb_pg_get_byte(MdbHandle *mdb, int offset)
 pub unsafe fn mdb_pg_get_byte(mdb: *mut MdbHandle, offset: c_int) -> std::os::raw::c_uchar {
-    if offset < 0 || (offset + 1) as isize > (*(*mdb).fmt).pg_size {
+    let mdb: &mut MdbHandle = &mut *mdb;
+    if offset < 0 || (offset + 1) as isize > (*mdb.fmt).pg_size {
         return -1i32 as std::os::raw::c_uchar;
     }
-    (*mdb).cur_pos += 1;
-    (*mdb).pg_buf[offset as usize]
+    mdb.cur_pos += 1;
+    mdb.pg_buf[offset as usize]
 }
 
 /// int mdb_get_int16(void *buf, int offset)
@@ -432,11 +495,12 @@ pub unsafe fn mdb_get_int16(buf: *mut c_void, offset: c_int) -> c_int {
 
 /// int mdb_pg_get_int16(MdbHandle *mdb, int offset)
 pub unsafe fn mdb_pg_get_int16(mdb: *mut MdbHandle, offset: c_int) -> c_int {
-    if offset < 0 || (offset + 2) as isize > (*(*mdb).fmt).pg_size {
+    let mdb: &mut MdbHandle = &mut *mdb;
+    if offset < 0 || (offset + 2) as isize > (*mdb.fmt).pg_size {
         return -1;
     }
-    (*mdb).cur_pos += 2;
-    mdb_get_int16((*mdb).pg_buf.as_mut_ptr() as *mut c_void, offset)
+    mdb.cur_pos += 2;
+    mdb_get_int16(mdb.pg_buf.as_mut_ptr() as *mut c_void, offset)
 }
 
 /// long mdb_get_int32_msb(void *buf, int offset)
@@ -459,11 +523,12 @@ pub unsafe fn mdb_get_int32(buf: *mut c_void, offset: c_int) -> std::os::raw::c_
 
 /// long mdb_pg_get_int32(MdbHandle *mdb, int offset)
 pub unsafe fn mdb_pg_get_int32(mdb: *mut MdbHandle, offset: c_int) -> std::os::raw::c_long {
-    if offset < 0 || (offset + 4) as isize > (*(*mdb).fmt).pg_size {
+    let mdb: &mut MdbHandle = &mut *mdb;
+    if offset < 0 || (offset + 4) as isize > (*mdb.fmt).pg_size {
         return -1;
     }
-    (*mdb).cur_pos += 4;
-    mdb_get_int32((*mdb).pg_buf.as_mut_ptr() as *mut c_void, offset)
+    mdb.cur_pos += 4;
+    mdb_get_int32(mdb.pg_buf.as_mut_ptr() as *mut c_void, offset)
 }
 
 /// float mdb_get_single(void *buf, int offset)
@@ -478,11 +543,12 @@ pub unsafe fn mdb_get_single(buf: *mut c_void, offset: c_int) -> f32 {
 
 /// float mdb_pg_get_single(MdbHandle *mdb, int offset)
 pub unsafe fn mdb_pg_get_single(mdb: *mut MdbHandle, offset: c_int) -> f32 {
-    if offset < 0 || (offset + 4) as isize > (*(*mdb).fmt).pg_size {
+    let mdb: &mut MdbHandle = &mut *mdb;
+    if offset < 0 || (offset + 4) as isize > (*mdb.fmt).pg_size {
         return -1.0;
     }
-    (*mdb).cur_pos += 4;
-    mdb_get_single((*mdb).pg_buf.as_mut_ptr() as *mut c_void, offset)
+    mdb.cur_pos += 4;
+    mdb_get_single(mdb.pg_buf.as_mut_ptr() as *mut c_void, offset)
 }
 
 /// double mdb_get_double(void *buf, int offset)
@@ -501,36 +567,27 @@ pub unsafe fn mdb_get_double(buf: *mut c_void, offset: c_int) -> f64 {
 
 /// double mdb_pg_get_double(MdbHandle *mdb, int offset)
 pub unsafe fn mdb_pg_get_double(mdb: *mut MdbHandle, offset: c_int) -> f64 {
-    if offset < 0 || (offset + 8) as isize > (*(*mdb).fmt).pg_size {
+    let mdb: &mut MdbHandle = &mut *mdb;
+    if offset < 0 || (offset + 8) as isize > (*mdb.fmt).pg_size {
         return -1.0;
     }
-    (*mdb).cur_pos += 8;
-    mdb_get_double((*mdb).pg_buf.as_mut_ptr() as *mut c_void, offset)
+    mdb.cur_pos += 8;
+    mdb_get_double(mdb.pg_buf.as_mut_ptr() as *mut c_void, offset)
 }
 
 /// int mdb_set_pos(MdbHandle *mdb, int pos)
 pub unsafe fn mdb_set_pos(mdb: *mut MdbHandle, pos: c_int) -> c_int {
-    if pos < 0 || pos as isize >= (*(*mdb).fmt).pg_size {
+    let mdb: &mut MdbHandle = &mut *mdb;
+    if pos < 0 || pos as isize >= (*mdb.fmt).pg_size {
         return 0;
     }
 
-    (*mdb).cur_pos = pos as std::os::raw::c_uint;
+    mdb.cur_pos = pos as std::os::raw::c_uint;
     pos
 }
 
 /// int mdb_get_pos(MdbHandle *mdb)
 pub unsafe fn mdb_get_pos(mdb: *mut MdbHandle) -> c_int {
-    (*mdb).cur_pos as c_int
+    (&*mdb).cur_pos as c_int
 }
 
-/* ------------------------------------------------------------------ */
-/* small libc helpers                                                  */
-/* ------------------------------------------------------------------ */
-
-#[inline]
-unsafe fn stderr_file() -> *mut libc_FILE {
-    extern "C" {
-        static mut stderr: *mut libc_FILE;
-    }
-    stderr
-}

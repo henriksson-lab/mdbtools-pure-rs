@@ -215,7 +215,7 @@ pub struct MdbStatistics {
 
 #[repr(C)]
 pub struct MdbFile {
-    pub stream: *mut libc_FILE,
+    pub stream: *mut MdbStream,
     pub writable: gboolean,
     pub jet_version: guint32,
     pub db_key: guint32,
@@ -446,5 +446,74 @@ pub struct MdbSarg {
     pub value: MdbAny,
 }
 
-/// `FILE` from the C standard library (so `libc::fopen`/`fread`/... line up).
-pub type libc_FILE = libc::FILE;
+/// Pure-Rust replacement for `libc::tm` (broken-down calendar time).
+///
+/// Mirrors the C `struct tm` layout for the prefix the crate actually uses
+/// (everything up to and including `tm_isdst`). Used by the date conversion
+/// helpers in `libmdb::data` and the SQL engine's strptime/gmtime emulations.
+///
+/// Defined here (rather than alongside the date routines) because it is part
+/// of the public conversion API.
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct Tm {
+    pub tm_sec: i32,
+    pub tm_min: i32,
+    pub tm_hour: i32,
+    pub tm_mday: i32,
+    pub tm_mon: i32,
+    pub tm_year: i32,
+    pub tm_wday: i32,
+    pub tm_yday: i32,
+    pub tm_isdst: i32,
+}
+
+/// Pure-Rust replacement for the C `FILE *` formerly stored in
+/// [`MdbFile::stream`]. Either a real OS file or an in-memory buffer.
+///
+/// `Read` / `Write` / `Seek` are implemented by delegating to the underlying
+/// variant. Writes against the in-memory variant fall through to the
+/// `Cursor<Box<[u8]>>` (which grows in place, bounded by the boxed slice).
+pub enum MdbStream {
+    File(std::fs::File),
+    Mem(std::io::Cursor<Box<[u8]>>),
+}
+
+impl std::io::Read for MdbStream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            MdbStream::File(f) => f.read(buf),
+            MdbStream::Mem(c) => c.read(buf),
+        }
+    }
+}
+
+impl std::io::Write for MdbStream {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            MdbStream::File(f) => f.write(buf),
+            MdbStream::Mem(c) => c.write(buf),
+        }
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            MdbStream::File(f) => f.flush(),
+            MdbStream::Mem(c) => c.flush(),
+        }
+    }
+}
+
+impl std::io::Seek for MdbStream {
+    fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+        match self {
+            MdbStream::File(f) => f.seek(pos),
+            MdbStream::Mem(c) => c.seek(pos),
+        }
+    }
+    fn stream_position(&mut self) -> std::io::Result<u64> {
+        match self {
+            MdbStream::File(f) => f.stream_position(),
+            MdbStream::Mem(c) => c.stream_position(),
+        }
+    }
+}

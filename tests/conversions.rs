@@ -51,7 +51,7 @@ unsafe fn open() -> *mut MdbHandle {
 #[test]
 fn test_tm_to_date_known_serial() {
     unsafe {
-        let mut t: libc::tm = std::mem::zeroed();
+        let mut t: Tm = Tm::default();
         t.tm_year = 1994 - 1900;
         t.tm_mon = 10; // November (0-based)
         t.tm_mday = 16;
@@ -88,7 +88,7 @@ fn test_date_round_trip() {
         ];
 
         for (yr, mon, mday, hour, min, sec) in cases {
-            let mut t: libc::tm = std::mem::zeroed();
+            let mut t: Tm = Tm::default();
             t.tm_year = yr - 1900;
             t.tm_mon = mon;
             t.tm_mday = mday;
@@ -99,7 +99,7 @@ fn test_date_round_trip() {
             let mut td: f64 = 0.0;
             mdb_tm_to_date(&mut t, &mut td);
 
-            let mut back: libc::tm = std::mem::zeroed();
+            let mut back: Tm = Tm::default();
             mdb_date_to_tm(td, &mut back);
 
             eprintln!(
@@ -130,14 +130,14 @@ fn test_date_round_trip() {
 #[test]
 fn test_date_leap_year_offset_is_faithful() {
     unsafe {
-        let mut t: libc::tm = std::mem::zeroed();
+        let mut t: Tm = Tm::default();
         t.tm_year = 1996 - 1900;
         t.tm_mon = 6; // July
         t.tm_mday = 4;
         let mut td: f64 = 0.0;
         mdb_tm_to_date(&mut t, &mut td);
 
-        let mut back: libc::tm = std::mem::zeroed();
+        let mut back: Tm = Tm::default();
         mdb_date_to_tm(td, &mut back);
         eprintln!(
             "leap-year 1996-07-04 round-trips to {}-{}-{}",
