@@ -1,6 +1,6 @@
 //! Translation of `src/libmdb/money.c`
 
-use crate::libmdb::data::take_cstr_to_string;
+use crate::libmdb::data::{take_cstr_to_string, take_cstr_to_vec};
 use crate::libmdb::fakeglib::g_malloc;
 use crate::mdbtools::*;
 use std::os::raw::c_char;
@@ -16,7 +16,7 @@ pub const MAX_NUMERIC_PRECISION: usize = 40;
 /// char *mdb_money_to_string(MdbHandle *mdb, int start)
 ///
 /// Returns: the allocated string that has received the value.
-pub unsafe fn mdb_money_to_string(mdb: *mut MdbHandle, start: i32) -> *mut c_char {
+pub unsafe fn mdb_money_to_string(mdb: *mut MdbHandle, start: i32) -> Vec<u8> {
     let mdb = &*mdb;
     let num_bytes: usize = 8;
     let scale = 4;
@@ -53,7 +53,7 @@ pub unsafe fn mdb_money_to_string(mdb: *mut MdbHandle, start: i32) -> *mut c_cha
         multiplier = [0; MAX_MONEY_PRECISION];
         multiply_byte(&mut multiplier, 256, &temp);
     }
-    array_to_string(&product, product.len(), scale, neg)
+    take_cstr_to_vec(array_to_string(&product, product.len(), scale, neg))
 }
 
 /// char *mdb_numeric_to_string(MdbHandle *mdb, int start, int scale, int prec)
@@ -62,7 +62,7 @@ pub unsafe fn mdb_numeric_to_string(
     start: i32,
     _scale: i32,
     prec: i32,
-) -> *mut c_char {
+) -> Vec<u8> {
     let mdb = &*mdb;
     let num_bytes: usize = 16;
     let mut neg = false;
@@ -89,7 +89,7 @@ pub unsafe fn mdb_numeric_to_string(
         multiplier = [0; MAX_NUMERIC_PRECISION];
         multiply_byte(&mut multiplier, 256, &temp);
     }
-    array_to_string(&product, product.len(), prec as u32, neg)
+    take_cstr_to_vec(array_to_string(&product, product.len(), prec as u32, neg))
 }
 
 /// static int multiply_byte(unsigned char *product, int num, unsigned char *multiplier, size_t len)
@@ -173,11 +173,11 @@ unsafe fn array_to_string(array: &[u8], len: usize, scale: u32, neg: bool) -> *m
 /// Like `mdb_money_to_string`, but returns the formatted text as an owned
 /// Rust `String`. No `g_free` needed.
 pub unsafe fn mdb_money_string(mdb: *mut MdbHandle, start: i32) -> String {
-    take_cstr_to_string(mdb_money_to_string(mdb, start))
+    String::from_utf8_lossy(&mdb_money_to_string(mdb, start)).into_owned()
 }
 
 /// Like `mdb_numeric_to_string`, but returns the formatted text as an owned
 /// Rust `String`. No `g_free` needed.
 pub unsafe fn mdb_numeric_string(mdb: *mut MdbHandle, start: i32, scale: i32, prec: i32) -> String {
-    take_cstr_to_string(mdb_numeric_to_string(mdb, start, scale, prec))
+    String::from_utf8_lossy(&mdb_numeric_to_string(mdb, start, scale, prec)).into_owned()
 }

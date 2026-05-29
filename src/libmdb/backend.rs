@@ -88,26 +88,9 @@ fn opt_cstr_ptr(s: Option<&'static CStr>) -> *const c_char {
 /* local helpers (built on top of fakeglib / std)                      */
 /* ------------------------------------------------------------------ */
 
-/// g_str_hash callback
-unsafe extern "C" fn g_str_hash(v: gconstpointer) -> u32 {
-    /* glib's djb2-ish hash */
-    let mut p = v as *const u8;
-    let mut h: u32 = 5381;
-    while *p != 0 {
-        h = h.wrapping_mul(33).wrapping_add(*p as u32);
-        p = p.add(1);
-    }
-    h
-}
-
 /// `strcasecmp(s1, s2)` — case-insensitive ASCII equality.
 fn g_ascii_str_eq_ignore_case(s1: &[u8], s2: &[u8]) -> bool {
     s1.eq_ignore_ascii_case(s2)
-}
-
-/// `strcmp` for NUL-terminated C strings.
-fn cstr_eq(a: &[u8], b: &[u8]) -> bool {
-    a == b
 }
 
 /// `strncmp` over the first `n` bytes of two byte strings, with
@@ -936,132 +919,97 @@ pub enum BackendEnum {
     MDB_BACKEND_SQLITE,
 }
 
-/// static void mdb_drop_backend(gpointer key, gpointer value, gpointer data)
-unsafe extern "C" fn mdb_drop_backend(_key: gpointer, value: gpointer, _data: gpointer) {
-    let backend = value as *mut MdbBackend;
-    if !backend.is_null() {
-        // backends are allocated via `Box::into_raw` in
-        // `mdbi_register_backend2`, so reclaim them with `Box::from_raw`.
-        drop(Box::from_raw(backend));
-    }
+/// `normalise_case` impl: pass the name through unchanged.
+fn passthrough_unchanged(s: &[u8]) -> Vec<u8> {
+    s.to_vec()
 }
 
-/// static c_char *passthrough_unchanged(const c_char *str)
-unsafe extern "C" fn passthrough_unchanged(str_: *const c_char) -> *mut c_char {
-    str_ as *mut c_char
+/// `normalise_case` impl: ASCII-lowercase the name (matches the project's
+/// `g_utf8_strdown` ASCII-range fold).
+fn to_lower_case(s: &[u8]) -> Vec<u8> {
+    s.to_ascii_lowercase()
 }
 
-/// static c_char *to_lower_case(const c_char *str)
-unsafe extern "C" fn to_lower_case(str_: *const c_char) -> *mut c_char {
-    g_utf8_strdown(str_, -1)
-}
-
-/// c_char *mdb_normalise_and_replace(MdbHandle *mdb, c_char **str)
-pub unsafe fn mdb_normalise_and_replace(
-    mdb: *mut MdbHandle,
-    str_: *mut *mut c_char,
-) -> *mut c_char {
+/// Apply the active backend's case-normalisation to `s`, returning the result.
+pub unsafe fn mdb_normalise_and_replace(mdb: *mut MdbHandle, s: Vec<u8>) -> Vec<u8> {
     let normalise_case = (*(*mdb).default_backend).normalise_case.unwrap();
-    let normalised_str = normalise_case(*str_);
-    if normalised_str != *str_ {
-        /* Free and replace the old string only and only if a new string was created at a different memory location
-         * so that we can account for the case where strings a just passed through unchanged.
-         */
-        g_free(*str_ as *mut c_void);
-        *str_ = normalised_str;
-    }
-    *str_
+    normalise_case(&s)
 }
 
-/// static c_char* quote_generic(const c_char *value, c_char quote_char, c_char escape_char)
-unsafe fn quote_generic(
-    mut value: *const c_char,
-    quote_char: c_char,
-    escape_char: c_char,
-) -> *mut c_char {
-    let result = g_malloc(1 + 4 * c_str_bytes(value).len() + 2) as *mut c_char; // worst case scenario
-    let mut pr = result;
-
-    *pr = quote_char;
-    pr = pr.add(1);
-    loop {
-        let c = *(value as *const u8);
-        value = value.add(1);
-        if c == 0 {
-            break;
-        }
+/// Quote `value`, wrapping it in `quote_char` and doubling any embedded
+/// `quote_char` with `escape_char`; control bytes (<32) become `\NNN` octal.
+fn quote_generic(value: &[u8], quote_char: u8, escape_char: u8) -> Vec<u8> {
+    let mut out = Vec::with_capacity(value.len() + 2);
+    out.push(quote_char);
+    for &c in value {
         if c < 32 {
-            // emit '\\NNN' (3 octal digits) + NUL like `sprintf("\\%03o", c)`.
-            *pr = b'\\' as c_char;
-            *pr.add(1) = (b'0' + ((c >> 6) & 0x7)) as c_char;
-            *pr.add(2) = (b'0' + ((c >> 3) & 0x7)) as c_char;
-            *pr.add(3) = (b'0' + (c & 0x7)) as c_char;
-            *pr.add(4) = 0;
-            pr = pr.add(4);
-            continue;
-        } else if c == quote_char as u8 {
-            *pr = escape_char;
-            pr = pr.add(1);
+            // `sprintf("\\%03o", c)` — backslash + 3 octal digits.
+            out.push(b'\\');
+            out.push(b'0' + ((c >> 6) & 0x7));
+            out.push(b'0' + ((c >> 3) & 0x7));
+            out.push(b'0' + (c & 0x7));
+        } else {
+            if c == quote_char {
+                out.push(escape_char);
+            }
+            out.push(c);
         }
-        *pr = c as c_char;
-        pr = pr.add(1);
     }
-    *pr = quote_char;
-    pr = pr.add(1);
-    *pr = b'\0' as c_char;
-    pr = pr.add(1);
-    let _ = pr;
-    result
+    out.push(quote_char);
+    out
 }
 
-/// static c_char* quote_schema_name_bracket_merge(const c_char* schema, const c_char *name)
-unsafe extern "C" fn quote_schema_name_bracket_merge(
-    schema: *const c_char,
-    name: *const c_char,
-) -> *mut c_char {
-    if !schema.is_null() {
-        g_strconcat(
-            c"[".as_ptr(),
-            &[schema, c"_".as_ptr(), name, c"]".as_ptr(), ptr::null()],
-        )
-    } else {
-        g_strconcat(c"[".as_ptr(), &[name, c"]".as_ptr(), ptr::null()])
+/// `quote_schema_name` impl: `[schema_name]` (bracket-merged).
+fn quote_schema_name_bracket_merge(schema: Option<&[u8]>, name: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.push(b'[');
+    if let Some(s) = schema {
+        out.extend_from_slice(s);
+        out.push(b'_');
+    }
+    out.extend_from_slice(name);
+    out.push(b']');
+    out
+}
+
+/// `quote_schema_name` impl: `"schema"."name"` (double-quoted).
+fn quote_schema_name_dquote(schema: Option<&[u8]>, name: &[u8]) -> Vec<u8> {
+    match schema {
+        Some(s) => {
+            let mut out = quote_generic(s, b'"', b'"');
+            out.push(b'.');
+            out.extend_from_slice(&quote_generic(name, b'"', b'"'));
+            out
+        }
+        None => quote_generic(name, b'"', b'"'),
     }
 }
 
-/// static c_char* quote_schema_name_dquote(const c_char* schema, const c_char *name)
-unsafe extern "C" fn quote_schema_name_dquote(
-    schema: *const c_char,
-    name: *const c_char,
-) -> *mut c_char {
-    if !schema.is_null() {
-        let frag1 = quote_generic(schema, b'"' as c_char, b'"' as c_char);
-        let frag2 = quote_generic(name, b'"' as c_char, b'"' as c_char);
-        let result = g_strconcat(frag1, &[c".".as_ptr(), frag2 as *const c_char, ptr::null()]);
-        g_free(frag1 as *mut c_void);
-        g_free(frag2 as *mut c_void);
-        return result;
+/// `quote_schema_name` impl: `` `schema_name` `` (back-quoted, merged).
+fn quote_schema_name_rquotes_merge(schema: Option<&[u8]>, name: &[u8]) -> Vec<u8> {
+    match schema {
+        Some(s) => {
+            let mut combined = s.to_vec();
+            combined.push(b'_');
+            combined.extend_from_slice(name);
+            quote_generic(&combined, b'`', b'`')
+        }
+        None => quote_generic(name, b'`', b'`'),
     }
-    quote_generic(name, b'"' as c_char, b'"' as c_char)
 }
 
-/// static c_char* quote_schema_name_rquotes_merge(const c_char* schema, const c_char *name)
-unsafe extern "C" fn quote_schema_name_rquotes_merge(
-    schema: *const c_char,
-    name: *const c_char,
-) -> *mut c_char {
-    if !schema.is_null() {
-        let combined = g_strconcat(schema, &[c"_".as_ptr(), name, ptr::null()]);
-        let result = quote_generic(combined, b'`' as c_char, b'`' as c_char);
-        g_free(combined as *mut c_void);
-        return result;
-    }
-    quote_generic(name, b'`' as c_char, b'`' as c_char)
+/// Quote `value` with single quotes (for SQL string literals).
+fn quote_with_squotes(value: &[u8]) -> Vec<u8> {
+    quote_generic(value, b'\'', b'\'')
 }
 
-/// static c_char* quote_with_squotes(const c_char* value)
-unsafe fn quote_with_squotes(value: *const c_char) -> *mut c_char {
-    quote_generic(value, b'\'' as c_char, b'\'' as c_char)
+/// Copy owned bytes into a `g_malloc`'d NUL-terminated `*mut c_char` so the
+/// existing `g_strconcat`-based SQL assembly can consume them. Caller frees.
+unsafe fn vec_to_cstr(v: Vec<u8>) -> *mut c_char {
+    let p = g_malloc(v.len() + 1) as *mut c_char;
+    std::ptr::copy_nonoverlapping(v.as_ptr(), p as *mut u8, v.len());
+    *p.add(v.len()) = 0;
+    p
 }
 
 /// const MdbBackendType* mdb_get_colbacktype(const MdbColumn *col)
@@ -1300,11 +1248,6 @@ pub unsafe fn mdb_init_backends(mdb: *mut MdbHandle) {
     );
 }
 
-/// g_str_equal callback wrapper matching GEqualFunc signature
-unsafe extern "C" fn g_str_equal_g(a: gconstpointer, b: gconstpointer) -> i32 {
-    g_str_equal(a, b)
-}
-
 /// MdbBackend *mdbi_register_backend2(...)
 pub unsafe fn mdbi_register_backend2(
     mdb: *mut MdbHandle,
@@ -1325,8 +1268,8 @@ pub unsafe fn mdbi_register_backend2(
     per_column_comment_statement: Option<&'static CStr>,
     table_comment_statement: Option<&'static CStr>,
     per_table_comment_statement: Option<&'static CStr>,
-    quote_schema_name: Option<unsafe extern "C" fn(*const c_char, *const c_char) -> *mut c_char>,
-    normalise_case: Option<unsafe extern "C" fn(*const c_char) -> *mut c_char>,
+    quote_schema_name: QuoteSchemaNameFunc,
+    normalise_case: NormaliseCaseFunc,
 ) -> *mut MdbBackend {
     // Use Box::into_raw so the reference fields are properly initialised
     // (zeroed allocation would produce invalid null references).
@@ -1375,7 +1318,7 @@ pub unsafe fn mdb_register_backend(
     per_column_comment_statement: Option<&'static CStr>,
     table_comment_statement: Option<&'static CStr>,
     per_table_comment_statement: Option<&'static CStr>,
-    quote_schema_name: Option<unsafe extern "C" fn(*const c_char, *const c_char) -> *mut c_char>,
+    quote_schema_name: QuoteSchemaNameFunc,
 ) {
     mdbi_register_backend2(
         mdb,
@@ -1511,15 +1454,13 @@ unsafe fn mdb_print_pk_if_sqlite(outfile: &mut dyn Write, table: *mut MdbTableDe
                     let _ = write!(outfile, ", ");
                 }
                 let col = mdb_column(&t.columns, (idx_ref.key_col_num[j as usize] - 1) as usize);
-                let mut quoted_name = quote_schema_name(ptr::null(), (*col).name().as_ptr());
-                quoted_name = mdb_normalise_and_replace(mdb, &mut quoted_name);
-                write_cstr(outfile, quoted_name);
+                let quoted_name =
+                    mdb_normalise_and_replace(mdb, quote_schema_name(None, (*col).name().to_bytes()));
+                let _ = outfile.write_all(&quoted_name);
                 if idx_ref.index_type != 1 && idx_ref.key_col_order[j as usize] != 0 {
                     /* no DESC for primary keys */
                     let _ = write!(outfile, " DESC");
                 }
-
-                g_free(quoted_name as *mut c_void);
             }
             let _ = writeln!(outfile, ")");
         }
@@ -1560,9 +1501,13 @@ unsafe fn mdb_print_indexes(
 
     let quote_schema_name = (*(*mdb).default_backend).quote_schema_name.unwrap();
     let normalise_case = (*(*mdb).default_backend).normalise_case.unwrap();
+    let ns: Option<&[u8]> = if dbnamespace.is_null() {
+        None
+    } else {
+        Some(c_str_bytes(dbnamespace))
+    };
     let t = &*table;
-    let mut quoted_table_name = quote_schema_name(dbnamespace, t.name().as_ptr());
-    quoted_table_name = normalise_case(quoted_table_name);
+    let quoted_table_name = normalise_case(&quote_schema_name(ns, t.name().to_bytes()));
 
     for i in 0..t.num_idxs {
         let idx = mdb_index(&t.indices, i as usize);
@@ -1576,33 +1521,27 @@ unsafe fn mdb_print_indexes(
         }
 
         let index_name = mdb_get_index_name(backend, table, idx);
-        let mut quoted_name = match backend {
-            x if x == MDB_BACKEND_POSTGRES => {
-                /* PostgreSQL index and constraint names are
-                 * never namespaced in DDL (they are always
-                 * created in same namespace as table), so
-                 * omit namespace.
-                 */
-                quote_schema_name(ptr::null(), index_name)
-            }
-            _ => quote_schema_name(dbnamespace, index_name),
+        let quoted_name = match backend {
+            // PostgreSQL index/constraint names are never namespaced in DDL.
+            x if x == MDB_BACKEND_POSTGRES => quote_schema_name(None, c_str_bytes(index_name)),
+            _ => quote_schema_name(ns, c_str_bytes(index_name)),
         };
-
-        quoted_name = mdb_normalise_and_replace(mdb, &mut quoted_name);
+        let quoted_name = mdb_normalise_and_replace(mdb, quoted_name);
         if idx_ref.num_keys == 0 {
-            let qn = String::from_utf8_lossy(c_str_bytes(quoted_name));
+            let qn = String::from_utf8_lossy(&quoted_name);
             let _ = writeln!(
                 outfile,
                 "-- WARNING: found no keys for index {} - ignored",
                 qn
             );
+            g_free(index_name as *mut c_void);
             continue;
         }
         if idx_ref.index_type == 1 {
             match backend {
                 x if x == MDB_BACKEND_ORACLE || x == MDB_BACKEND_POSTGRES => {
-                    let qt = String::from_utf8_lossy(c_str_bytes(quoted_table_name));
-                    let qn = String::from_utf8_lossy(c_str_bytes(quoted_name));
+                    let qt = String::from_utf8_lossy(&quoted_table_name);
+                    let qn = String::from_utf8_lossy(&quoted_name);
                     let _ = write!(
                         outfile,
                         "ALTER TABLE {} ADD CONSTRAINT {} PRIMARY KEY (",
@@ -1610,7 +1549,7 @@ unsafe fn mdb_print_indexes(
                     );
                 }
                 x if x == MDB_BACKEND_MYSQL => {
-                    let qt = String::from_utf8_lossy(c_str_bytes(quoted_table_name));
+                    let qt = String::from_utf8_lossy(&quoted_table_name);
                     let _ = write!(outfile, "ALTER TABLE {} ADD PRIMARY KEY (", qt);
                 }
                 _ => {}
@@ -1625,23 +1564,22 @@ unsafe fn mdb_print_indexes(
                     if idx_ref.flags as i32 & MDB_IDX_UNIQUE != 0 {
                         let _ = write!(outfile, " UNIQUE");
                     }
-                    let qn = String::from_utf8_lossy(c_str_bytes(quoted_name));
-                    let qt = String::from_utf8_lossy(c_str_bytes(quoted_table_name));
+                    let qn = String::from_utf8_lossy(&quoted_name);
+                    let qt = String::from_utf8_lossy(&quoted_table_name);
                     let _ = write!(outfile, " INDEX {} ON {} (", qn, qt);
                 }
                 x if x == MDB_BACKEND_MYSQL => {
-                    let qt = String::from_utf8_lossy(c_str_bytes(quoted_table_name));
+                    let qt = String::from_utf8_lossy(&quoted_table_name);
                     let _ = write!(outfile, "ALTER TABLE {} ADD", qt);
                     if idx_ref.flags as i32 & MDB_IDX_UNIQUE != 0 {
                         let _ = write!(outfile, " UNIQUE");
                     }
-                    let qn = String::from_utf8_lossy(c_str_bytes(quoted_name));
+                    let qn = String::from_utf8_lossy(&quoted_name);
                     let _ = write!(outfile, " INDEX {} (", qn);
                 }
                 _ => {}
             }
         }
-        g_free(quoted_name as *mut c_void);
         g_free(index_name as *mut c_void);
 
         for j in 0..idx_ref.num_keys {
@@ -1649,21 +1587,17 @@ unsafe fn mdb_print_indexes(
                 let _ = write!(outfile, ", ");
             }
             let col = mdb_column(&t.columns, (idx_ref.key_col_num[j as usize] - 1) as usize);
-            let mut quoted_name = quote_schema_name(ptr::null(), (*col).name().as_ptr());
-            quoted_name = mdb_normalise_and_replace(mdb, &mut quoted_name);
-            write_cstr(outfile, quoted_name);
+            let quoted_name =
+                mdb_normalise_and_replace(mdb, quote_schema_name(None, (*col).name().to_bytes()));
+            let _ = outfile.write_all(&quoted_name);
             if idx_ref.index_type != 1 && idx_ref.key_col_order[j as usize] != 0 {
                 /* no DESC for primary keys */
                 let _ = write!(outfile, " DESC");
             }
-
-            g_free(quoted_name as *mut c_void);
         }
         let _ = writeln!(outfile, ");");
     }
     let _ = writeln!(outfile);
-
-    g_free(quoted_table_name as *mut c_void);
 }
 
 /// static char *mdb_get_relationships(MdbHandle *mdb, const c_char *dbnamespace, const char* tablename)
@@ -1767,8 +1701,13 @@ unsafe fn mdb_get_relationships(
     }
 
     let quote_schema_name = (*(*mdb).default_backend).quote_schema_name.unwrap();
-    let quoted_table_1 = quote_schema_name(dbnamespace, *bound.add(1));
-    let quoted_table_2 = quote_schema_name(dbnamespace, *bound.add(3));
+    let ns: Option<&[u8]> = if dbnamespace.is_null() {
+        None
+    } else {
+        Some(c_str_bytes(dbnamespace))
+    };
+    let quoted_table_1 = vec_to_cstr(quote_schema_name(ns, c_str_bytes(*bound.add(1))));
+    let quoted_table_2 = vec_to_cstr(quote_schema_name(ns, c_str_bytes(*bound.add(3))));
     grbit = {
         // Lenient atoi-like parse (matches libc::atoi semantics on garbage).
         let mut p = *bound.add(4) as *const u8;
@@ -1817,22 +1756,26 @@ unsafe fn mdb_get_relationships(
              * omit namespace.  Nor should column names
              * be namespaced.
              */
-            quoted_constraint_name = quote_schema_name(ptr::null(), constraint_name);
-            quoted_constraint_name = mdb_normalise_and_replace(mdb, &mut quoted_constraint_name);
-            let mut qc1 = quote_schema_name(ptr::null(), *bound.add(0));
-            qc1 = mdb_normalise_and_replace(mdb, &mut qc1);
-            quoted_column_1 = qc1;
-            let mut qc2 = quote_schema_name(ptr::null(), *bound.add(2));
-            qc2 = mdb_normalise_and_replace(mdb, &mut qc2);
-            quoted_column_2 = qc2;
+            quoted_constraint_name = vec_to_cstr(mdb_normalise_and_replace(
+                mdb,
+                quote_schema_name(None, c_str_bytes(constraint_name)),
+            ));
+            quoted_column_1 = vec_to_cstr(mdb_normalise_and_replace(
+                mdb,
+                quote_schema_name(None, c_str_bytes(*bound.add(0))),
+            ));
+            quoted_column_2 = vec_to_cstr(mdb_normalise_and_replace(
+                mdb,
+                quote_schema_name(None, c_str_bytes(*bound.add(2))),
+            ));
         }
         _ => {
             /* Other databases, namespace constraint and
              * column names.
              */
-            quoted_constraint_name = quote_schema_name(dbnamespace, constraint_name);
-            quoted_column_1 = quote_schema_name(dbnamespace, *bound.add(0));
-            quoted_column_2 = quote_schema_name(dbnamespace, *bound.add(2));
+            quoted_constraint_name = vec_to_cstr(quote_schema_name(ns, c_str_bytes(constraint_name)));
+            quoted_column_1 = vec_to_cstr(quote_schema_name(ns, c_str_bytes(*bound.add(0))));
+            quoted_column_2 = vec_to_cstr(quote_schema_name(ns, c_str_bytes(*bound.add(2))));
         }
     }
     g_free(constraint_name as *mut c_void);
@@ -1971,10 +1914,16 @@ unsafe fn generate_table_schema(
     let mut col: *mut MdbColumn;
     let mut quoted_name: *mut c_char;
     let backend_ptr: *const MdbBackend = (*mdb).default_backend;
+    let ns: Option<&[u8]> = if dbnamespace.is_null() {
+        None
+    } else {
+        Some(c_str_bytes(dbnamespace))
+    };
 
-    let mut quoted_table_name =
-        ((*backend_ptr).quote_schema_name.unwrap())(dbnamespace, entry_ref.name().as_ptr());
-    quoted_table_name = mdb_normalise_and_replace(mdb, &mut quoted_table_name);
+    let quoted_table_name = vec_to_cstr(mdb_normalise_and_replace(
+        mdb,
+        ((*backend_ptr).quote_schema_name.unwrap())(ns, entry_ref.name().to_bytes()),
+    ));
 
     /* drop the table if it exists */
     if export_options & MDB_SHEXP_DROPTABLE as u32 != 0 {
@@ -2010,8 +1959,10 @@ unsafe fn generate_table_schema(
         col = mdb_column(columns, i as usize);
         let c = &*col;
 
-        quoted_name = ((*backend_ptr).quote_schema_name.unwrap())(ptr::null(), c.name().as_ptr());
-        quoted_name = mdb_normalise_and_replace(mdb, &mut quoted_name);
+        quoted_name = vec_to_cstr(mdb_normalise_and_replace(
+            mdb,
+            ((*backend_ptr).quote_schema_name.unwrap())(None, c.name().to_bytes()),
+        ));
         let qn = String::from_utf8_lossy(c_str_bytes(quoted_name));
         let tp = mdb_get_colbacktype_string(col);
         let tp_s = if tp.is_null() {
@@ -2040,7 +1991,7 @@ unsafe fn generate_table_schema(
         {
             let pv = mdb_col_get_prop(col, c"Description".as_ptr());
             if !pv.is_null() {
-                let comment = quote_with_squotes(pv);
+                let comment = vec_to_cstr(quote_with_squotes(c_str_bytes(pv)));
                 let _ = write!(outfile, " ");
                 write_cprintf_args(
                     outfile,
@@ -2084,9 +2035,8 @@ unsafe fn generate_table_schema(
                             def_len - 2,
                         );
                         *output_default.add(def_len - 2) = 0;
-                        let output_default_escaped = quote_with_squotes(output_default);
-                        write_cstr(outfile, output_default_escaped);
-                        g_free(output_default_escaped as *mut c_void);
+                        let output_default_escaped = quote_with_squotes(c_str_bytes(output_default));
+                        let _ = outfile.write_all(&output_default_escaped);
                         g_free(output_default as *mut c_void);
                     } else if c_str_bytes(defval) == b"Yes" {
                         let _ = write!(outfile, "TRUE");
@@ -2127,7 +2077,7 @@ unsafe fn generate_table_schema(
     {
         let pv = mdb_table_get_prop(table, c"Description".as_ptr());
         if !pv.is_null() {
-            let comment = quote_with_squotes(pv);
+            let comment = vec_to_cstr(quote_with_squotes(c_str_bytes(pv)));
             let _ = write!(outfile, " ");
             write_cprintf_args(
                 outfile,
@@ -2148,8 +2098,10 @@ unsafe fn generate_table_schema(
             continue;
         }
 
-        quoted_name = ((*backend_ptr).quote_schema_name.unwrap())(ptr::null(), c.name().as_ptr());
-        quoted_name = mdb_normalise_and_replace(mdb, &mut quoted_name);
+        quoted_name = vec_to_cstr(mdb_normalise_and_replace(
+            mdb,
+            ((*backend_ptr).quote_schema_name.unwrap())(None, c.name().to_bytes()),
+        ));
 
         if export_options & MDB_SHEXP_CST_NOTEMPTY as u32 != 0 {
             let pv = mdb_col_get_prop(col, c"AllowZeroLength".as_ptr());
@@ -2167,7 +2119,7 @@ unsafe fn generate_table_schema(
         {
             let pv = mdb_col_get_prop(col, c"Description".as_ptr());
             if !pv.is_null() {
-                let comment = quote_with_squotes(pv);
+                let comment = vec_to_cstr(quote_with_squotes(c_str_bytes(pv)));
                 write_cprintf_args(
                     outfile,
                     opt_cstr_ptr((*backend_ptr).column_comment_statement),
@@ -2186,7 +2138,7 @@ unsafe fn generate_table_schema(
     {
         let prop_value = mdb_table_get_prop(table, c"Description".as_ptr());
         if !prop_value.is_null() {
-            let comment = quote_with_squotes(prop_value);
+            let comment = vec_to_cstr(quote_with_squotes(c_str_bytes(prop_value)));
             write_cprintf_args(
                 outfile,
                 opt_cstr_ptr((*backend_ptr).table_comment_statement),

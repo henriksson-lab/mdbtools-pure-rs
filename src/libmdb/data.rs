@@ -374,7 +374,7 @@ unsafe fn mdb_xfer_bound_data(
         if len == 0 {
             *((*col).bind_ptr as *mut c_char) = 0;
         } else {
-            let str_: *mut c_char;
+            let str_: Vec<u8>;
             let pg_buf = (*mdb).pg_buf.as_mut_ptr() as *mut c_void;
             let col_type = (*col).col_type;
             if col_type == MDB_NUMERIC {
@@ -389,13 +389,7 @@ unsafe fn mdb_xfer_bound_data(
                 str_ = mdb_col_to_string(mdb, pg_buf, start, col_type, len);
             }
             let dst = std::slice::from_raw_parts_mut((*col).bind_ptr as *mut u8, (*mdb).bind_size);
-            let src = if str_.is_null() {
-                None
-            } else {
-                Some(c_str_bytes(str_))
-            };
-            copy_cstr_into(dst, src);
-            g_free(str_ as *mut c_void);
+            copy_cstr_into(dst, Some(&str_));
         }
         ret = c_str_bytes((*col).bind_ptr as *const c_char).len() as i32;
         if !(*col).len_ptr.is_null() {
@@ -1206,7 +1200,7 @@ unsafe fn mdb_date_to_string(
     _fmt: *const c_char,
     buf: *mut c_void,
     start: i32,
-) -> *mut c_char {
+) -> Vec<u8> {
     let mut t: Tm = Tm::default();
     let mdb_ref = &*mdb;
     let bind_size = mdb_ref.bind_size;
@@ -1217,7 +1211,7 @@ unsafe fn mdb_date_to_string(
 
     rust_strftime(text, bind_size, mdb_ref.date_fmt().as_ptr(), &t);
 
-    text
+    take_cstr_to_vec(text)
 }
 
 /// Pure-Rust replacement for the small `strftime` subset the crate uses.
@@ -1322,7 +1316,7 @@ unsafe fn rust_strftime(text: *mut c_char, max: usize, fmt: *const c_char, t: &T
 }
 
 /// char *mdb_uuid_to_string(const void *buf, int pos)
-pub unsafe fn mdb_uuid_to_string(buf: *const c_void, pos: i32) -> *mut c_char {
+pub unsafe fn mdb_uuid_to_string(buf: *const c_void, pos: i32) -> Vec<u8> {
     mdb_uuid_to_string_fmt(buf, pos, MdbUuidFormat::MDB_BRACES_4_2_2_8)
 }
 
@@ -1331,7 +1325,7 @@ pub unsafe fn mdb_uuid_to_string_fmt(
     buf: *const c_void,
     pos: i32,
     format: MdbUuidFormat,
-) -> *mut c_char {
+) -> Vec<u8> {
     let kkd = buf as *const u8;
     let p = pos as usize;
     // The byte order matches the original C source: the first three groups
@@ -1368,7 +1362,7 @@ pub unsafe fn mdb_uuid_to_string_fmt(
     let out = g_malloc(n + 1) as *mut c_char;
     std::ptr::copy_nonoverlapping(s.as_ptr(), out as *mut u8, n);
     *out.add(n) = 0;
-    out
+    take_cstr_to_vec(out)
 }
 
 /// char *mdb_col_to_string(MdbHandle *mdb, void *buf, int start, int datatype, int size)
@@ -1378,7 +1372,7 @@ pub unsafe fn mdb_col_to_string(
     start: i32,
     datatype: i32,
     size: i32,
-) -> *mut c_char {
+) -> Vec<u8> {
     let mut text: *mut c_char = std::ptr::null_mut();
     let tf: f32;
     let td: f64;
@@ -1450,16 +1444,16 @@ pub unsafe fn mdb_col_to_string(
             }
         }
         x if x == MDB_DATETIME => {
-            text = mdb_date_to_string(mdb, (*mdb).date_fmt().as_ptr(), buf, start);
+            return mdb_date_to_string(mdb, (*mdb).date_fmt().as_ptr(), buf, start);
         }
         x if x == MDB_MEMO => {
             text = mdb_memo_to_string(mdb, start, size);
         }
         x if x == MDB_MONEY => {
-            text = mdb_money_to_string(mdb, start);
+            return mdb_money_to_string(mdb, start);
         }
         x if x == MDB_REPID => {
-            text = mdb_uuid_to_string_fmt(buf, start, (*mdb).repid_fmt);
+            return mdb_uuid_to_string_fmt(buf, start, (*mdb).repid_fmt);
         }
         _ => {
             /* shouldn't happen.  bools are handled specially
@@ -1471,7 +1465,7 @@ pub unsafe fn mdb_col_to_string(
             text = g_strdup(c"".as_ptr());
         }
     }
-    text
+    take_cstr_to_vec(text)
 }
 
 /// Take ownership of a C string allocated by `g_malloc`, return it as an owned
@@ -1486,6 +1480,17 @@ pub(crate) unsafe fn take_cstr_to_string(p: *mut c_char) -> String {
     s
 }
 
+/// Take ownership of a `g_malloc`'d C string, return its bytes (no trailing
+/// NUL) as an owned `Vec<u8>`, and free the original. Null → empty vec.
+pub(crate) unsafe fn take_cstr_to_vec(p: *mut c_char) -> Vec<u8> {
+    if p.is_null() {
+        return Vec::new();
+    }
+    let v = c_str_bytes(p).to_vec();
+    g_free(p as *mut c_void);
+    v
+}
+
 /// Like `mdb_col_to_string`, but returns the formatted text as an owned Rust
 /// `String`. No `g_free` needed.
 pub unsafe fn mdb_col_string(
@@ -1495,19 +1500,19 @@ pub unsafe fn mdb_col_string(
     datatype: i32,
     size: i32,
 ) -> String {
-    take_cstr_to_string(mdb_col_to_string(mdb, buf, start, datatype, size))
+    String::from_utf8_lossy(&mdb_col_to_string(mdb, buf, start, datatype, size)).into_owned()
 }
 
 /// Like `mdb_uuid_to_string`, but returns the formatted text as an owned Rust
 /// `String`. No `g_free` needed.
 pub unsafe fn mdb_uuid_string(buf: *const c_void, pos: i32) -> String {
-    take_cstr_to_string(mdb_uuid_to_string(buf, pos))
+    String::from_utf8_lossy(&mdb_uuid_to_string(buf, pos)).into_owned()
 }
 
 /// Like `mdb_uuid_to_string_fmt`, but returns the formatted text as an owned
 /// Rust `String`. No `g_free` needed.
 pub unsafe fn mdb_uuid_string_fmt(buf: *const c_void, pos: i32, format: MdbUuidFormat) -> String {
-    take_cstr_to_string(mdb_uuid_to_string_fmt(buf, pos, format))
+    String::from_utf8_lossy(&mdb_uuid_to_string_fmt(buf, pos, format)).into_owned()
 }
 
 /// int mdb_col_disp_size(MdbColumn *col)

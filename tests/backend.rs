@@ -362,27 +362,15 @@ fn test_normalise_and_replace() {
         assert!(!mdb.is_null());
         let _ = mdb_read_catalog(mdb, MDB_TABLE);
 
-        // access -> passthrough_unchanged: same pointer returned, content intact.
+        // access -> passthrough_unchanged: bytes returned unchanged.
         set_backend(mdb, "access");
-        let mut s = g_strdup(c"MixedCase".as_ptr());
-        let orig = s;
-        let r = mdb_normalise_and_replace(mdb, &mut s);
-        assert_eq!(r, orig, "access normalise should pass the pointer through");
-        assert_eq!(s, orig, "access normalise should not replace the string");
-        assert_eq!(cstr(s), "MixedCase");
-        g_free(s as *mut c_void);
+        let r = mdb_normalise_and_replace(mdb, b"MixedCase".to_vec());
+        assert_eq!(r, b"MixedCase", "access normalise should pass through unchanged");
 
-        // postgres -> to_lower_case: new string, old freed and replaced.
+        // postgres -> to_lower_case.
         set_backend(mdb, "postgres");
-        let mut s2 = g_strdup(c"MixedCase".as_ptr());
-        let r2 = mdb_normalise_and_replace(mdb, &mut s2);
-        assert_eq!(r2, s2, "return value should be the (possibly new) string");
-        assert_eq!(
-            cstr(s2),
-            "mixedcase",
-            "postgres normalise should lower-case"
-        );
-        g_free(s2 as *mut c_void);
+        let r2 = mdb_normalise_and_replace(mdb, b"MixedCase".to_vec());
+        assert_eq!(r2, b"mixedcase", "postgres normalise should lower-case");
 
         mdb_close(mdb);
     }

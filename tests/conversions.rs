@@ -28,6 +28,11 @@ unsafe fn take_string(p: *mut c_char) -> String {
     s
 }
 
+/// `mdb_col_to_string` now returns owned `Vec<u8>`; render it lossily.
+fn col_str(v: Vec<u8>) -> String {
+    String::from_utf8_lossy(&v).into_owned()
+}
+
 /// Open a real handle so that fields like `date_fmt`, `bind_size`, `repid_fmt`
 /// and `pg_buf` are initialized exactly as in production.
 unsafe fn open() -> *mut MdbHandle {
@@ -186,14 +191,14 @@ fn test_uuid_formats() {
         //   {%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X...%02X}
         // i.e. groups of 4-2-2 then the remaining 8 bytes WITHOUT a separating
         // hyphen (4-2-2-8), so there are only 3 hyphens, not 4.
-        let braces = take_string(mdb_uuid_to_string(buf.as_ptr() as *const c_void, 0));
+        let braces = col_str(mdb_uuid_to_string(buf.as_ptr() as *const c_void, 0));
         eprintln!("braces  = {braces}");
         assert_eq!(braces, "{03020100-0504-0706-08090A0B0C0D0E0F}");
         assert_eq!(braces.len(), 37); // 32 hex + 3 hyphens + 2 braces
         assert!(braces.starts_with('{') && braces.ends_with('}'));
 
         // Explicit braces format must match the default.
-        let braces2 = take_string(mdb_uuid_to_string_fmt(
+        let braces2 = col_str(mdb_uuid_to_string_fmt(
             buf.as_ptr() as *const c_void,
             0,
             MdbUuidFormat::MDB_BRACES_4_2_2_8,
@@ -201,7 +206,7 @@ fn test_uuid_formats() {
         assert_eq!(braces, braces2);
 
         // No-braces, 4-2-2-2-6 grouping.
-        let nobraces = take_string(mdb_uuid_to_string_fmt(
+        let nobraces = col_str(mdb_uuid_to_string_fmt(
             buf.as_ptr() as *const c_void,
             0,
             MdbUuidFormat::MDB_NOBRACES_4_2_2_2_6,
@@ -233,7 +238,7 @@ fn test_uuid_formats() {
             0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D,
             0x0E, 0x0F,
         ];
-        let off = take_string(mdb_uuid_to_string_fmt(
+        let off = col_str(mdb_uuid_to_string_fmt(
             buf2.as_ptr() as *const c_void,
             2,
             MdbUuidFormat::MDB_NOBRACES_4_2_2_2_6,
@@ -257,7 +262,7 @@ fn test_col_to_string_scalars() {
         // MDB_BYTE: unsigned 8-bit, printed with %hhu.
         {
             let buf: [u8; 1] = [200];
-            let s = take_string(mdb_col_to_string(
+            let s = col_str(mdb_col_to_string(
                 mdb,
                 buf.as_ptr() as *mut c_void,
                 0,
@@ -271,7 +276,7 @@ fn test_col_to_string_scalars() {
         {
             // -2 = 0xFFFE little-endian
             let buf: [u8; 2] = [0xFE, 0xFF];
-            let s = take_string(mdb_col_to_string(
+            let s = col_str(mdb_col_to_string(
                 mdb,
                 buf.as_ptr() as *mut c_void,
                 0,
@@ -281,7 +286,7 @@ fn test_col_to_string_scalars() {
             assert_eq!(s, "-2");
 
             let buf2: [u8; 2] = [0x39, 0x30]; // 0x3039 = 12345
-            let s2 = take_string(mdb_col_to_string(
+            let s2 = col_str(mdb_col_to_string(
                 mdb,
                 buf2.as_ptr() as *mut c_void,
                 0,
@@ -295,7 +300,7 @@ fn test_col_to_string_scalars() {
         {
             // -1 = 0xFFFFFFFF
             let buf: [u8; 4] = [0xFF, 0xFF, 0xFF, 0xFF];
-            let s = take_string(mdb_col_to_string(
+            let s = col_str(mdb_col_to_string(
                 mdb,
                 buf.as_ptr() as *mut c_void,
                 0,
@@ -305,7 +310,7 @@ fn test_col_to_string_scalars() {
             assert_eq!(s, "-1");
 
             let buf2: [u8; 4] = [0x40, 0xE2, 0x01, 0x00]; // 123456
-            let s2 = take_string(mdb_col_to_string(
+            let s2 = col_str(mdb_col_to_string(
                 mdb,
                 buf2.as_ptr() as *mut c_void,
                 0,
@@ -319,7 +324,7 @@ fn test_col_to_string_scalars() {
         {
             let v: f32 = 1.5;
             let buf = v.to_le_bytes();
-            let s = take_string(mdb_col_to_string(
+            let s = col_str(mdb_col_to_string(
                 mdb,
                 buf.as_ptr() as *mut c_void,
                 0,
@@ -333,7 +338,7 @@ fn test_col_to_string_scalars() {
         {
             let v: f64 = 3.25;
             let buf = v.to_le_bytes();
-            let s = take_string(mdb_col_to_string(
+            let s = col_str(mdb_col_to_string(
                 mdb,
                 buf.as_ptr() as *mut c_void,
                 0,
@@ -349,7 +354,7 @@ fn test_col_to_string_scalars() {
         // match.
         {
             let buf = (34654.0f64).to_le_bytes();
-            let s = take_string(mdb_col_to_string(
+            let s = col_str(mdb_col_to_string(
                 mdb,
                 buf.as_ptr() as *mut c_void,
                 0,
@@ -404,7 +409,7 @@ fn test_money_to_string() {
             let bytes = raw.to_le_bytes();
             let pg = (*mdb).pg_buf.as_mut_ptr();
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), pg, 8);
-            take_string(mdb_money_to_string(mdb, 0))
+            col_str(mdb_money_to_string(mdb, 0))
         }
 
         // 1.0000  (10000)
@@ -453,7 +458,7 @@ fn test_numeric_to_string() {
             // So store the low 32 bits there.
             let lo = mag_lo32.to_le_bytes();
             std::ptr::copy_nonoverlapping(lo.as_ptr(), pg.add(13), 4);
-            take_string(mdb_numeric_to_string(mdb, 0, scale, prec))
+            col_str(mdb_numeric_to_string(mdb, 0, scale, prec))
         }
 
         // value 0

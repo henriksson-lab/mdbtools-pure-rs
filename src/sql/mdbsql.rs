@@ -156,7 +156,7 @@ pub struct MdbSQL {
     pub bound_values: *mut GPtrArray,
     pub kludge_ttable_pg: *mut u8,
     pub max_rows: i64,
-    pub error_msg: [c_char; 1024],
+    pub error_msg: [u8; 1024],
     pub limit: i32,
     pub limit_percent: i32,
     pub row_count: i64,
@@ -219,7 +219,7 @@ pub unsafe fn mdb_sql_has_error(sql: *mut MdbSQL) -> i32 {
 /// #define mdb_sql_last_error(sql) ((sql)->error_msg)
 pub unsafe fn mdb_sql_last_error(sql: *mut MdbSQL) -> *mut c_char {
     let sql = &mut *sql;
-    sql.error_msg.as_mut_ptr()
+    sql.error_msg.as_mut_ptr() as *mut c_char
 }
 
 /// int yyparse (struct sql_context*)
@@ -300,7 +300,7 @@ pub unsafe fn mdb_sql_run_query(sql: *mut MdbSQL, querystr: *const c_char) -> *m
 
     {
         let s: &mut MdbSQL = &mut *sql;
-        s.error_msg[0] = b'\0' as c_char;
+        s.error_msg[0] = 0;
     }
 
     if parse_sql(sql, querystr) != 0 {

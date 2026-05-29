@@ -167,11 +167,11 @@ pub type S_MdbTableDef = MdbTableDef;
 /// `typedef int (*MdbSargTreeFunc)(MdbSargNode *, gpointer data);`
 pub type MdbSargTreeFunc = Option<unsafe extern "C" fn(*mut MdbSargNode, *mut c_void) -> i32>;
 
-/// `c_char* (*)(const c_char*, const c_char*)` — backend name-quoting callback.
-pub type QuoteSchemaNameFunc =
-    Option<unsafe extern "C" fn(*const c_char, *const c_char) -> *mut c_char>;
-/// `c_char* (*)(const c_char*)` — backend case-normalisation callback.
-pub type NormaliseCaseFunc = Option<unsafe extern "C" fn(*const c_char) -> *mut c_char>;
+/// Backend name-quoting callback: `(schema, name) -> quoted`. `schema` is
+/// `None` when there's no namespace. Returns owned bytes (no UTF-8 assumption).
+pub type QuoteSchemaNameFunc = Option<fn(Option<&[u8]>, &[u8]) -> Vec<u8>>;
+/// Backend case-normalisation callback: `name -> normalised` (owned bytes).
+pub type NormaliseCaseFunc = Option<fn(&[u8]) -> Vec<u8>>;
 
 /* ------------------------------------------------------------------ */
 /* structs                                                             */

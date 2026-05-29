@@ -87,7 +87,8 @@ fn test_money_known_values() {
         for &(val, expected) in cases {
             let raw = val.to_le_bytes();
             put_bytes(mdb, start, &raw);
-            let got = take_cstr(mdb_money_to_string(mdb, start as c_int));
+            let got =
+                String::from_utf8_lossy(&mdb_money_to_string(mdb, start as c_int)).into_owned();
             eprintln!("money {val} -> {got:?} (expected {expected:?})");
             assert_eq!(got, expected, "money rendering wrong for value {val}");
         }
@@ -146,7 +147,9 @@ fn test_numeric_known_values() {
         for &(mag, neg, scale, prec, expected) in cases {
             let raw = numeric_layout(mag, neg);
             put_bytes(mdb, start, &raw);
-            let got = take_cstr(mdb_numeric_to_string(mdb, start as c_int, scale, prec));
+            let got =
+                String::from_utf8_lossy(&mdb_numeric_to_string(mdb, start as c_int, scale, prec))
+                    .into_owned();
             eprintln!("numeric mag={mag} neg={neg} prec={prec} -> {got:?} (expected {expected:?})");
             assert_eq!(
                 got, expected,
@@ -287,7 +290,8 @@ unsafe fn check_money_column(
         // All Northwind currency fits comfortably in i64.
         let v = scaled as i64;
         put_bytes(mdb, start, &v.to_le_bytes());
-        let rendered = take_cstr(mdb_money_to_string(mdb, start as c_int));
+        let rendered =
+            String::from_utf8_lossy(&mdb_money_to_string(mdb, start as c_int)).into_owned();
         assert_eq!(
             rendered, *s,
             "round-trip mismatch for {table_name}.{col_name}: bound {s:?} vs re-rendered {rendered:?}"

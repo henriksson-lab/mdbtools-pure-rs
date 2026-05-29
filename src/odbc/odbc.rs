@@ -2223,24 +2223,28 @@ unsafe fn get_data_to_c_char(
         r_strcpy((*stmt).sqlState.as_mut_ptr(), c"HY090".as_ptr()); // Invalid string or buffer length
         return SQL_ERROR;
     }
-    let mut str_: *mut c_char;
     let mut wstr: *mut SQLWCHAR = std::ptr::null_mut();
-    if (*col).col_type == MDB_NUMERIC {
-        str_ = mdb_numeric_to_string(
+    // Core value-formatters now return owned bytes; reconstitute a `g_malloc`'d
+    // NUL-terminated buffer for the C-shaped ODBC code below.
+    let v: Vec<u8> = if (*col).col_type == MDB_NUMERIC {
+        mdb_numeric_to_string(
             mdb,
             (*col).cur_value_start,
             (*col).col_scale,
             (*col).col_prec,
-        );
+        )
     } else {
-        str_ = mdb_col_to_string(
+        mdb_col_to_string(
             mdb,
             (*mdb).pg_buf.as_mut_ptr() as *mut c_void,
             (*col).cur_value_start,
             (*col).col_type,
             (*col).cur_value_len,
-        );
-    }
+        )
+    };
+    let mut str_: *mut c_char = g_malloc(v.len() + 1) as *mut c_char;
+    std::ptr::copy_nonoverlapping(v.as_ptr(), str_ as *mut u8, v.len());
+    *str_.add(v.len()) = 0;
     let mut len: usize = cstr_len(str_);
     let mut charsize: usize = 1;
     if fCType == SQL_C_WCHAR {

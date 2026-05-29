@@ -31,9 +31,17 @@ unsafe fn quoted_backend_name(
     name: *const c_char,
 ) -> GPtr<c_char> {
     let quote_schema_name = (*(*mdb).default_backend).quote_schema_name.unwrap();
-    let mut quoted_name = GPtr::from_raw(quote_schema_name(namespace, name));
-    mdb_normalise_and_replace(mdb, quoted_name.as_mut_raw());
-    quoted_name
+    let ns: Option<&[u8]> = if namespace.is_null() {
+        None
+    } else {
+        Some(c_str_bytes(namespace))
+    };
+    let quoted = mdb_normalise_and_replace(mdb, quote_schema_name(ns, c_str_bytes(name)));
+    // Copy the owned bytes into a `g_malloc`'d NUL-terminated buffer for `GPtr`.
+    let p = g_malloc(quoted.len() + 1) as *mut c_char;
+    std::ptr::copy_nonoverlapping(quoted.as_ptr(), p as *mut u8, quoted.len());
+    *p.add(quoted.len()) = 0;
+    GPtr::from_raw(p)
 }
 
 #[derive(clap::Args, Debug)]

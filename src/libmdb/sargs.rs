@@ -166,7 +166,6 @@ pub unsafe fn mdb_test_sarg(
     field: *mut MdbField,
 ) -> i32 {
     let mut tmpbuf: [u8; 256] = [0; 256];
-    let val: *mut c_char;
     let mut ret: i32 = 1;
     let col_ref = &*col;
     let field_ref = &*field;
@@ -224,16 +223,14 @@ pub unsafe fn mdb_test_sarg(
             ret = mdb_test_string_bytes(node, &tmpbuf[..len]);
         }
         MDB_MEMO | MDB_REPID => {
-            val = mdb_col_to_string(
+            let val = mdb_col_to_string(
                 mdb,
                 (*mdb).pg_buf.as_mut_ptr() as *mut c_void,
                 field_ref.start,
                 col_ref.col_type,
                 mdb_get_int32(field_ref.value, 0) as i32,
             );
-            //printf("%s\n",val);
-            ret = mdb_test_string(node, val);
-            g_free(val as *mut c_void);
+            ret = mdb_test_string_bytes(node, &val);
         }
         MDB_DATETIME => {
             ret = mdb_test_double(

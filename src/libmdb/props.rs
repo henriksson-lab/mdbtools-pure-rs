@@ -18,23 +18,6 @@ fn cstr_eq(a: &[u8], b: &[u8]) -> bool {
     a == b
 }
 
-/// g_str_hash callback (matches GHashFunc)
-unsafe extern "C" fn g_str_hash(v: gconstpointer) -> u32 {
-    /* glib's djb2-ish hash */
-    let mut p = v as *const u8;
-    let mut h: u32 = 5381;
-    while *p != 0 {
-        h = h.wrapping_mul(33).wrapping_add(*p as u32);
-        p = p.add(1);
-    }
-    h
-}
-
-/// g_str_equal wrapped to match GEqualFunc
-unsafe extern "C" fn g_str_equal_g(a: gconstpointer, b: gconstpointer) -> i32 {
-    g_str_equal(a as *const c_void, b as *const c_void) as i32
-}
-
 /// static GPtrArray *mdb_read_props_list(MdbHandle *mdb, c_char *kkd, int len)
 unsafe fn mdb_read_props_list(mdb: *mut MdbHandle, kkd: *mut c_char, len: usize) -> *mut GPtrArray {
     let mut i: usize = 0;
@@ -72,12 +55,6 @@ unsafe fn mdb_read_props_list(mdb: *mut MdbHandle, kkd: *mut c_char, len: usize)
         // #if MDB_DEBUG: printf("new len = %d\n", names->len);
     }
     names
-}
-
-/// static void free_hash_entry(gpointer key, gpointer value, gpointer user_data)
-unsafe extern "C" fn free_hash_entry(key: gpointer, value: gpointer, _user_data: gpointer) {
-    g_free(key);
-    g_free(value);
 }
 
 /// void mdb_free_props(MdbProperties *props)
@@ -227,33 +204,14 @@ unsafe fn mdb_read_props(
             let v = rust_string_to_c(&format!("(binary data of length {})", dsize_i32));
             props_hash_insert(&mut (*props).hash, name, v);
         } else {
-            let v = mdb_col_to_string(mdb, kkd as *mut c_void, (pos + 8) as i32, dtype, dsize_i32)
-                as *mut c_char;
-            props_hash_insert(&mut (*props).hash, name, v);
+            let mut v = mdb_col_to_string(mdb, kkd as *mut c_void, (pos + 8) as i32, dtype, dsize_i32);
+            v.push(0); // store NUL-terminated, matching props_hash_insert's value contract
+            (&mut (*props).hash).insert(c_str_bytes(name).to_vec(), v);
         }
         g_free(value as *mut c_void);
         pos += record_len;
     }
     props
-}
-
-/// static void print_keyvalue(gpointer key, gpointer value, gpointer outfile)
-///
-/// `outfile` is a `*mut &mut dyn Write` (a pointer to a trait-object reference).
-/// We cast back inside the callback.
-unsafe extern "C" fn print_keyvalue(key: gpointer, value: gpointer, outfile: gpointer) {
-    let outfile = &mut *(outfile as *mut &mut dyn Write);
-    let k = if key.is_null() {
-        String::new()
-    } else {
-        String::from_utf8_lossy(c_str_bytes(key as *const c_char)).into_owned()
-    };
-    let v = if value.is_null() {
-        String::new()
-    } else {
-        String::from_utf8_lossy(c_str_bytes(value as *const c_char)).into_owned()
-    };
-    let _ = writeln!(outfile, "\t{}: {}", k, v);
 }
 
 /// void mdb_dump_props(MdbProperties *props, FILE *outfile, int show_name)
