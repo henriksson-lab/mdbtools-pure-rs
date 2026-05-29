@@ -12,21 +12,19 @@ use crate::libmdb::fakeglib::*;
 use crate::libmdb::stats::*;
 use crate::mdbtools::*;
 use crate::sql::mdbsql::*;
-use crate::tools::util::{cstr_append, cstr_bytes, cstr_len, g_ptr_array_items, StrtokState};
+use crate::tools::util::{cstr_bytes, cstr_len, cstring_ptr_or_null, GPtrArrayIter, StrtokState};
 
 /// MDB_FULL_VERSION "@PACKAGE@ v@VERSION@"
 const MDB_FULL_VERSION: &str = "mdbtools v1.0.1";
 
-/// int headers = 1;
-static mut HEADERS: c_int = 1;
-/// int footers = 1;
-static mut FOOTERS: c_int = 1;
-/// int pretty_print = 1;
-static mut PRETTY_PRINT: c_int = 1;
-/// int showplan = 0;
-static mut SHOWPLAN: c_int = 0;
-/// int noexec = 0;
-static mut NOEXEC: c_int = 0;
+#[derive(Debug, Clone, Copy)]
+struct SqlOutputOptions {
+    headers: bool,
+    footers: bool,
+    pretty_print: bool,
+    showplan: bool,
+    noexec: bool,
+}
 
 /// `mdb-sql [options] [<file>]`
 ///
@@ -112,6 +110,47 @@ fn find_sql_terminator(s: &[u8]) -> Option<usize> {
     }
 }
 
+struct StatementBuffer {
+    bytes: Vec<u8>,
+}
+
+impl StatementBuffer {
+    fn new(capacity: usize) -> Self {
+        let mut bytes = Vec::with_capacity(capacity);
+        bytes.push(0);
+        Self { bytes }
+    }
+
+    fn as_mut_c_char(&mut self) -> *mut c_char {
+        self.bytes.as_mut_ptr().cast::<c_char>()
+    }
+
+    fn clear(&mut self) {
+        self.bytes.clear();
+        self.bytes.push(0);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.bytes.first().copied().unwrap_or(0) == 0
+    }
+
+    fn append_line(&mut self, line: &[u8]) {
+        self.bytes.pop();
+        self.bytes.extend_from_slice(line);
+        self.bytes.push(b'\n');
+        self.bytes.push(0);
+    }
+
+    fn bytes_with_nul(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    fn terminate_at(&mut self, offset: usize) {
+        self.bytes[offset] = 0;
+        self.bytes.truncate(offset + 1);
+    }
+}
+
 /// char *readline(char *prompt) — write prompt to stdout, read one line from
 /// stdin via a BufRead reader; strip trailing newline. Returns None at EOF.
 fn readline<R: BufRead>(stdin_in: &mut R, prompt: &str) -> Option<Vec<u8>> {
@@ -147,7 +186,7 @@ unsafe fn strlen_utf(mut s: *const c_char) -> c_int {
 }
 
 /// void do_set_cmd(MdbSQL *sql, char *s)
-unsafe fn do_set_cmd(sql: *mut MdbSQL, s: *mut c_char) {
+unsafe fn do_set_cmd(sql: *mut MdbSQL, s: *mut c_char, options: &mut SqlOutputOptions) {
     let mut tok = StrtokState::new();
     let level1 = tok.next(Some(s), b" \t\n");
     if level1.is_null() {
@@ -180,9 +219,9 @@ unsafe fn do_set_cmd(sql: *mut MdbSQL, s: *mut c_char) {
             return;
         }
         if CStr::from_ptr(level2) == c"on" {
-            SHOWPLAN = 1;
+            options.showplan = true;
         } else if CStr::from_ptr(level2) == c"off" {
-            SHOWPLAN = 0;
+            options.showplan = false;
         } else {
             let l2 = CStr::from_ptr(level2).to_string_lossy();
             println!("Unknown showplan option {}", l2);
@@ -195,9 +234,9 @@ unsafe fn do_set_cmd(sql: *mut MdbSQL, s: *mut c_char) {
             return;
         }
         if CStr::from_ptr(level2) == c"on" {
-            NOEXEC = 1;
+            options.noexec = true;
         } else if CStr::from_ptr(level2) == c"off" {
-            NOEXEC = 0;
+            options.noexec = false;
         } else {
             let l2 = CStr::from_ptr(level2).to_string_lossy();
             println!("Unknown noexec option {}", l2);
@@ -216,12 +255,13 @@ unsafe fn run_query(
     sql: *mut MdbSQL,
     mybuf: *mut c_char,
     delimiter: *mut c_char,
+    options: &SqlOutputOptions,
 ) {
     let table: *mut MdbTableDef;
 
     mdb_sql_run_query(sql, mybuf);
     if mdb_sql_has_error(sql) == 0 {
-        if SHOWPLAN != 0 {
+        if options.showplan {
             table = (*sql).cur_table;
             let table_ref: &MdbTableDef = &*table;
             if !table_ref.sarg_tree.is_null() {
@@ -236,11 +276,11 @@ unsafe fn run_query(
             }
         }
         /* If noexec != on, dump results */
-        if NOEXEC == 0 {
-            if PRETTY_PRINT != 0 {
-                dump_results_pp(out, sql);
+        if !options.noexec {
+            if options.pretty_print {
+                dump_results_pp(out, sql, options);
             } else {
-                dump_results(out, sql, delimiter);
+                dump_results(out, sql, delimiter, options);
             }
         }
         mdb_sql_reset(sql);
@@ -284,15 +324,20 @@ fn print_rows_retrieved(out: &mut dyn Write, row_count: c_ulong) {
 }
 
 unsafe fn sql_columns(sql: *mut MdbSQL) -> Vec<*mut MdbSQLColumn> {
-    g_ptr_array_items((*sql).columns, (*sql).num_columns as usize)
+    GPtrArrayIter::new((*sql).columns, (*sql).num_columns as usize).collect()
 }
 
-unsafe fn sql_bound_values(sql: *mut MdbSQL) -> Vec<*mut c_char> {
-    g_ptr_array_items((*sql).bound_values, (*sql).num_columns as usize)
+unsafe fn sql_bound_values(sql: *mut MdbSQL) -> GPtrArrayIter<c_char> {
+    GPtrArrayIter::new((*sql).bound_values, (*sql).num_columns as usize)
 }
 
 /// void dump_results(FILE *out, MdbSQL *sql, char *delimiter)
-unsafe fn dump_results(out: &mut dyn Write, sql: *mut MdbSQL, delimiter: *mut c_char) {
+unsafe fn dump_results(
+    out: &mut dyn Write,
+    sql: *mut MdbSQL,
+    delimiter: *mut c_char,
+    options: &SqlOutputOptions,
+) {
     // delim text bytes (default "\t").
     let delim_bytes: Vec<u8> = if !delimiter.is_null() {
         cstr_bytes(delimiter).to_vec()
@@ -302,7 +347,7 @@ unsafe fn dump_results(out: &mut dyn Write, sql: *mut MdbSQL, delimiter: *mut c_
     let columns = sql_columns(sql);
     let cur_table = (*sql).cur_table;
 
-    if HEADERS != 0 {
+    if options.headers {
         for (idx, &sqlcol) in columns.iter().enumerate() {
             if idx != 0 {
                 let _ = out.write_all(&delim_bytes);
@@ -313,8 +358,7 @@ unsafe fn dump_results(out: &mut dyn Write, sql: *mut MdbSQL, delimiter: *mut c_
         let _ = out.flush();
     }
     while mdb_sql_fetch_row(sql, cur_table) != 0 {
-        let values = sql_bound_values(sql);
-        for (idx, &v) in values.iter().enumerate() {
+        for (idx, v) in sql_bound_values(sql).enumerate() {
             if idx != 0 {
                 let _ = out.write_all(&delim_bytes);
             }
@@ -323,18 +367,18 @@ unsafe fn dump_results(out: &mut dyn Write, sql: *mut MdbSQL, delimiter: *mut c_
         let _ = out.write_all(b"\n");
         let _ = out.flush();
     }
-    if FOOTERS != 0 {
+    if options.footers {
         print_rows_retrieved(out, (*sql).row_count as c_ulong);
     }
 }
 
 /// void dump_results_pp(FILE *out, MdbSQL *sql)
-unsafe fn dump_results_pp(out: &mut dyn Write, sql: *mut MdbSQL) {
+unsafe fn dump_results_pp(out: &mut dyn Write, sql: *mut MdbSQL, options: &SqlOutputOptions) {
     let cur_table = (*sql).cur_table;
     let columns = sql_columns(sql);
 
     /* print header */
-    if HEADERS != 0 {
+    if options.headers {
         for (j, &sqlcol) in columns.iter().enumerate() {
             let sqlcol_ref: &mut MdbSQLColumn = &mut *sqlcol;
             let name_len = cstr_len(sqlcol_ref.name);
@@ -367,8 +411,7 @@ unsafe fn dump_results_pp(out: &mut dyn Write, sql: *mut MdbSQL) {
 
     /* print each row */
     while mdb_sql_fetch_row(sql, cur_table) != 0 {
-        let values = sql_bound_values(sql);
-        for (j, (&sqlcol, &value)) in columns.iter().zip(values.iter()).enumerate() {
+        for (j, (&sqlcol, value)) in columns.iter().zip(sql_bound_values(sql)).enumerate() {
             let sqlcol_ref: &MdbSQLColumn = &*sqlcol;
             print_value(out, value, sqlcol_ref.disp_size, (j == 0) as c_int);
         }
@@ -383,7 +426,7 @@ unsafe fn dump_results_pp(out: &mut dyn Write, sql: *mut MdbSQL) {
     }
     let _ = out.write_all(b"\n");
     let _ = out.flush();
-    if FOOTERS != 0 {
+    if options.footers {
         print_rows_retrieved(out, (*sql).row_count as c_ulong);
     }
 }
@@ -459,13 +502,13 @@ impl OutputSink {
 
 pub fn run(args: Args) -> i32 {
     unsafe {
-        // Initialize the REVERSE-flag globals from clap. Each --no-* flag, when
-        // present, flips the (default-true) value to 0; the others toggle ints.
-        HEADERS = if args.no_header { 0 } else { 1 };
-        FOOTERS = if args.no_footer { 0 } else { 1 };
-        PRETTY_PRINT = if args.no_pretty_print { 0 } else { 1 };
-        SHOWPLAN = 0;
-        NOEXEC = 0;
+        let mut options = SqlOutputOptions {
+            headers: !args.no_header,
+            footers: !args.no_footer,
+            pretty_print: !args.no_pretty_print,
+            showplan: false,
+            noexec: false,
+        };
 
         let mut line: c_int = 0;
         let sql: *mut MdbSQL;
@@ -478,10 +521,7 @@ pub fn run(args: Args) -> i32 {
             .delim
             .as_ref()
             .map(|d| CString::new(d.as_str()).unwrap());
-        let delimiter: *mut c_char = match &delimiter_cs {
-            Some(cs) => cs.as_ptr() as *mut c_char,
-            None => std::ptr::null_mut(),
-        };
+        let delimiter = cstring_ptr_or_null(&delimiter_cs);
 
         // The original counts argc (program name + optional file). With clap the
         // program name is dropped, so argc == 1 + (file present as i32).
@@ -549,12 +589,12 @@ pub fn run(args: Args) -> i32 {
         // initialize the SQL engine
         sql = mdb_sql_init();
         if argc == 2 {
-            mdb_sql_open(sql, file_cs.as_ref().unwrap().as_ptr() as *mut c_char);
+            mdb_sql_open(sql, file_cs.as_ref().unwrap().as_ptr().cast_mut());
         }
 
         /* give the buffer an initial size */
-        let mut bufsz = 4096;
-        let mut mybuf = vec![0 as c_char; bufsz];
+        let bufsz = 4096;
+        let mut mybuf = StatementBuffer::new(bufsz);
 
         // For interactive mode we need a persistent BufReader over stdin.
         let mut interactive_stdin = BufReader::new(std::io::stdin());
@@ -579,9 +619,7 @@ pub fn run(args: Args) -> i32 {
                         // Backwards compatibility with older MDBTools
                         // Files read from the command line had an
                         // implicit "go" at the end
-                        if in_from_colon_r == 0
-                            && CStr::from_ptr(mybuf.as_ptr()).to_bytes().len() != 0
-                        {
+                        if in_from_colon_r == 0 && !mybuf.is_empty() {
                             s_buf = b"go".to_vec();
                         } else if in_from_colon_r != 0 {
                             line = 0;
@@ -607,7 +645,7 @@ pub fn run(args: Args) -> i32 {
 
             // Ensure NUL termination for legacy C-string consumers (sql engine).
             s_buf.push(0);
-            let s = s_buf.as_mut_ptr() as *mut c_char;
+            let s = s_buf.as_mut_ptr().cast::<c_char>();
 
             let s_cstr = CStr::from_ptr(s);
             if s_cstr == c"exit" || s_cstr == c"quit" || s_cstr == c"bye" {
@@ -620,15 +658,21 @@ pub fn run(args: Args) -> i32 {
                 // do_set_cmd is destructive on its buffer (strtok); call on
                 // s+3 (pointing at the space after "set", or the trailing NUL
                 // if exactly "set").
-                do_set_cmd(sql, s.add(3));
+                do_set_cmd(sql, s.add(3), &mut options);
                 line = 0;
             } else if s_cstr == c"go" {
                 line = 0;
-                run_query(out_sink.as_writer(), sql, mybuf.as_mut_ptr(), delimiter);
-                mybuf[0] = b'\0' as c_char;
+                run_query(
+                    out_sink.as_writer(),
+                    sql,
+                    mybuf.as_mut_c_char(),
+                    delimiter,
+                    &options,
+                );
+                mybuf.clear();
             } else if s_cstr == c"reset" {
                 line = 0;
-                mybuf[0] = b'\0' as c_char;
+                mybuf.clear();
             } else if cstr_eq_n(s_bytes_nul, b":r\0", 2) {
                 let mut fname = s.add(2);
                 if in_lines.is_some() {
@@ -645,29 +689,26 @@ pub fn run(args: Args) -> i32 {
                         }
                         Err(_) => {
                             eprintln!("Unable to open file {}", fname_str);
-                            mybuf[0] = 0;
+                            mybuf.clear();
                         }
                     }
                 }
             } else {
-                let s_len = cstr_len(s);
-                while cstr_len(mybuf.as_ptr()) + s_len > bufsz {
-                    bufsz *= 2;
-                    mybuf.resize(bufsz, 0);
-                }
                 let s_bytes = cstr_bytes(s).to_vec();
-                cstr_append(&mut mybuf, &s_bytes);
-                /* preserve line numbering for the parser */
-                cstr_append(&mut mybuf, b"\n");
+                mybuf.append_line(&s_bytes);
 
                 // find_sql_terminator on the buffer (NUL-terminated).
-                let mybuf_full =
-                    std::slice::from_raw_parts(mybuf.as_ptr() as *const u8, mybuf.len());
-                if let Some(off) = find_sql_terminator(mybuf_full) {
-                    mybuf[off] = b'\0' as c_char;
+                if let Some(off) = find_sql_terminator(mybuf.bytes_with_nul()) {
+                    mybuf.terminate_at(off);
                     line = 0;
-                    run_query(out_sink.as_writer(), sql, mybuf.as_mut_ptr(), delimiter);
-                    mybuf[0] = b'\0' as c_char;
+                    run_query(
+                        out_sink.as_writer(),
+                        sql,
+                        mybuf.as_mut_c_char(),
+                        delimiter,
+                        &options,
+                    );
+                    mybuf.clear();
                 }
             }
         }

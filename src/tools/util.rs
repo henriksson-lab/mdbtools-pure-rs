@@ -1,7 +1,11 @@
+use std::ffi::{CStr, CString};
 use std::io::Write;
-use std::os::raw::{c_char, c_void};
+use std::os::raw::{c_char, c_int, c_void};
 
-use crate::libmdb::fakeglib::{g_free, g_ptr_array_item, GPtrArray};
+use crate::libmdb::data::{mdb_bind_column, mdb_bind_column_by_name};
+use crate::libmdb::fakeglib::{g_free, g_ptr_array_item, g_strfreev, GPtrArray};
+use crate::mdbtools::MdbTableDef;
+use crate::safe::Column;
 
 pub(super) struct GPtr<T>(*mut T);
 
@@ -21,12 +25,241 @@ impl<T> GPtr<T> {
 
 impl<T> Drop for GPtr<T> {
     fn drop(&mut self) {
-        unsafe { g_free(self.0 as *mut c_void) };
+        unsafe { g_free(self.0.cast::<c_void>()) };
     }
 }
 
-pub(super) unsafe fn g_ptr_array_items<T>(array: *mut GPtrArray, len: usize) -> Vec<*mut T> {
-    (0..len).map(|i| g_ptr_array_item(array, i)).collect()
+pub(super) struct GPtrArrayIter<T> {
+    array: *mut GPtrArray,
+    len: usize,
+    idx: usize,
+    _marker: std::marker::PhantomData<*mut T>,
+}
+
+impl<T> GPtrArrayIter<T> {
+    pub(super) unsafe fn new(array: *mut GPtrArray, len: usize) -> Self {
+        Self {
+            array,
+            len,
+            idx: 0,
+            _marker: std::marker::PhantomData,
+        }
+    }
+}
+
+impl<T> Iterator for GPtrArrayIter<T> {
+    type Item = *mut T;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.idx >= self.len {
+            return None;
+        }
+        let item = unsafe { g_ptr_array_item(self.array, self.idx) };
+        self.idx += 1;
+        Some(item)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let remaining = self.len.saturating_sub(self.idx);
+        (remaining, Some(remaining))
+    }
+}
+
+impl<T> ExactSizeIterator for GPtrArrayIter<T> {}
+
+impl<T> std::iter::FusedIterator for GPtrArrayIter<T> {}
+
+pub(super) struct GStrv(*mut *mut c_char);
+
+impl GStrv {
+    pub(super) unsafe fn from_raw(ptr: *mut *mut c_char) -> Self {
+        Self(ptr)
+    }
+
+    pub(super) unsafe fn get(&self, idx: usize) -> *mut c_char {
+        *self.0.add(idx)
+    }
+}
+
+impl Drop for GStrv {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { g_strfreev(self.0) };
+        }
+    }
+}
+
+pub(super) struct BindBuffers {
+    values: Vec<Box<[u8]>>,
+    lens: Vec<c_int>,
+}
+
+impl BindBuffers {
+    pub(super) fn new(columns: usize, bind_size: usize) -> Self {
+        Self {
+            values: (0..columns)
+                .map(|_| vec![0; bind_size].into_boxed_slice())
+                .collect(),
+            lens: vec![0; columns],
+        }
+    }
+
+    pub(super) unsafe fn bind_all(&mut self, table: *mut MdbTableDef) -> Result<(), c_int> {
+        for (idx, (value, len)) in self.values.iter_mut().zip(&mut self.lens).enumerate() {
+            let ret = mdb_bind_column(
+                table,
+                idx as c_int + 1,
+                value.as_mut_ptr().cast::<c_void>(),
+                std::ptr::from_mut(len),
+            );
+            if ret == -1 {
+                return Err(idx as c_int + 1);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) unsafe fn bind_all_values_only(
+        &mut self,
+        table: *mut MdbTableDef,
+    ) -> Result<(), c_int> {
+        for (idx, value) in self.values.iter_mut().enumerate() {
+            let ret = mdb_bind_column(
+                table,
+                idx as c_int + 1,
+                value.as_mut_ptr().cast::<c_void>(),
+                std::ptr::null_mut(),
+            );
+            if ret == -1 {
+                return Err(idx as c_int + 1);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn len(&self, idx: usize) -> c_int {
+        self.lens[idx]
+    }
+
+    pub(super) fn is_null(&self, idx: usize) -> bool {
+        self.len(idx) == 0
+    }
+
+    pub(super) fn value_as_c_char_mut(&mut self, idx: usize) -> *mut c_char {
+        self.values[idx].as_mut_ptr().cast::<c_char>()
+    }
+
+    pub(super) fn value_as_c_char(&self, idx: usize) -> *const c_char {
+        self.values[idx].as_ptr().cast::<c_char>()
+    }
+}
+
+pub(super) struct OutputColumn {
+    raw: *mut crate::mdbtools::MdbColumn,
+    name: CString,
+    col_type: c_int,
+}
+
+impl OutputColumn {
+    pub(super) fn from_column(col: &Column<'_>) -> Self {
+        Self {
+            raw: col.as_raw(),
+            name: CString::new(col.name()).unwrap(),
+            col_type: col.col_type(),
+        }
+    }
+
+    pub(super) fn raw(&self) -> *mut crate::mdbtools::MdbColumn {
+        self.raw
+    }
+
+    pub(super) fn name_ptr(&self) -> *mut c_char {
+        self.name.as_ptr().cast_mut()
+    }
+
+    pub(super) fn col_type(&self) -> c_int {
+        self.col_type
+    }
+}
+
+pub(super) struct RawBuffer {
+    data: Box<[u8]>,
+}
+
+impl RawBuffer {
+    pub(super) fn new(size: usize) -> Self {
+        Self {
+            data: vec![0; size].into_boxed_slice(),
+        }
+    }
+
+    pub(super) fn as_mut_c_char(&mut self) -> *mut c_char {
+        self.data.as_mut_ptr().cast::<c_char>()
+    }
+
+    pub(super) fn as_c_char(&self) -> *const c_char {
+        self.data.as_ptr().cast::<c_char>()
+    }
+
+    pub(super) fn as_mut_c_void(&mut self) -> *mut c_void {
+        self.data.as_mut_ptr().cast::<c_void>()
+    }
+
+    pub(super) unsafe fn bind_by_name(
+        &mut self,
+        table: *mut MdbTableDef,
+        name: *mut c_char,
+        len: Option<&mut c_int>,
+    ) -> c_int {
+        let len_ptr = len.map_or(std::ptr::null_mut(), std::ptr::from_mut);
+        mdb_bind_column_by_name(table, name, self.as_mut_c_void(), len_ptr)
+    }
+
+    pub(super) unsafe fn bind_by_cstr(
+        &mut self,
+        table: *mut MdbTableDef,
+        name: &CStr,
+        len: Option<&mut c_int>,
+    ) -> c_int {
+        self.bind_by_name(table, name.as_ptr().cast_mut(), len)
+    }
+
+    pub(super) fn as_c_void(&self) -> *const c_void {
+        self.data.as_ptr().cast::<c_void>()
+    }
+
+    pub(super) fn as_mut_c_chars(&mut self) -> &mut [c_char] {
+        unsafe {
+            std::slice::from_raw_parts_mut(self.data.as_mut_ptr().cast::<c_char>(), self.data.len())
+        }
+    }
+
+    pub(super) fn is_empty_cstr(&self) -> bool {
+        self.data.first().copied().unwrap_or(0) == 0
+    }
+}
+
+pub(super) struct MutCString {
+    bytes: Vec<u8>,
+}
+
+impl MutCString {
+    pub(super) fn new(s: &str) -> Self {
+        let mut bytes = Vec::with_capacity(s.len() + 1);
+        bytes.extend_from_slice(s.as_bytes());
+        bytes.push(0);
+        Self { bytes }
+    }
+
+    pub(super) fn as_mut_c_char(&mut self) -> *mut c_char {
+        self.bytes.as_mut_ptr().cast::<c_char>()
+    }
+}
+
+pub(super) fn cstring_ptr_or_null(value: &Option<CString>) -> *mut c_char {
+    value
+        .as_ref()
+        .map_or(std::ptr::null_mut(), |s| s.as_ptr().cast_mut())
 }
 
 pub(super) fn cstr_copy(dst: &mut [c_char], src: &[u8]) {

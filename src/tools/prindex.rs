@@ -31,7 +31,7 @@ use crate::libmdb::index::*;
 use crate::libmdb::write::*;
 use crate::mdbtools::*;
 use crate::safe::Db;
-use crate::tools::util::g_ptr_array_items;
+use crate::tools::util::GPtrArrayIter;
 
 // `extern char idx_to_text[];` in the C source references the table defined in
 // the library's index module. Unused by the body but kept for fidelity.
@@ -78,12 +78,13 @@ pub fn run(args: Args) -> i32 {
     }
 }
 
-unsafe fn table_indices(table: *mut MdbTableDef) -> Vec<*mut MdbIndex> {
-    g_ptr_array_items((*table).indices, (*table).num_idxs as usize)
+unsafe fn table_indices(table: *mut MdbTableDef) -> GPtrArrayIter<MdbIndex> {
+    GPtrArrayIter::new((*table).indices, (*table).num_idxs as usize)
 }
 
-unsafe fn table_columns(table: *mut MdbTableDef) -> Vec<*mut MdbColumn> {
-    g_ptr_array_items((*table).columns, (*table).num_cols as usize)
+unsafe fn table_column(table: *mut MdbTableDef, one_based_idx: usize) -> Option<*mut MdbColumn> {
+    GPtrArrayIter::new((*table).columns, (*table).num_cols as usize)
+        .nth(one_based_idx.checked_sub(1)?)
 }
 
 /// char *page_name(int page_type)
@@ -118,10 +119,12 @@ pub unsafe fn check_row(mdb: *mut MdbHandle, idx: *mut MdbIndex, pg: guint32, ro
     // row (UB in C; a crash here). Pass the actual row size. (Fix preserved.)
     let num_fields = mdb_crack_row(table, row_start, row_size, fields.as_mut_ptr()) as c_uint;
     let num_keys = (*idx).num_keys;
-    let columns = table_columns(table);
     for i in 0..num_keys {
         let key_col = (*idx).key_col_num[i as usize];
-        let col = columns[(key_col - 1) as usize];
+        let Some(col) = table_column(table, key_col as usize) else {
+            eprintln!("ERROR Lost column {}", key_col as c_int);
+            continue;
+        };
         let col_ref: &MdbColumn = &*col;
         if col_ref.col_type == MDB_TEXT {
             mdb_index_hash_text(mdb, buf.as_mut_ptr(), key.as_mut_ptr());

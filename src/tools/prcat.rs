@@ -85,7 +85,7 @@ pub fn run(args: Args) -> i32 {
         return 1;
     };
 
-    for entry in catalog.iter() {
+    for entry in &catalog {
         if obj_type == MDB_ANY || entry.object_type() == obj_type {
             println!(
                 "Type: {:<12} Name: {:<48} Page: {:06x}",

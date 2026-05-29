@@ -8,23 +8,16 @@
 //! propagated `--version`. clap's auto `-h`/`--help` does not conflict with any
 //! real flag here.
 
-use std::ffi::CStr;
 use std::io::Write;
-use std::os::raw::{c_char, c_int, c_void};
+use std::os::raw::{c_char, c_int};
 
 use crate::libmdb::data::*;
 use crate::libmdb::fakeglib::*;
 use crate::mdbtools::*;
 use crate::safe::Db;
-use crate::tools::util::{cstr_bytes, GPtr};
+use crate::tools::util::{cstr_bytes, BindBuffers, GPtr, OutputColumn};
 
 const EXPORT_BIND_SIZE: usize = 200000;
-
-struct JsonColumn {
-    raw: *mut MdbColumn,
-    name: std::ffi::CString,
-    col_type: c_int,
-}
 
 #[derive(clap::Args, Debug)]
 pub struct Args {
@@ -110,10 +103,7 @@ const ROW_START: &[u8] = b"{";
 const ROW_END: &[u8] = b"}\n";
 const DELIMITER: &[u8] = b",";
 
-/// Runtime flag (default 0). Mirrors `static int drop_nonascii` in C.
-static mut DROP_NONASCII: c_int = 0;
-
-fn print_quoted_bytes<W: Write + ?Sized>(outfile: &mut W, bytes: &[u8]) {
+fn print_quoted_bytes<W: Write + ?Sized>(outfile: &mut W, bytes: &[u8], drop_nonascii: bool) {
     outfile.write_all(QUOTE_CHAR).ok();
     for &b in bytes {
         if b == QUOTE_CHAR[0] {
@@ -123,7 +113,7 @@ fn print_quoted_bytes<W: Write + ?Sized>(outfile: &mut W, bytes: &[u8]) {
             outfile.write_all(ESCAPE_CHAR).ok();
             outfile.write_all(ESCAPE_CHAR).ok();
         } else if b < 0x20 {
-            if unsafe { DROP_NONASCII } != 0 {
+            if drop_nonascii {
                 outfile.write_all(b" ").ok();
             } else {
                 write!(outfile, "\\u00{:02x}", b as c_int).ok();
@@ -135,8 +125,12 @@ fn print_quoted_bytes<W: Write + ?Sized>(outfile: &mut W, bytes: &[u8]) {
     outfile.write_all(QUOTE_CHAR).ok();
 }
 
-unsafe fn print_quoted_cstr<W: Write + ?Sized>(outfile: &mut W, value: *const c_char) {
-    print_quoted_bytes(outfile, cstr_bytes(value));
+unsafe fn print_quoted_cstr<W: Write + ?Sized>(
+    outfile: &mut W,
+    value: *const c_char,
+    drop_nonascii: bool,
+) {
+    print_quoted_bytes(outfile, cstr_bytes(value), drop_nonascii);
 }
 
 /// static void print_binary_value(FILE *outfile, char const * value, int bin_len)
@@ -154,8 +148,9 @@ unsafe fn print_col<W: Write + ?Sized>(
     col_val: *mut gchar,
     col_type: c_int,
     bin_len: c_int,
+    drop_nonascii: bool,
 ) {
-    print_quoted_cstr(outfile, col_name);
+    print_quoted_cstr(outfile, col_name, drop_nonascii);
     outfile.write_all(SEPARATOR_CHAR).ok();
     if !is_quote_type(col_type) {
         // raw nul-terminated bytes
@@ -170,14 +165,13 @@ unsafe fn print_col<W: Write + ?Sized>(
         } else {
             std::slice::from_raw_parts(col_val as *const u8, bin_len as usize)
         };
-        print_quoted_bytes(outfile, bytes);
+        print_quoted_bytes(outfile, bytes, drop_nonascii);
     }
 }
 
 pub fn run(args: Args) -> i32 {
     unsafe {
-        // --no-unprintable sets the module-level drop_nonascii flag.
-        DROP_NONASCII = args.no_unprintable as c_int;
+        let drop_nonascii = args.no_unprintable;
 
         let mut db = match Db::open(&args.database) {
             Ok(db) => db,
@@ -194,10 +188,10 @@ pub fn run(args: Args) -> i32 {
             .as_ref()
             .map(|s| std::ffi::CString::new(s.as_str()).unwrap());
         if let Some(fmt) = &date_fmt {
-            mdb_set_date_fmt(mdb, fmt.as_ptr() as *mut c_char);
+            mdb_set_date_fmt(mdb, fmt.as_ptr().cast_mut());
         }
         if let Some(fmt) = &shortdate_fmt {
-            mdb_set_shortdate_fmt(mdb, fmt.as_ptr() as *mut c_char);
+            mdb_set_shortdate_fmt(mdb, fmt.as_ptr().cast_mut());
         }
 
         mdb_set_bind_size(mdb, EXPORT_BIND_SIZE);
@@ -214,32 +208,16 @@ pub fn run(args: Args) -> i32 {
         mdb_rewind_table(table);
 
         // Cache fields that are stable across the fetch loop.
-        let columns: Vec<JsonColumn> = table_owner
+        let columns: Vec<OutputColumn> = table_owner
             .columns()
-            .map(|col| JsonColumn {
-                raw: col.as_raw(),
-                name: std::ffi::CString::new(col.name()).unwrap(),
-                col_type: col.col_type(),
-            })
+            .map(|col| OutputColumn::from_column(&col))
             .collect();
         let num_cols = columns.len();
 
-        let mut bound_values: Vec<Box<[u8]>> = Vec::with_capacity(num_cols);
-        let mut bound_lens: Vec<c_int> = vec![0; num_cols];
-        for _ in 0..num_cols {
-            bound_values.push(vec![0; EXPORT_BIND_SIZE].into_boxed_slice());
-        }
-        for i in 0..num_cols {
-            let ret = mdb_bind_column(
-                table,
-                i as c_int + 1,
-                bound_values[i].as_mut_ptr() as *mut c_void,
-                &mut bound_lens[i],
-            );
-            if ret == -1 {
-                eprintln!("Failed to bind column {}", i as c_int + 1);
-                return 1;
-            }
+        let mut bound = BindBuffers::new(num_cols, EXPORT_BIND_SIZE);
+        if let Err(column) = bound.bind_all(table) {
+            eprintln!("Failed to bind column {column}");
+            return 1;
         }
 
         {
@@ -247,37 +225,38 @@ pub fn run(args: Args) -> i32 {
             let mut outfile = stdout.lock();
             while mdb_fetch_row(table) != 0 {
                 outfile.write_all(ROW_START).ok();
-                let mut add_delimiter: c_int = 0;
+                let mut add_delimiter = false;
                 for (i, col) in columns.iter().enumerate() {
-                    if bound_lens[i] != 0 {
-                        if add_delimiter != 0 {
-                            outfile.write_all(DELIMITER).ok();
-                            add_delimiter = 0;
-                        }
-
-                        if col.col_type == MDB_OLE {
-                            let mut length = 0;
-                            let value = GPtr::from_raw(
-                                mdb_ole_read_full(mdb, col.raw, &mut length) as *mut c_char,
-                            );
-                            print_col(
-                                &mut outfile,
-                                col.name.as_ptr() as *mut c_char,
-                                value.as_ptr(),
-                                col.col_type,
-                                length as c_int,
-                            );
-                        } else {
-                            print_col(
-                                &mut outfile,
-                                col.name.as_ptr() as *mut c_char,
-                                bound_values[i].as_mut_ptr() as *mut c_char,
-                                col.col_type,
-                                bound_lens[i],
-                            );
-                        }
-                        add_delimiter = 1;
+                    if bound.is_null(i) {
+                        continue;
                     }
+                    if add_delimiter {
+                        outfile.write_all(DELIMITER).ok();
+                    }
+
+                    if col.col_type() == MDB_OLE {
+                        let mut length = 0;
+                        let value =
+                            GPtr::from_raw(mdb_ole_read_full(mdb, col.raw(), &mut length).cast());
+                        print_col(
+                            &mut outfile,
+                            col.name_ptr(),
+                            value.as_ptr(),
+                            col.col_type(),
+                            length as c_int,
+                            drop_nonascii,
+                        );
+                    } else {
+                        print_col(
+                            &mut outfile,
+                            col.name_ptr(),
+                            bound.value_as_c_char_mut(i),
+                            col.col_type(),
+                            bound.len(i),
+                            drop_nonascii,
+                        );
+                    }
+                    add_delimiter = true;
                 }
                 outfile.write_all(ROW_END).ok();
             }

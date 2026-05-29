@@ -48,10 +48,7 @@ pub fn run(args: Args) -> i32 {
 
     let num_catalog = db.read_catalog(MDB_TABLE).map(|c| c.len()).unwrap_or(0);
     let Some(table) = db.read_table(&table_arg) else {
-        eprintln!(
-            "No table named {} found (among {} tables in file).",
-            table_arg, num_catalog
-        );
+        eprintln!("No table named {table_arg} found (among {num_catalog} tables in file).");
         return 1;
     };
 

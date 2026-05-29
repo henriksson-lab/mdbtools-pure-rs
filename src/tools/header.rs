@@ -40,8 +40,8 @@ pub fn run(args: Args) -> i32 {
     };
 
     let table_names: Vec<String> = match db.read_catalog(MDB_TABLE) {
-        Some(catalog) => catalog
-            .iter()
+        Some(catalog) => (&catalog)
+            .into_iter()
             .filter(|entry| entry.is_user_table())
             .map(|entry| entry.name().to_owned())
             .collect(),
@@ -100,7 +100,7 @@ pub fn run(args: Args) -> i32 {
             std::process::exit(1);
         };
 
-        for col in table.columns() {
+        for col in &table {
             let col_name_bytes = col.name().as_bytes();
             let _ = cfile.write_all(b"\tfprintf (stdout, \"x.");
             for &ch in col_name_bytes {

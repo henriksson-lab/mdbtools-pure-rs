@@ -32,10 +32,9 @@ pub fn run(args: Args) -> i32 {
     };
 
     if let Some(mut table) = db.read_table(&args.table) {
-        let mut rows = table.rows();
-        while let Some(row) = rows.next_row() {
-            for idx in 0..row.len() {
-                println!("column {} is {}", idx + 1, row.get(idx).unwrap_or(""));
+        for values in table.rows() {
+            for (idx, value) in values.into_iter().enumerate() {
+                println!("column {} is {}", idx + 1, value);
             }
         }
     }

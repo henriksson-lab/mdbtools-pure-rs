@@ -38,7 +38,7 @@ pub fn run(args: Args) -> i32 {
     };
 
     if let Some(mut table) = db.read_table(&table_name) {
-        let col_types: Vec<_> = table.columns().map(|col| col.col_type()).collect();
+        let col_types: Vec<_> = (&table).into_iter().map(|col| col.col_type()).collect();
 
         println!("/******************************************************************/");
         println!("/* THIS IS AN AUTOMATICALLY GENERATED FILE.  DO NOT EDIT IT!!!!!! */");
@@ -51,8 +51,7 @@ pub fn run(args: Args) -> i32 {
         println!("const {} {}_array [] = {{", table_name, table_name);
 
         let mut started = false;
-        let mut rows = table.rows();
-        while let Some(row) = rows.next_row() {
+        for row in table.rows() {
             if started {
                 println!(",");
             }
@@ -62,7 +61,7 @@ pub fn run(args: Args) -> i32 {
             print!("\t");
             for (idx, col_type) in col_types.iter().copied().enumerate() {
                 print!("\t");
-                let value = row.get(idx).unwrap_or("");
+                let value = row.get(idx).map_or("", String::as_str);
                 if quote_text && (col_type == MDB_TEXT || col_type == MDB_MEMO) {
                     print!("\"{}\"", value);
                 } else {

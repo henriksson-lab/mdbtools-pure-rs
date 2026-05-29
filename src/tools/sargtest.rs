@@ -6,13 +6,12 @@
 //! but (faithfully) ignore them.
 
 use std::io::Write;
-use std::os::raw::{c_char, c_int, c_void};
 
-use crate::libmdb::data::*;
+use crate::libmdb::data::{mdb_fetch_row, mdb_rewind_table};
 use crate::libmdb::sargs::*;
 use crate::mdbtools::*;
 use crate::safe::Db;
-use crate::tools::util::{cstr_copy, write_cstr};
+use crate::tools::util::{cstr_copy, write_cstr, BindBuffers};
 
 const TABLE_NAME: &std::ffi::CStr = c"Orders";
 const MDB_FILE: &std::ffi::CStr = c"Northwind.mdb";
@@ -40,7 +39,10 @@ pub fn run(_args: Args) -> i32 {
             std::process::exit(1);
         };
 
-        let column_names: Vec<String> = table.columns().map(|col| col.name().to_owned()).collect();
+        let column_names: Vec<String> = (&table)
+            .into_iter()
+            .map(|col| col.name().to_owned())
+            .collect();
         print_table(table.as_raw(), &column_names);
         0
     }
@@ -53,30 +55,23 @@ unsafe fn print_table(table: *mut MdbTableDef, column_names: &[String]) {
     sarg.op = MDB_EQUAL;
     // sarg.value.i = 11070;
     cstr_copy(&mut sarg.value.s, b"Reggiani Caseifici");
-    mdb_add_sarg_by_name(table, c"ShipName".as_ptr() as *mut c_char, &mut sarg);
+    mdb_add_sarg_by_name(
+        table,
+        c"ShipName".as_ptr().cast_mut(),
+        std::ptr::from_mut(&mut sarg),
+    );
 
     mdb_rewind_table(table);
 
     // Bind one Rust-owned buffer per column. The raw layer borrows these
-    // pointers across the fetch loop, so the boxed slices stay alive until
-    // scanning is complete.
+    // pointers across the fetch loop, so the buffers stay alive until scanning
+    // is complete.
     let num_cols = (*table).num_cols;
-    let mut bound_values: Vec<Box<[u8]>> = Vec::with_capacity(num_cols as usize);
-    for _ in 0..num_cols {
-        bound_values.push(vec![0; MDB_BIND_SIZE].into_boxed_slice());
-    }
-    for j in 0..num_cols as usize {
-        let ret = mdb_bind_column(
-            table,
-            (j + 1) as c_int,
-            bound_values[j].as_mut_ptr() as *mut c_void,
-            std::ptr::null_mut(),
-        );
-        if ret == -1 {
-            // C: fprintf(stderr, "Failed to bind column {}", j+1);
-            eprintln!("Failed to bind column {}", (j + 1) as c_int);
-            std::process::exit(1);
-        }
+    let mut bound_values = BindBuffers::new(num_cols as usize, MDB_BIND_SIZE);
+    if let Err(column) = bound_values.bind_all_values_only(table) {
+        // C: fprintf(stderr, "Failed to bind column {}", j+1);
+        eprintln!("Failed to bind column {column}");
+        std::process::exit(1);
     }
 
     /* print header */
@@ -94,13 +89,10 @@ unsafe fn print_table(table: *mut MdbTableDef, column_names: &[String]) {
     while mdb_fetch_row(table) != 0 {
         let stdout = std::io::stdout();
         let mut stdout = stdout.lock();
-        write_cstr(&mut stdout, bound_values[0].as_ptr() as *const c_char);
+        write_cstr(&mut stdout, bound_values.value_as_c_char(0));
         for j in 1..num_cols {
             let _ = stdout.write_all(DELIMETER);
-            write_cstr(
-                &mut stdout,
-                bound_values[j as usize].as_ptr() as *const c_char,
-            );
+            write_cstr(&mut stdout, bound_values.value_as_c_char(j as usize));
         }
         let _ = stdout.write_all(b"\n");
     }

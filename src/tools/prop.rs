@@ -10,11 +10,11 @@ use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_void};
 
 use crate::libmdb::data::*;
-use crate::libmdb::fakeglib::{gchar, GPtrArray};
+use crate::libmdb::fakeglib::GPtrArray;
 use crate::libmdb::props::*;
 use crate::mdbtools::*;
 use crate::safe::Db;
-use crate::tools::util::{g_ptr_array_items, GPtr};
+use crate::tools::util::{GPtr, GPtrArrayIter, RawBuffer};
 
 /// `#define MDB_FULL_VERSION "@PACKAGE@ v@VERSION@"` -> "mdbtools v1.0.1"
 const MDB_FULL_VERSION: &str = "mdbtools v1.0.1";
@@ -74,45 +74,39 @@ pub fn run(args: Args) -> i32 {
             return 1;
         };
         let table = table_owner.as_raw();
-        let columns: Vec<*mut MdbColumn> = table_owner.columns().map(|col| col.as_raw()).collect();
         mdb_rewind_table(table);
 
         let bind_size = (*mdb).bind_size;
-        let mut name_buf = vec![0 as c_char; bind_size];
-        let mut prop_buf = vec![0u8; bind_size];
-        let name = name_buf.as_mut_ptr();
-        let buf = prop_buf.as_mut_ptr() as *mut c_void;
-        mdb_bind_column_by_name(
-            table,
-            b"Name\0".as_ptr() as *mut gchar,
-            name as *mut c_void,
-            std::ptr::null_mut(),
-        );
-        let col_num: c_int = mdb_bind_column_by_name(
-            table,
-            prop_col_name.as_ptr() as *mut gchar,
-            buf,
-            std::ptr::null_mut(),
-        );
+        let mut name = RawBuffer::new(bind_size);
+        let mut prop = RawBuffer::new(bind_size);
+        name.bind_by_cstr(table, c"Name", None);
+        let col_num: c_int = prop.bind_by_cstr(table, prop_col_name.as_c_str(), None);
         if col_num < 1 {
             // "Column %s not found in MSysObjects!\n"
             let s = prop_col_name.to_string_lossy();
             println!("Column {} not found in MSysObjects!", s);
             return 1;
         }
+        let Some(prop_col) =
+            GPtrArrayIter::<MdbColumn>::new((*table).columns, (*table).num_cols as usize)
+                .find(|&col| !col.is_null() && (*col).name() == prop_col_name.as_c_str())
+        else {
+            let s = prop_col_name.to_string_lossy();
+            println!("Column {} not found in MSysObjects!", s);
+            return 1;
+        };
 
         let mut found = 0;
         while mdb_fetch_row(table) != 0 {
-            if CStr::from_ptr(name) == object_name.as_c_str() {
+            if CStr::from_ptr(name.as_c_char()) == object_name.as_c_str() {
                 found = 1;
                 break;
             }
         }
 
         if found != 0 {
-            let col = columns[(col_num - 1) as usize];
             let mut size: usize = 0;
-            let kkd = GPtr::from_raw(mdb_ole_read_full(mdb, col, &mut size));
+            let kkd = GPtr::from_raw(mdb_ole_read_full(mdb, prop_col, &mut size));
             if size != 0 {
                 dump_kkd(mdb, kkd.as_ptr(), size);
             } else {
@@ -143,5 +137,5 @@ unsafe fn dump_kkd(mdb: *mut MdbHandle, kkd: *mut c_void, len: usize) {
 }
 
 unsafe fn props_array(aprops: *mut GPtrArray) -> impl Iterator<Item = *mut MdbProperties> {
-    g_ptr_array_items(aprops, (*aprops).len as usize).into_iter()
+    GPtrArrayIter::new(aprops, (*aprops).len as usize)
 }

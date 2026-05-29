@@ -97,7 +97,7 @@ fn main() -> std::io::Result<()> {
     let mut db = Db::open("tests/data/nwind.mdb")?;
 
     let catalog = db.read_catalog(mdbtools::MDB_TABLE).expect("catalog");
-    for entry in catalog.iter().filter(|entry| entry.is_user_table()) {
+    for entry in (&catalog).into_iter().filter(|entry| entry.is_user_table()) {
         println!("{}", entry.name());
     }
 

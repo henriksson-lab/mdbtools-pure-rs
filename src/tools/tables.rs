@@ -166,7 +166,7 @@ pub fn run(args: Args) -> i32 {
         std::process::exit(1);
     };
 
-    for entry in catalog.iter() {
+    for entry in &catalog {
         if entry.object_type() != objtype && objtype != MDB_ANY {
             continue;
         }

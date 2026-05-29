@@ -8,6 +8,7 @@ use crate::libmdb::backend::*;
 use crate::libmdb::fakeglib::*;
 use crate::mdbtools::*;
 use crate::safe::Db;
+use crate::tools::util::cstring_ptr_or_null;
 
 /// `#define MDB_FULL_VERSION "@PACKAGE@ v@VERSION@"` -> "mdbtools v1.0.1"
 const MDB_FULL_VERSION: &str = "mdbtools v1.0.1";
@@ -95,6 +96,60 @@ pub struct Args {
     backend: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct SchemaExportOptions {
+    drop_table: bool,
+    not_null: bool,
+    default_values: bool,
+    not_empty: bool,
+    comments: bool,
+    indexes: bool,
+    relations: bool,
+}
+
+impl SchemaExportOptions {
+    fn from_args(args: &Args) -> Self {
+        Self {
+            drop_table: Self::resolve(args.drop_table, args.no_drop_table, MDB_SHEXP_DROPTABLE),
+            not_null: Self::resolve(args.not_null, args.no_not_null, MDB_SHEXP_CST_NOTNULL),
+            default_values: Self::resolve(
+                args.default_values,
+                args.no_default_values,
+                MDB_SHEXP_DEFVALUES,
+            ),
+            not_empty: Self::resolve(args.not_empty, args.no_not_empty, MDB_SHEXP_CST_NOTEMPTY),
+            comments: Self::resolve(args.comments, args.no_comments, MDB_SHEXP_COMMENTS),
+            indexes: Self::resolve(args.indexes, args.no_indexes, MDB_SHEXP_INDEXES),
+            relations: Self::resolve(args.relations, args.no_relations, MDB_SHEXP_RELATIONS),
+        }
+    }
+
+    fn bits(self) -> guint32 {
+        [
+            (self.drop_table, MDB_SHEXP_DROPTABLE),
+            (self.not_null, MDB_SHEXP_CST_NOTNULL),
+            (self.default_values, MDB_SHEXP_DEFVALUES),
+            (self.not_empty, MDB_SHEXP_CST_NOTEMPTY),
+            (self.comments, MDB_SHEXP_COMMENTS),
+            (self.indexes, MDB_SHEXP_INDEXES),
+            (self.relations, MDB_SHEXP_RELATIONS),
+        ]
+        .into_iter()
+        .filter_map(|(enabled, bit)| enabled.then_some(bit as guint32))
+        .fold(0, |bits, bit| bits | bit)
+    }
+
+    fn resolve(pos: bool, neg: bool, default_bit: c_int) -> bool {
+        if pos {
+            true
+        } else if neg {
+            false
+        } else {
+            (MDB_SHEXP_DEFAULT & default_bit) != 0
+        }
+    }
+}
+
 pub fn run(args: Args) -> i32 {
     unsafe {
         if args.version {
@@ -104,35 +159,12 @@ pub fn run(args: Args) -> i32 {
         }
 
         // C requires 2 <= argc <= 3 (program + file [+ backend]).
-        let Some(file) = args.file else {
+        let Some(file) = args.file.as_deref() else {
             eprint!("Wrong number of arguments.\n\n");
             std::process::exit(1);
         };
 
-        // Resolve each boolean option: default from MDB_SHEXP_DEFAULT, then a
-        // positive flag forces 1, a negative flag forces 0 (last one wins via
-        // clap `overrides_with`, so only one of each pair can be present).
-        let resolve = |pos: bool, neg: bool, default_bit: c_int| -> bool {
-            if pos {
-                true
-            } else if neg {
-                false
-            } else {
-                (MDB_SHEXP_DEFAULT & default_bit) != 0
-            }
-        };
-
-        let opt_drop_table = resolve(args.drop_table, args.no_drop_table, MDB_SHEXP_DROPTABLE);
-        let opt_not_null = resolve(args.not_null, args.no_not_null, MDB_SHEXP_CST_NOTNULL);
-        let opt_def_values = resolve(
-            args.default_values,
-            args.no_default_values,
-            MDB_SHEXP_DEFVALUES,
-        );
-        let opt_not_empty = resolve(args.not_empty, args.no_not_empty, MDB_SHEXP_CST_NOTEMPTY);
-        let opt_comments = resolve(args.comments, args.no_comments, MDB_SHEXP_COMMENTS);
-        let opt_indexes = resolve(args.indexes, args.no_indexes, MDB_SHEXP_INDEXES);
-        let opt_relations = resolve(args.relations, args.no_relations, MDB_SHEXP_RELATIONS);
+        let export_options = SchemaExportOptions::from_args(&args);
 
         let mut db = match Db::open(&file) {
             Ok(db) => db,
@@ -157,39 +189,24 @@ pub fn run(args: Args) -> i32 {
             std::process::exit(1);
         }
 
-        let mut export_options: guint32 = 0;
-        for (enabled, bit) in [
-            (opt_drop_table, MDB_SHEXP_DROPTABLE),
-            (opt_not_null, MDB_SHEXP_CST_NOTNULL),
-            (opt_def_values, MDB_SHEXP_DEFVALUES),
-            (opt_not_empty, MDB_SHEXP_CST_NOTEMPTY),
-            (opt_comments, MDB_SHEXP_COMMENTS),
-            (opt_indexes, MDB_SHEXP_INDEXES),
-            (opt_relations, MDB_SHEXP_RELATIONS),
-        ] {
-            if enabled {
-                export_options |= bit as guint32;
-            }
-        }
-
         // tabname / namespace as nul-terminated C strings (or NULL).
         let tabname_c = args
             .table
             .as_ref()
             .map(|t| std::ffi::CString::new(t.as_str()).unwrap());
-        let tabname_ptr = tabname_c
-            .as_ref()
-            .map(|c| c.as_ptr() as *mut c_char)
-            .unwrap_or(std::ptr::null_mut());
+        let tabname_ptr = cstring_ptr_or_null(&tabname_c);
         let namespace_c = args.namespace.map(|n| std::ffi::CString::new(n).unwrap());
-        let namespace_ptr = namespace_c
-            .as_ref()
-            .map(|c| c.as_ptr() as *mut c_char)
-            .unwrap_or(std::ptr::null_mut());
+        let namespace_ptr = cstring_ptr_or_null(&namespace_c);
 
         let success = {
             let mut out = std::io::stdout().lock();
-            mdb_print_schema(mdb, &mut out, tabname_ptr, namespace_ptr, export_options)
+            mdb_print_schema(
+                mdb,
+                &mut out,
+                tabname_ptr,
+                namespace_ptr,
+                export_options.bits(),
+            )
         };
         if !tabname_ptr.is_null() && success == 0 {
             let name = args.table.as_deref().unwrap_or("");

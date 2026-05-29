@@ -38,7 +38,7 @@ pub fn run(args: Args) -> i32 {
 
     let mut found = 0;
     let mut out = std::io::stdout().lock();
-    for entry in catalog.iter() {
+    for entry in &catalog {
         if entry.object_type() == MDB_TABLE && entry.name() == table {
             unsafe { mdb_table_dump(entry.as_raw(), &mut out) };
             found += 1;
@@ -48,7 +48,7 @@ pub fn run(args: Args) -> i32 {
 
     if found == 0 {
         // C: fprintf(stderr, "No table named %s found.\n", c_table);
-        eprintln!("No table named {} found.", table);
+        eprintln!("No table named {table} found.");
     }
     0
 }

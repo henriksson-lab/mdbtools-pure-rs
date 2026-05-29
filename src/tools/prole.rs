@@ -5,14 +5,16 @@
 
 use std::ffi::{CStr, CString};
 use std::io::Write;
-use std::os::raw::{c_char, c_int, c_void};
+use std::os::raw::{c_char, c_int};
 
 use crate::libmdb::data::*;
 use crate::libmdb::dump::*;
 use crate::libmdb::sargs::*;
 use crate::mdbtools::*;
 use crate::safe::Db;
-use crate::tools::util::{cstr_bytes, cstr_bytes_or_null, cstr_copy, strtok_byte};
+use crate::tools::util::{
+    cstr_bytes, cstr_bytes_or_null, cstr_copy, strtok_byte, MutCString, RawBuffer,
+};
 
 #[derive(clap::Args, Debug)]
 pub struct Args {
@@ -42,34 +44,24 @@ pub fn run(args: Args) -> i32 {
 
     let colname = CString::new(column_name).unwrap();
     // sargs is destructively tokenized; own a mutable buffer.
-    let mut sargs_owned: Option<Vec<u8>> = args.sargs.as_ref().map(|s| {
-        let mut v = s.as_bytes().to_vec();
-        v.push(0);
-        v
-    });
-    let sargname: *mut c_char = match sargs_owned.as_mut() {
-        Some(v) => v.as_mut_ptr() as *mut c_char,
-        None => std::ptr::null_mut(),
-    };
+    let mut sargs_owned = args.sargs.as_deref().map(MutCString::new);
+    let sargname = sargs_owned
+        .as_mut()
+        .map_or(std::ptr::null_mut(), |s| s.as_mut_c_char());
 
     unsafe {
-        dump_ole(table.as_raw(), colname.as_ptr() as *mut c_char, sargname);
+        dump_ole(table.as_raw(), colname.as_ptr().cast_mut(), sargname);
     }
     0
 }
 
 /// void dump_ole(MdbTableDef *table, char *colname, char *sargname)
 unsafe fn dump_ole(table: *mut MdbTableDef, colname: *mut c_char, sargname: *mut c_char) {
-    let mut ole_data = vec![0 as c_char; 200000].into_boxed_slice();
+    let mut ole_data = RawBuffer::new(200000);
     let mut len: c_int = 0;
     let mut sarg = MdbSarg::default();
 
-    mdb_bind_column_by_name(
-        table,
-        colname,
-        ole_data.as_mut_ptr() as *mut c_void,
-        &mut len,
-    );
+    ole_data.bind_by_name(table, colname, Some(&mut len));
 
     if !sargname.is_null() {
         let mut state: *mut c_char = sargname;
@@ -93,18 +85,13 @@ unsafe fn dump_ole(table: *mut MdbTableDef, colname: *mut c_char, sargname: *mut
         if !sargval.is_null() {
             cstr_copy(&mut sarg.value.s, cstr_bytes(sargval));
         }
-        mdb_add_sarg_by_name(table, sargcol, &mut sarg);
+        mdb_add_sarg_by_name(table, sargcol, std::ptr::from_mut(&mut sarg));
     }
 
     mdb_rewind_table(table);
     let mut out = std::io::stdout().lock();
     while mdb_fetch_row(table) != 0 {
-        mdb_buffer_dump(
-            &mut out,
-            ole_data.as_ptr() as *const c_void,
-            0,
-            len as usize,
-        );
+        mdb_buffer_dump(&mut out, ole_data.as_c_void(), 0, len as usize);
         let _ = out.write_all(b"---\n");
     }
 }

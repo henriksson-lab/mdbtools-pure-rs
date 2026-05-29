@@ -3,13 +3,13 @@
 //! Lists the queries stored in a database, or dumps the SQL for a named query.
 
 use std::ffi::{CStr, CString};
-use std::os::raw::{c_char, c_int, c_void};
+use std::os::raw::{c_char, c_int};
 
 use crate::libmdb::data::*;
 use crate::libmdb::fakeglib::*;
 use crate::mdbtools::*;
 use crate::safe::{Catalog, Db};
-use crate::tools::util::{cstr_append, cstr_bytes, cstr_copy};
+use crate::tools::util::{cstr_append, cstr_bytes, cstr_copy, cstring_ptr_or_null, RawBuffer};
 
 const QUERY_BIND_SIZE: usize = 200000;
 
@@ -40,56 +40,46 @@ fn catoi(s: &[u8]) -> i32 {
     v as i32
 }
 
-/// Helper: build a mutable slice spanning the bind buffer for `&mut [c_char]`-taking helpers.
-/// SAFETY: caller asserts `p` points to an allocation of at least `QUERY_BIND_SIZE` bytes.
-unsafe fn buf_mut<'a>(p: *mut c_char) -> &'a mut [c_char] {
-    std::slice::from_raw_parts_mut(p, QUERY_BIND_SIZE)
-}
-
-fn bind_buffer(size: usize) -> Box<[c_char]> {
-    vec![0; size].into_boxed_slice()
-}
-
 struct QueryFields {
-    attribute: Box<[c_char]>,
-    expression: Box<[c_char]>,
-    flag: Box<[c_char]>,
-    name1: Box<[c_char]>,
-    name2: Box<[c_char]>,
-    objectid: Box<[c_char]>,
-    order: Box<[c_char]>,
+    attribute: RawBuffer,
+    expression: RawBuffer,
+    flag: RawBuffer,
+    name1: RawBuffer,
+    name2: RawBuffer,
+    objectid: RawBuffer,
+    order: RawBuffer,
 }
 
 impl QueryFields {
     fn new(size: usize) -> Self {
         Self {
-            attribute: bind_buffer(size),
-            expression: bind_buffer(size),
-            flag: bind_buffer(size),
-            name1: bind_buffer(size),
-            name2: bind_buffer(size),
-            objectid: bind_buffer(size),
-            order: bind_buffer(size),
+            attribute: RawBuffer::new(size),
+            expression: RawBuffer::new(size),
+            flag: RawBuffer::new(size),
+            name1: RawBuffer::new(size),
+            name2: RawBuffer::new(size),
+            objectid: RawBuffer::new(size),
+            order: RawBuffer::new(size),
         }
     }
 }
 
 struct SqlParts {
-    tables: Box<[c_char]>,
-    predicate: Box<[c_char]>,
-    columns: Box<[c_char]>,
-    where_clause: Box<[c_char]>,
-    sorting: Box<[c_char]>,
+    tables: RawBuffer,
+    predicate: RawBuffer,
+    columns: RawBuffer,
+    where_clause: RawBuffer,
+    sorting: RawBuffer,
 }
 
 impl SqlParts {
     fn new(size: usize) -> Self {
         Self {
-            tables: bind_buffer(size),
-            predicate: bind_buffer(size),
-            columns: bind_buffer(size),
-            where_clause: bind_buffer(size),
-            sorting: bind_buffer(size),
+            tables: RawBuffer::new(size),
+            predicate: RawBuffer::new(size),
+            columns: RawBuffer::new(size),
+            where_clause: RawBuffer::new(size),
+            sorting: RawBuffer::new(size),
         }
     }
 }
@@ -144,27 +134,16 @@ pub fn run(args: Args) -> i32 {
             .delimiter
             .as_ref()
             .map(|d| CString::new(d.as_str()).unwrap());
-        let delimiter: *mut c_char = match &delimiter_cs {
-            Some(cs) => cs.as_ptr() as *mut c_char,
-            None => std::ptr::null_mut(),
-        };
+        let delimiter = cstring_ptr_or_null(&delimiter_cs);
 
         let mut fields = QueryFields::new(bind_size);
         let mut sql = SqlParts::new(bind_size);
-        let attribute = fields.attribute.as_mut_ptr();
-        let expression = fields.expression.as_mut_ptr();
-        let flag = fields.flag.as_mut_ptr();
-        let name1 = fields.name1.as_mut_ptr();
-        let name2 = fields.name2.as_mut_ptr();
-        let objectid = fields.objectid.as_mut_ptr();
-        let order = fields.order.as_mut_ptr();
-        let sql_tables = sql.tables.as_mut_ptr();
-        let sql_predicate = sql.predicate.as_mut_ptr();
-        let sql_columns = sql.columns.as_mut_ptr();
-        let sql_where = sql.where_clause.as_mut_ptr();
-        let sql_sorting = sql.sorting.as_mut_ptr();
+        let attribute = fields.attribute.as_mut_c_char();
+        let expression = fields.expression.as_mut_c_char();
+        let flag = fields.flag.as_mut_c_char();
+        let name1 = fields.name1.as_mut_c_char();
+        let objectid = fields.objectid.as_mut_c_char();
         let mut flagint: c_int;
-        let _ = (name2, order);
 
         // The original counts argc (program name + positionals). With clap the
         // program name is dropped, so argc == 1 + number of positionals present.
@@ -249,48 +228,13 @@ pub fn run(args: Args) -> i32 {
             };
             let table = table_owner.as_raw();
 
-            mdb_bind_column_by_name(
-                table,
-                c"Attribute".as_ptr() as *mut gchar,
-                attribute as *mut c_void,
-                std::ptr::null_mut(),
-            );
-            mdb_bind_column_by_name(
-                table,
-                c"Expression".as_ptr() as *mut gchar,
-                expression as *mut c_void,
-                std::ptr::null_mut(),
-            );
-            mdb_bind_column_by_name(
-                table,
-                c"Flag".as_ptr() as *mut gchar,
-                flag as *mut c_void,
-                std::ptr::null_mut(),
-            );
-            mdb_bind_column_by_name(
-                table,
-                c"Name1".as_ptr() as *mut gchar,
-                name1 as *mut c_void,
-                std::ptr::null_mut(),
-            );
-            mdb_bind_column_by_name(
-                table,
-                c"Name2".as_ptr() as *mut gchar,
-                name2 as *mut c_void,
-                std::ptr::null_mut(),
-            );
-            mdb_bind_column_by_name(
-                table,
-                c"ObjectId".as_ptr() as *mut gchar,
-                objectid as *mut c_void,
-                std::ptr::null_mut(),
-            );
-            mdb_bind_column_by_name(
-                table,
-                c"Order".as_ptr() as *mut gchar,
-                order as *mut c_void,
-                std::ptr::null_mut(),
-            );
+            fields.attribute.bind_by_cstr(table, c"Attribute", None);
+            fields.expression.bind_by_cstr(table, c"Expression", None);
+            fields.flag.bind_by_cstr(table, c"Flag", None);
+            fields.name1.bind_by_cstr(table, c"Name1", None);
+            fields.name2.bind_by_cstr(table, c"Name2", None);
+            fields.objectid.bind_by_cstr(table, c"ObjectId", None);
+            fields.order.bind_by_cstr(table, c"Order", None);
 
             mdb_rewind_table(table);
 
@@ -302,34 +246,34 @@ pub fn run(args: Args) -> i32 {
                         3 => {
                             // predicate
                             if flagint & 0x30 != 0 {
-                                cstr_copy(buf_mut(sql_predicate), b" TOP ");
-                                cstr_append(buf_mut(sql_predicate), cstr_bytes(name1));
+                                cstr_copy(sql.predicate.as_mut_c_chars(), b" TOP ");
+                                cstr_append(sql.predicate.as_mut_c_chars(), cstr_bytes(name1));
                                 if flagint & 0x20 != 0 {
-                                    cstr_append(buf_mut(sql_predicate), b" PERCENT");
+                                    cstr_append(sql.predicate.as_mut_c_chars(), b" PERCENT");
                                 }
                             } else if flagint & 0x8 != 0 {
-                                cstr_copy(buf_mut(sql_predicate), b" DISTINCTROW");
+                                cstr_copy(sql.predicate.as_mut_c_chars(), b" DISTINCTROW");
                             } else if flagint & 0x2 != 0 {
-                                cstr_copy(buf_mut(sql_predicate), b" DISTINCT");
+                                cstr_copy(sql.predicate.as_mut_c_chars(), b" DISTINCT");
                             }
                         }
                         5 => {
                             // table name
-                            if *sql_tables != 0 {
-                                cstr_append(buf_mut(sql_tables), b",");
+                            if !sql.tables.is_empty_cstr() {
+                                cstr_append(sql.tables.as_mut_c_chars(), b",");
                             }
-                            cstr_append(buf_mut(sql_tables), b"[");
-                            cstr_append(buf_mut(sql_tables), cstr_bytes(name1));
-                            cstr_append(buf_mut(sql_tables), b"]");
+                            cstr_append(sql.tables.as_mut_c_chars(), b"[");
+                            cstr_append(sql.tables.as_mut_c_chars(), cstr_bytes(name1));
+                            cstr_append(sql.tables.as_mut_c_chars(), b"]");
                         }
                         6 => {
                             // column name
                             let expr_bytes = cstr_bytes(expression);
-                            if *sql_columns == 0 {
-                                cstr_copy(buf_mut(sql_columns), expr_bytes);
+                            if sql.columns.is_empty_cstr() {
+                                cstr_copy(sql.columns.as_mut_c_chars(), expr_bytes);
                             } else {
-                                cstr_append(buf_mut(sql_columns), b",");
-                                cstr_append(buf_mut(sql_columns), expr_bytes);
+                                cstr_append(sql.columns.as_mut_c_chars(), b",");
+                                cstr_append(sql.columns.as_mut_c_chars(), expr_bytes);
                             }
                         }
                         7 => {
@@ -337,15 +281,15 @@ pub fn run(args: Args) -> i32 {
                         }
                         8 => {
                             // where clause
-                            cstr_copy(buf_mut(sql_where), cstr_bytes(expression));
+                            cstr_copy(sql.where_clause.as_mut_c_chars(), cstr_bytes(expression));
                         }
                         11 => {
                             // sorting
-                            if *sql_sorting == 0 {
-                                cstr_copy(buf_mut(sql_sorting), b"ORDER BY ");
-                                cstr_append(buf_mut(sql_sorting), cstr_bytes(expression));
+                            if sql.sorting.is_empty_cstr() {
+                                cstr_copy(sql.sorting.as_mut_c_chars(), b"ORDER BY ");
+                                cstr_append(sql.sorting.as_mut_c_chars(), cstr_bytes(expression));
                                 if CStr::from_ptr(name1) == c"D" {
-                                    cstr_append(buf_mut(sql_sorting), b" DESCENDING");
+                                    cstr_append(sql.sorting.as_mut_c_chars(), b" DESCENDING");
                                 }
                             }
                         }
@@ -356,14 +300,14 @@ pub fn run(args: Args) -> i32 {
 
             /* print out the sql statement */
             // Use to_string_lossy on each C buffer for %s emission.
-            let pred = CStr::from_ptr(sql_predicate).to_string_lossy();
-            let cols = CStr::from_ptr(sql_columns).to_string_lossy();
-            let tabs = CStr::from_ptr(sql_tables).to_string_lossy();
-            let sortv = CStr::from_ptr(sql_sorting).to_string_lossy();
-            if *sql_where == 0 {
+            let pred = CStr::from_ptr(sql.predicate.as_c_char()).to_string_lossy();
+            let cols = CStr::from_ptr(sql.columns.as_c_char()).to_string_lossy();
+            let tabs = CStr::from_ptr(sql.tables.as_c_char()).to_string_lossy();
+            let sortv = CStr::from_ptr(sql.sorting.as_c_char()).to_string_lossy();
+            if sql.where_clause.is_empty_cstr() {
                 println!("SELECT{} {} FROM {} {}", pred, cols, tabs, sortv);
             } else {
-                let wh = CStr::from_ptr(sql_where).to_string_lossy();
+                let wh = CStr::from_ptr(sql.where_clause.as_c_char()).to_string_lossy();
                 println!(
                     "SELECT{} {} FROM {} WHERE {} {}",
                     pred, cols, tabs, wh, sortv
@@ -400,33 +344,21 @@ unsafe fn list_queries(catalog: &Catalog<'_>, line_break: c_int, delimiter: *mut
 unsafe fn mdb_get_query_id(db: &mut Db, query: *const c_char) -> Option<CString> {
     let mdb = db.as_raw();
     let bind_size = (*mdb).bind_size;
-    let mut id_buf = bind_buffer(bind_size);
-    let mut name_buf = bind_buffer(bind_size);
-    let id = id_buf.as_mut_ptr();
-    let name = name_buf.as_mut_ptr();
+    let mut id = RawBuffer::new(bind_size);
+    let mut name = RawBuffer::new(bind_size);
 
     let table_owner = db.read_table("MSysObjects")?;
     let table = table_owner.as_raw();
 
     let mut result = None;
-    mdb_bind_column_by_name(
-        table,
-        c"Id".as_ptr() as *mut gchar,
-        id as *mut c_void,
-        std::ptr::null_mut(),
-    );
-    mdb_bind_column_by_name(
-        table,
-        c"Name".as_ptr() as *mut gchar,
-        name as *mut c_void,
-        std::ptr::null_mut(),
-    );
+    id.bind_by_cstr(table, c"Id", None);
+    name.bind_by_cstr(table, c"Name", None);
 
     mdb_rewind_table(table);
 
     while mdb_fetch_row(table) != 0 {
-        if CStr::from_ptr(query) == CStr::from_ptr(name) {
-            result = Some(CStr::from_ptr(id).to_owned());
+        if CStr::from_ptr(query) == CStr::from_ptr(name.as_c_char()) {
+            result = Some(CStr::from_ptr(id.as_c_char()).to_owned());
             break;
         }
     }
