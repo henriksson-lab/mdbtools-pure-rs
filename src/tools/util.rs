@@ -3,7 +3,9 @@ use std::io::Write;
 use std::os::raw::{c_char, c_void};
 
 use crate::libmdb::data::{mdb_bind_column, mdb_bind_column_by_name};
-use crate::libmdb::fakeglib::{g_free, g_ptr_array_item, g_strfreev, GPtrArray};
+use crate::libmdb::fakeglib::{
+    c_str_bytes, c_str_bytes_with_nul, g_free, g_ptr_array_item, g_strfreev, GPtrArray,
+};
 use crate::mdbtools::MdbTableDef;
 use crate::safe::Column;
 
@@ -308,11 +310,11 @@ pub(super) unsafe fn cstr_bytes_or_null<'a>(p: *const c_char) -> &'a [u8] {
     if p.is_null() {
         return b"(null)";
     }
-    std::ffi::CStr::from_ptr(p).to_bytes()
+    c_str_bytes(p)
 }
 
 pub(super) unsafe fn cstr_bytes<'a>(p: *const c_char) -> &'a [u8] {
-    std::ffi::CStr::from_ptr(p).to_bytes()
+    c_str_bytes(p)
 }
 
 pub(super) unsafe fn cstr_len(p: *const c_char) -> usize {
@@ -323,7 +325,7 @@ pub(super) unsafe fn write_cstr(w: &mut dyn Write, p: *const c_char) {
     if p.is_null() {
         return;
     }
-    let _ = w.write_all(std::ffi::CStr::from_ptr(p).to_bytes());
+    let _ = w.write_all(c_str_bytes(p));
 }
 
 pub(super) struct StrtokState {

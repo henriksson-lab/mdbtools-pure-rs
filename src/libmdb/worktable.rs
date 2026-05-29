@@ -35,7 +35,7 @@ pub unsafe fn mdb_fill_temp_col(
 ) {
     std::ptr::write_bytes(tcol as *mut u8, 0, std::mem::size_of::<MdbColumn>());
     let tcol_ref = &mut *tcol;
-    let src_bytes = CStr::from_ptr(col_name).to_bytes();
+    let src_bytes = c_str_bytes(col_name);
     copy_cstr_bounded(&mut tcol_ref.name, src_bytes);
     tcol_ref.col_type = col_type;
     if (col_type == MDB_TEXT) || (col_type == MDB_MEMO) {
@@ -74,7 +74,7 @@ pub unsafe fn mdb_create_temp_table(mdb: *mut MdbHandle, name: *mut c_char) -> *
         entry_ref.mdb = mdb;
         entry_ref.object_type = MDB_TABLE;
         entry_ref.table_pg = 0;
-        let name_bytes = CStr::from_ptr(name).to_bytes();
+        let name_bytes = c_str_bytes(name);
         copy_cstr_bounded(&mut entry_ref.object_name, name_bytes);
     }
 

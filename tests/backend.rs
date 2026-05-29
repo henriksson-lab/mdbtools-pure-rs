@@ -53,9 +53,9 @@ unsafe fn find_col_of_type(
 /// call, which would dangle the `col->table->entry` back-pointers of any table
 /// opened earlier. Going through the catalog entries with `mdb_read_table`
 /// keeps every opened table valid simultaneously.
-unsafe fn open_table(mdb: *mut MdbHandle, catalog: *mut GPtrArray, name: &str) -> *mut MdbTableDef {
-    for i in 0..(*catalog).len {
-        let entry = g_ptr_array_index(catalog, i as usize) as *mut MdbCatalogEntry;
+unsafe fn open_table(mdb: *mut MdbHandle, catalog: &Vec<*mut MdbCatalogEntry>, name: &str) -> *mut MdbTableDef {
+    for i in 0..catalog.len() {
+        let entry = catalog[i];
         if (*entry).name_str() == name {
             let table = mdb_read_table(entry);
             assert!(!table.is_null(), "read_table failed for `{name}`");
@@ -84,8 +84,8 @@ fn test_per_backend_type_mapping() {
     unsafe {
         let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
         assert!(!mdb.is_null());
-        let catalog = mdb_read_catalog(mdb, MDB_TABLE);
-        assert!(!catalog.is_null());
+        assert!(mdb_read_catalog(mdb, MDB_TABLE));
+        let catalog = &(*mdb).catalog;
 
         // Customers: CustomerID is TEXT in Northwind. Find a TEXT column.
         let customers = open_table(mdb, catalog, "Customers");

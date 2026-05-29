@@ -7,7 +7,6 @@ use crate::libmdb::fakeglib::*;
 use crate::libmdb::props::{mdb_free_props, mdb_kkd_to_props};
 use crate::libmdb::table::{mdb_column, mdb_free_tabledef, mdb_read_columns, mdb_read_table};
 use crate::mdbtools::*;
-use std::ffi::CStr;
 use std::io::Write;
 use std::os::raw::{c_char, c_void};
 use std::ptr;
@@ -17,8 +16,8 @@ use std::ptr;
 /* ------------------------------------------------------------------ */
 
 /// `strcasecmp(s1, s2)` — case-insensitive ASCII equality.
-fn ascii_str_eq_ignore_case(s1: &CStr, s2: &CStr) -> bool {
-    s1.to_bytes().eq_ignore_ascii_case(s2.to_bytes())
+fn ascii_str_eq_ignore_case(s1: &[u8], s2: &[u8]) -> bool {
+    s1.eq_ignore_ascii_case(s2)
 }
 
 fn c_atol_bytes(bytes: &[u8]) -> i64 {
@@ -71,8 +70,8 @@ fn copy_bytes_into(dst: &mut [u8], src: &[u8]) {
     dst[n] = 0;
 }
 
-fn copy_cstr_into(dst: &mut [u8], src: &CStr) {
-    copy_bytes_into(dst, src.to_bytes());
+fn copy_cstr_into(dst: &mut [u8], src: &[u8]) {
+    copy_bytes_into(dst, src);
 }
 
 /// const char *mdb_get_objtype_string(int obj_type)
@@ -101,13 +100,11 @@ pub unsafe fn mdb_get_objtype_string(obj_type: i32) -> *const c_char {
 
 /// void mdb_free_catalog(MdbHandle *mdb)
 pub unsafe fn mdb_free_catalog(mdb: *mut MdbHandle) {
-    if mdb.is_null() || (*mdb).catalog.is_null() {
+    if mdb.is_null() || (*mdb).catalog.is_empty() {
         return;
     }
     let mdb = &mut *mdb;
-    let catalog = mdb.catalog;
-    for i in 0..(*catalog).len {
-        let entry = g_ptr_array_item::<MdbCatalogEntry>(catalog, i as usize);
+    for &entry in &mdb.catalog {
         if !entry.is_null() {
             for &prop in &(*entry).props {
                 mdb_free_props(prop);
@@ -115,27 +112,32 @@ pub unsafe fn mdb_free_catalog(mdb: *mut MdbHandle) {
             drop(Box::from_raw(entry));
         }
     }
-    // NOTE: continued use of g_free below routes through fakeglib (pure Rust).
-    g_ptr_array_free(catalog, TRUE);
-    mdb.catalog = ptr::null_mut();
+    mdb.catalog.clear();
+}
+
+/// Index a catalog entry list (the `Vec<*mut _>` replacement for
+/// `g_ptr_array_item::<MdbCatalogEntry>(cat, i)`).
+#[inline]
+pub unsafe fn mdb_catalog_entry(cat: &[*mut MdbCatalogEntry], i: usize) -> *mut MdbCatalogEntry {
+    cat[i]
 }
 
 /// GPtrArray *mdb_read_catalog(MdbHandle *mdb, int objtype)
-pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: i32) -> *mut GPtrArray {
+pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: i32) -> bool {
     let mut table: *mut MdbTableDef = ptr::null_mut();
     let mut msysobj = MdbCatalogEntry::default();
     let mut kkd_size_ole: i32 = 0;
 
     if mdb.is_null() {
-        return ptr::null_mut();
+        return false;
     }
-    if !(*mdb).catalog.is_null() {
+    if !(*mdb).catalog.is_empty() {
         mdb_free_catalog(mdb);
     }
     let bind_size;
     {
         let m = &mut *mdb;
-        m.catalog = g_ptr_array_new();
+        m.catalog.clear();
         m.num_catalog = 0;
         bind_size = m.bind_size;
     }
@@ -158,7 +160,7 @@ pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: i32) -> *mut GPtrAr
         m.object_type = MDB_TABLE;
         m.table_pg = 2;
         let dst = &mut m.object_name[..];
-        copy_cstr_into(dst, c"MSysObjects");
+        copy_cstr_into(dst, b"MSysObjects");
     }
 
     /* mdb_table_dump(&msysobj); */
@@ -248,7 +250,7 @@ pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: i32) -> *mut GPtrAr
                 {
                     let m = &mut *mdb;
                     m.num_catalog += 1;
-                    g_ptr_array_add(m.catalog, entry as *mut c_void);
+                    m.catalog.push(entry);
                 }
                 if kkd_size_ole != 0 {
                     let mut kkd_len: usize = 0;
@@ -271,7 +273,7 @@ pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: i32) -> *mut GPtrAr
         mdb_free_tabledef(table);
     }
 
-    (*mdb).catalog
+    true
 }
 
 /// MdbCatalogEntry *mdb_get_catalogentry_by_name(MdbHandle *mdb, const c_char* name)
@@ -281,8 +283,8 @@ pub unsafe fn mdb_get_catalogentry_by_name(
 ) -> *mut MdbCatalogEntry {
     let mdb_ref = &*mdb;
     for i in 0..mdb_ref.num_catalog {
-        let entry = g_ptr_array_item::<MdbCatalogEntry>(mdb_ref.catalog, i as usize);
-        if ascii_str_eq_ignore_case((*entry).name(), CStr::from_ptr(name)) {
+        let entry = mdb_catalog_entry(&mdb_ref.catalog, i as usize);
+        if ascii_str_eq_ignore_case((*entry).name().to_bytes(), c_str_bytes(name)) {
             return entry;
         }
     }
@@ -297,7 +299,7 @@ pub unsafe fn mdb_dump_catalog(mdb: *mut MdbHandle, outfile: &mut dyn Write, obj
     mdb_read_catalog(mdb, obj_type);
     let mdb_ref = &*mdb;
     for i in 0..mdb_ref.num_catalog {
-        let entry = g_ptr_array_item::<MdbCatalogEntry>(mdb_ref.catalog, i as usize);
+        let entry = mdb_catalog_entry(&mdb_ref.catalog, i as usize);
         let entry = &*entry;
         if obj_type == MDB_ANY || entry.object_type == obj_type {
             let mut type_str = mdb_get_objtype_string(entry.object_type);
@@ -305,7 +307,7 @@ pub unsafe fn mdb_dump_catalog(mdb: *mut MdbHandle, outfile: &mut dyn Write, obj
                 type_str = c"Unknown".as_ptr();
             }
             // %-12s / %-48s / %06lx
-            let type_s = CStr::from_ptr(type_str).to_string_lossy();
+            let type_s = String::from_utf8_lossy(c_str_bytes(type_str));
             let name_s = entry.name_str();
             let _ = writeln!(
                 outfile,

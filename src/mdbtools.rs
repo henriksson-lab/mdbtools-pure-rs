@@ -5,6 +5,7 @@
 use std::os::raw::{c_char, c_void};
 
 use crate::libmdb::fakeglib::{GHashTable, GPtrArray};
+use std::collections::HashMap;
 
 /* ------------------------------------------------------------------ */
 /* simple constants                                                    */
@@ -118,9 +119,10 @@ pub const MDB_USE_INDEX: i32 = 0x0040;
 pub const MDB_NO_MEMO: i32 = 0x0080;
 
 #[repr(C)]
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum MdbUuidFormat {
     /// `"{XXXX-XX-XX-XXXXXXXX}"` format
+    #[default]
     MDB_BRACES_4_2_2_8,
     /// `"XXXX-XX-XX-XX-XXXXXX"` format (matches MS Access ODBC driver)
     MDB_NOBRACES_4_2_2_2_6,
@@ -269,16 +271,54 @@ pub struct MdbHandle {
     pub num_catalog: u32,
 
     // Non-cloneable fields start here
-    pub catalog: *mut GPtrArray,
+    /// Catalog entries. Container owned by this struct (so `MdbHandle` must be
+    /// `Box`-allocated); each element is a `Box`-allocated `MdbCatalogEntry`
+    /// freed via `Box::from_raw` in `mdb_free_catalog`.
+    pub catalog: Vec<*mut MdbCatalogEntry>,
     pub default_backend: *mut MdbBackend,
     pub backend_name: *mut c_char,
     pub relationships_table: *mut MdbTableDef,
     pub relationships_values: [*mut c_char; 5],
     pub stats: *mut MdbStatistics,
-    pub backends: *mut GHashTable,
+    /// Registered SQL backends by name. Owned `HashMap`; the `MdbBackend`
+    /// values are `Box`-allocated and freed in `mdb_remove_backends`.
+    pub backends: HashMap<Vec<u8>, *mut MdbBackend>,
     /* HAVE_ICONV_H build: iconv descriptors */
     pub iconv_in: iconv_t,
     pub iconv_out: iconv_t,
+}
+
+impl Default for MdbHandle {
+    fn default() -> Self {
+        Self {
+            f: std::ptr::null_mut(),
+            cur_pg: 0,
+            row_num: 0,
+            cur_pos: 0,
+            pg_buf: [0; MDB_PGSIZE],
+            alt_pg_buf: [0; MDB_PGSIZE],
+            // Placeholder; `mdb_open` sets the real format once the Jet version
+            // is known. (Kept a `&'static` so existing `(*mdb).fmt` deref sites
+            // are unchanged.)
+            fmt: &crate::libmdb::file::MdbJet3Constants,
+            bind_size: 0,
+            date_fmt: [0; 64],
+            shortdate_fmt: [0; 64],
+            repid_fmt: MdbUuidFormat::default(),
+            boolean_false_value: std::ptr::null(),
+            boolean_true_value: std::ptr::null(),
+            num_catalog: 0,
+            catalog: Vec::new(),
+            default_backend: std::ptr::null_mut(),
+            backend_name: std::ptr::null_mut(),
+            relationships_table: std::ptr::null_mut(),
+            relationships_values: [std::ptr::null_mut(); 5],
+            stats: std::ptr::null_mut(),
+            backends: HashMap::new(),
+            iconv_in: std::ptr::null_mut(),
+            iconv_out: std::ptr::null_mut(),
+        }
+    }
 }
 
 #[repr(C)]
@@ -325,7 +365,19 @@ impl Clone for MdbCatalogEntry {
 #[repr(C)]
 pub struct MdbProperties {
     pub name: *mut c_char,
-    pub hash: *mut GHashTable,
+    /// Property name → value, both raw bytes. Keys carry no trailing NUL;
+    /// values DO (so `lookup(...).as_ptr() as *const c_char` stays valid for
+    /// the C-string consumers). No UTF-8 assumption.
+    pub hash: HashMap<Vec<u8>, Vec<u8>>,
+}
+
+impl Default for MdbProperties {
+    fn default() -> Self {
+        Self {
+            name: std::ptr::null_mut(),
+            hash: HashMap::new(),
+        }
+    }
 }
 
 #[repr(C)]
@@ -350,7 +402,8 @@ pub struct MdbColumn {
     pub col_size: i32,
     pub bind_ptr: *mut c_void,
     pub len_ptr: *mut i32,
-    pub properties: *mut GHashTable,
+    /// Column properties (currently unused by the read path; kept for parity).
+    pub properties: HashMap<Vec<u8>, *mut c_void>,
     pub num_sargs: u32,
     /// Query sargs for this column. Container owned; elements are `g_malloc`'d
     /// `MdbSarg` raw pointers freed in `mdb_free_columns`. Requires `MdbColumn`
@@ -388,7 +441,7 @@ impl Default for MdbColumn {
             col_size: 0,
             bind_ptr: std::ptr::null_mut(),
             len_ptr: std::ptr::null_mut(),
-            properties: std::ptr::null_mut(),
+            properties: HashMap::new(),
             num_sargs: 0,
             sargs: Vec::new(),
             idx_sarg_cache: Vec::new(),
@@ -424,7 +477,7 @@ impl Clone for MdbColumn {
             col_size: self.col_size,
             bind_ptr: self.bind_ptr,
             len_ptr: self.len_ptr,
-            properties: self.properties,
+            properties: HashMap::new(),
             num_sargs: 0,
             sargs: Vec::new(),
             idx_sarg_cache: Vec::new(),

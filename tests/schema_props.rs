@@ -269,13 +269,9 @@ fn test_table_props_lenient() {
             eprintln!("Employees: table->props is NULL (no properties)");
         } else {
             let name = cstr((*p).name);
-            // The GHashTable here is backed by a GPtrArray of key/value pairs.
-            let hsize = if (*p).hash.is_null() || (*(*p).hash).array.is_null() {
-                0
-            } else {
-                (*(*(*p).hash).array).len
-            };
-            eprintln!("Employees: prop group `{name}`, {hsize} hash array slots");
+            // The property hash is now an owned `HashMap`.
+            let hsize = (&(*p).hash).len();
+            eprintln!("Employees: prop group `{name}`, {hsize} hash entries");
             // NOTE: lenient -- reaching here means props were readable without UB.
             let _ = hsize;
         }

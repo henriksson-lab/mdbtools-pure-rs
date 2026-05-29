@@ -26,9 +26,9 @@ use std::os::raw::{c_char, c_void};
 use std::path::Path;
 use std::ptr::NonNull;
 
-use crate::libmdb::catalog::mdb_read_catalog;
+use crate::libmdb::catalog::{mdb_catalog_entry, mdb_read_catalog};
 use crate::libmdb::data::{mdb_bind_column, mdb_fetch_row, mdb_rewind_table};
-use crate::libmdb::fakeglib::{g_ptr_array_item, GPtrArray};
+use crate::libmdb::fakeglib::{c_str_bytes, g_ptr_array_item, GPtrArray};
 use crate::libmdb::file::{mdb_close, mdb_open, mdb_read_pg};
 use crate::libmdb::table::{
     mdb_column, mdb_free_tabledef, mdb_is_system_table, mdb_read_columns, mdb_read_table_by_name,
@@ -44,7 +44,7 @@ fn cstr_to_str<'a>(p: *const c_char) -> &'a str {
     if p.is_null() {
         return "";
     }
-    unsafe { CStr::from_ptr(p).to_str().unwrap_or("") }
+    unsafe { std::str::from_utf8(c_str_bytes(p)).unwrap_or("") }
 }
 
 #[inline]
@@ -297,9 +297,11 @@ impl Db {
     /// The returned `Catalog` borrows from `self`; you can iterate its
     /// entries, look up by name, etc.
     pub fn read_catalog(&mut self, obj_type: i32) -> Option<Catalog<'_>> {
-        let entries = NonNull::new(unsafe { mdb_read_catalog(self.raw_ptr(), obj_type) })?;
+        if !unsafe { mdb_read_catalog(self.raw_ptr(), obj_type) } {
+            return None;
+        }
         Some(Catalog {
-            entries,
+            mdb: self.raw_ptr(),
             _db: PhantomData,
         })
     }
@@ -409,14 +411,14 @@ impl Drop for Db {
 /// the `MdbHandle` and are freed when the `Db` is dropped.
 #[derive(Debug)]
 pub struct Catalog<'a> {
-    entries: NonNull<GPtrArray>,
+    mdb: *const MdbHandle,
     _db: PhantomData<&'a Db>,
 }
 
 impl<'a> Catalog<'a> {
     /// Number of entries in the catalog.
     pub fn len(&self) -> usize {
-        ptr_array_len(self.entries)
+        unsafe { (*self.mdb).catalog.len() }
     }
 
     /// True if the catalog has no entries.
@@ -427,7 +429,7 @@ impl<'a> Catalog<'a> {
     /// Iterate over all entries.
     pub fn iter(&self) -> CatalogIter<'_> {
         CatalogIter {
-            entries: self.entries,
+            mdb: self.mdb,
             idx: 0,
             len: self.len(),
             _cat: PhantomData,
@@ -439,7 +441,7 @@ impl<'a> Catalog<'a> {
         if idx >= self.len() {
             return None;
         }
-        let raw = ptr_array_item::<MdbCatalogEntry>(self.entries, idx)?;
+        let raw = NonNull::new(unsafe { mdb_catalog_entry(&(*self.mdb).catalog, idx) })?;
         Some(CatalogEntry {
             raw,
             _cat: PhantomData,
@@ -477,7 +479,7 @@ impl<'a, 'b> IntoIterator for &'b Catalog<'a> {
 /// Iterator over a [`Catalog`]'s entries.
 #[derive(Debug)]
 pub struct CatalogIter<'a> {
-    entries: NonNull<GPtrArray>,
+    mdb: *const MdbHandle,
     idx: usize,
     len: usize,
     _cat: PhantomData<&'a ()>,
@@ -488,7 +490,7 @@ impl<'a> Iterator for CatalogIter<'a> {
 
     fn next(&mut self) -> Option<Self::Item> {
         while self.idx < self.len {
-            let raw = ptr_array_item::<MdbCatalogEntry>(self.entries, self.idx);
+            let raw = NonNull::new(unsafe { mdb_catalog_entry(&(*self.mdb).catalog, self.idx) });
             self.idx += 1;
             if let Some(raw) = raw {
                 return Some(CatalogEntry {

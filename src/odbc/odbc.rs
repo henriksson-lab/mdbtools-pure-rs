@@ -1720,9 +1720,9 @@ pub unsafe fn SQLColumns(
     mdb_temp_columns_end(ttable);
 
     let num_catalog = (*mdb).num_catalog;
-    let catalog = (*mdb).catalog;
+    let catalog = &(*mdb).catalog;
     for i in 0..num_catalog {
-        entry = g_ptr_array_item::<MdbCatalogEntry>(catalog, i as usize);
+        entry = mdb_catalog_entry(catalog, i as usize);
         /* TODO: Do more advanced matching */
         {
             let e: &MdbCatalogEntry = &*entry;
@@ -3038,9 +3038,9 @@ pub unsafe fn SQLTables(
 
     /* TODO: Sort the return list by TYPE, CAT, SCHEM, NAME */
     let num_catalog = (*mdb).num_catalog;
-    let catalog = (*mdb).catalog;
+    let catalog = &(*mdb).catalog;
     for i in 0..num_catalog {
-        entry = g_ptr_array_item::<MdbCatalogEntry>(catalog, i as usize);
+        entry = mdb_catalog_entry(catalog, i as usize);
         let entry_ref: &MdbCatalogEntry = &*entry;
 
         if mdb_is_user_table(entry) != 0 {

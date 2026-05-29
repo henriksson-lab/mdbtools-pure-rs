@@ -302,7 +302,7 @@ pub unsafe fn mdb_read_indices(table: *mut MdbTableDef) -> bool {
 
 /// Hash NUL-terminated text bytes for index comparisons.
 pub unsafe fn mdb_index_hash_text(mdb: *mut MdbHandle, text: *const u8, hash: *mut u8) {
-    let len = CStr::from_ptr(text.cast::<c_char>()).to_bytes().len();
+    let len = c_str_bytes(text.cast::<c_char>()).len();
     let transtbl: *const u8;
 
     if !IS_JET3(&*mdb) {
@@ -393,7 +393,7 @@ pub unsafe fn mdb_index_test_sargs(
          * This will go away eventually
          */
         if (*col).col_type == MDB_TEXT {
-            c_len = CStr::from_ptr(buf).to_bytes().len() as i32;
+            c_len = c_str_bytes(buf).len() as i32;
         } else {
             c_len = (*col).col_size;
         }

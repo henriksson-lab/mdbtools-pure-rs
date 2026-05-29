@@ -48,14 +48,14 @@ fn test_catalog_table_names() {
         let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
         assert!(!mdb.is_null());
 
-        let catalog = mdb_read_catalog(mdb, MDB_TABLE);
-        assert!(!catalog.is_null(), "mdb_read_catalog returned NULL");
+        assert!(mdb_read_catalog(mdb, MDB_TABLE), "mdb_read_catalog returned NULL");
+        let catalog = &(*mdb).catalog;
 
         let mut names = Vec::new();
-        let len = (*catalog).len;
+        let len = catalog.len();
         assert!(len > 0, "catalog is empty");
         for i in 0..len {
-            let entry = g_ptr_array_index(catalog, i as usize) as *mut MdbCatalogEntry;
+            let entry = catalog[i];
             let name = (*entry).name_str().into_owned();
             names.push(name);
         }

@@ -1,3 +1,4 @@
+use crate::libmdb::catalog::mdb_catalog_entry;
 use crate::libmdb::data::*;
 use crate::libmdb::fakeglib::*;
 use crate::libmdb::iconv::*;
@@ -18,7 +19,7 @@ unsafe fn write_cprintf_args(outfile: &mut dyn Write, fmt: *const c_char, args: 
     if fmt.is_null() {
         return;
     }
-    let bytes = CStr::from_ptr(fmt).to_bytes();
+    let bytes = c_str_bytes(fmt);
     let mut i = 0usize;
     let mut a = 0usize;
     while i < bytes.len() {
@@ -40,7 +41,7 @@ unsafe fn write_cprintf_args(outfile: &mut dyn Write, fmt: *const c_char, args: 
                 }
                 b's' => {
                     if a < args.len() && !args[a].is_null() {
-                        let s = CStr::from_ptr(args[a]).to_bytes();
+                        let s = c_str_bytes(args[a]);
                         let _ = outfile.write_all(s);
                     }
                     a += 1;
@@ -68,7 +69,7 @@ unsafe fn write_cstr(outfile: &mut dyn Write, s: *const c_char) {
     if s.is_null() {
         return;
     }
-    let bytes = CStr::from_ptr(s).to_bytes();
+    let bytes = c_str_bytes(s);
     let _ = outfile.write_all(bytes);
 }
 
@@ -100,23 +101,21 @@ unsafe extern "C" fn g_str_hash(v: gconstpointer) -> u32 {
 }
 
 /// `strcasecmp(s1, s2)` — case-insensitive ASCII equality.
-fn g_ascii_str_eq_ignore_case(s1: &CStr, s2: &CStr) -> bool {
-    s1.to_bytes().eq_ignore_ascii_case(s2.to_bytes())
+fn g_ascii_str_eq_ignore_case(s1: &[u8], s2: &[u8]) -> bool {
+    s1.eq_ignore_ascii_case(s2)
 }
 
 /// `strcmp` for NUL-terminated C strings.
-fn cstr_eq(a: &CStr, b: &CStr) -> bool {
+fn cstr_eq(a: &[u8], b: &[u8]) -> bool {
     a == b
 }
 
-/// `strncmp` over the first `n` bytes of two NUL-terminated C strings, with
+/// `strncmp` over the first `n` bytes of two byte strings, with
 /// early-exit on NUL (matching the libc semantics).
-fn cstr_eq_n(a: &CStr, b: &CStr, n: usize) -> bool {
-    let ab = a.to_bytes_with_nul();
-    let bb = b.to_bytes_with_nul();
+fn cstr_eq_n(a: &[u8], b: &[u8], n: usize) -> bool {
     for i in 0..n {
-        let ca = ab.get(i).copied().unwrap_or(0);
-        let cb = bb.get(i).copied().unwrap_or(0);
+        let ca = a.get(i).copied().unwrap_or(0);
+        let cb = b.get(i).copied().unwrap_or(0);
         if ca != cb {
             return false;
         }
@@ -980,7 +979,7 @@ unsafe fn quote_generic(
     quote_char: c_char,
     escape_char: c_char,
 ) -> *mut c_char {
-    let result = g_malloc(1 + 4 * CStr::from_ptr(value).to_bytes().len() + 2) as *mut c_char; // worst case scenario
+    let result = g_malloc(1 + 4 * c_str_bytes(value).len() + 2) as *mut c_char; // worst case scenario
     let mut pr = result;
 
     *pr = quote_char;
@@ -1143,12 +1142,12 @@ unsafe fn mdb_colbacktype_takes_length_in_characters(col: *const MdbColumn) -> i
 
 /// void mdb_init_backends(MdbHandle *mdb)
 pub unsafe fn mdb_init_backends(mdb: *mut MdbHandle) {
-    if !(*mdb).backends.is_null() {
+    if !(*mdb).backends.is_empty() {
         mdb_remove_backends(mdb);
     }
     {
         let m = &mut *mdb;
-        m.backends = g_hash_table_new(Some(g_str_hash), Some(g_str_equal_g));
+        m.backends = std::collections::HashMap::new();
     }
 
     mdb_register_backend(
@@ -1351,11 +1350,9 @@ pub unsafe fn mdbi_register_backend2(
         create_table_statement,
         normalise_case,
     }));
-    g_hash_table_insert(
-        (*mdb).backends,
-        backend_name as *mut c_void,
-        backend as *mut c_void,
-    );
+    (*mdb)
+        .backends
+        .insert(c_str_bytes(backend_name).to_vec(), backend);
     backend
 }
 
@@ -1406,18 +1403,25 @@ pub unsafe fn mdb_register_backend(
 
 /// void mdb_remove_backends(MdbHandle *mdb)
 pub unsafe fn mdb_remove_backends(mdb: *mut MdbHandle) {
-    let backends = (*mdb).backends;
-    g_hash_table_foreach(backends, Some(mdb_drop_backend), ptr::null_mut());
-    g_hash_table_destroy(backends);
+    for (_name, &backend) in &(*mdb).backends {
+        if !backend.is_null() {
+            // Allocated via `Box::into_raw` in `mdbi_register_backend2`.
+            drop(Box::from_raw(backend));
+        }
+    }
+    (*mdb).backends.clear();
 }
 
 /// int mdb_set_default_backend(MdbHandle *mdb, const char *backend_name)
 pub unsafe fn mdb_set_default_backend(mdb: *mut MdbHandle, backend_name: *const c_char) -> i32 {
-    if (*mdb).backends.is_null() {
+    if (*mdb).backends.is_empty() {
         mdb_init_backends(mdb);
     }
-    let backend =
-        g_hash_table_lookup((*mdb).backends, backend_name as *const c_void) as *mut MdbBackend;
+    let backend = (*mdb)
+        .backends
+        .get(c_str_bytes(backend_name))
+        .copied()
+        .unwrap_or(std::ptr::null_mut());
     if !backend.is_null() {
         let date_fmt;
         let shortdate_fmt;
@@ -1487,7 +1491,7 @@ unsafe fn mdb_get_index_name(
 unsafe fn mdb_print_pk_if_sqlite(outfile: &mut dyn Write, table: *mut MdbTableDef) {
     let mdb = (*(*table).entry).mdb;
     // this is only necessary for sqlite
-    if !cstr_eq(CStr::from_ptr((*mdb).backend_name), c"sqlite") {
+    if c_str_bytes((*mdb).backend_name) != b"sqlite" {
         return;
     }
 
@@ -1532,17 +1536,17 @@ unsafe fn mdb_print_indexes(
     let mdb = (*(*table).entry).mdb;
     let backend_name = (*mdb).backend_name;
 
-    let backend_name_cstr = CStr::from_ptr(backend_name);
-    if cstr_eq(backend_name_cstr, c"postgres") {
+    let backend_name_bytes = c_str_bytes(backend_name);
+    if backend_name_bytes == b"postgres" {
         backend = MDB_BACKEND_POSTGRES;
-    } else if cstr_eq(backend_name_cstr, c"mysql") {
+    } else if backend_name_bytes == b"mysql" {
         backend = MDB_BACKEND_MYSQL;
-    } else if cstr_eq(backend_name_cstr, c"oracle") {
+    } else if backend_name_bytes == b"oracle" {
         backend = MDB_BACKEND_ORACLE;
-    } else if cstr_eq(backend_name_cstr, c"sqlite") {
+    } else if backend_name_bytes == b"sqlite" {
         backend = MDB_BACKEND_SQLITE;
     } else {
-        let bn = CStr::from_ptr(backend_name).to_string_lossy();
+        let bn = String::from_utf8_lossy(c_str_bytes(backend_name));
         let _ = write!(outfile, "-- Indexes are not implemented for {}\n\n", bn);
         return;
     }
@@ -1586,7 +1590,7 @@ unsafe fn mdb_print_indexes(
 
         quoted_name = mdb_normalise_and_replace(mdb, &mut quoted_name);
         if idx_ref.num_keys == 0 {
-            let qn = CStr::from_ptr(quoted_name).to_string_lossy();
+            let qn = String::from_utf8_lossy(c_str_bytes(quoted_name));
             let _ = writeln!(
                 outfile,
                 "-- WARNING: found no keys for index {} - ignored",
@@ -1597,8 +1601,8 @@ unsafe fn mdb_print_indexes(
         if idx_ref.index_type == 1 {
             match backend {
                 x if x == MDB_BACKEND_ORACLE || x == MDB_BACKEND_POSTGRES => {
-                    let qt = CStr::from_ptr(quoted_table_name).to_string_lossy();
-                    let qn = CStr::from_ptr(quoted_name).to_string_lossy();
+                    let qt = String::from_utf8_lossy(c_str_bytes(quoted_table_name));
+                    let qn = String::from_utf8_lossy(c_str_bytes(quoted_name));
                     let _ = write!(
                         outfile,
                         "ALTER TABLE {} ADD CONSTRAINT {} PRIMARY KEY (",
@@ -1606,7 +1610,7 @@ unsafe fn mdb_print_indexes(
                     );
                 }
                 x if x == MDB_BACKEND_MYSQL => {
-                    let qt = CStr::from_ptr(quoted_table_name).to_string_lossy();
+                    let qt = String::from_utf8_lossy(c_str_bytes(quoted_table_name));
                     let _ = write!(outfile, "ALTER TABLE {} ADD PRIMARY KEY (", qt);
                 }
                 _ => {}
@@ -1621,17 +1625,17 @@ unsafe fn mdb_print_indexes(
                     if idx_ref.flags as i32 & MDB_IDX_UNIQUE != 0 {
                         let _ = write!(outfile, " UNIQUE");
                     }
-                    let qn = CStr::from_ptr(quoted_name).to_string_lossy();
-                    let qt = CStr::from_ptr(quoted_table_name).to_string_lossy();
+                    let qn = String::from_utf8_lossy(c_str_bytes(quoted_name));
+                    let qt = String::from_utf8_lossy(c_str_bytes(quoted_table_name));
                     let _ = write!(outfile, " INDEX {} ON {} (", qn, qt);
                 }
                 x if x == MDB_BACKEND_MYSQL => {
-                    let qt = CStr::from_ptr(quoted_table_name).to_string_lossy();
+                    let qt = String::from_utf8_lossy(c_str_bytes(quoted_table_name));
                     let _ = write!(outfile, "ALTER TABLE {} ADD", qt);
                     if idx_ref.flags as i32 & MDB_IDX_UNIQUE != 0 {
                         let _ = write!(outfile, " UNIQUE");
                     }
-                    let qn = CStr::from_ptr(quoted_name).to_string_lossy();
+                    let qn = String::from_utf8_lossy(c_str_bytes(quoted_name));
                     let _ = write!(outfile, " INDEX {} (", qn);
                 }
                 _ => {}
@@ -1677,12 +1681,12 @@ unsafe fn mdb_get_relationships(
     let grbit: i64;
     let backend_name = (*mdb).backend_name;
 
-    let backend_name_cstr = CStr::from_ptr(backend_name);
-    if cstr_eq(backend_name_cstr, c"oracle") {
+    let backend_name_bytes = c_str_bytes(backend_name);
+    if backend_name_bytes == b"oracle" {
         backend = MDB_BACKEND_ORACLE;
-    } else if cstr_eq(backend_name_cstr, c"postgres") {
+    } else if backend_name_bytes == b"postgres" {
         backend = MDB_BACKEND_POSTGRES;
-    } else if cstr_eq(backend_name_cstr, c"mysql") {
+    } else if backend_name_bytes == b"mysql" {
         backend = MDB_BACKEND_MYSQL;
     } else if (*mdb).relationships_table.is_null() {
         return ptr::null_mut();
@@ -1756,7 +1760,7 @@ unsafe fn mdb_get_relationships(
             (*mdb).relationships_table = ptr::null_mut();
             return ptr::null_mut();
         }
-        if tablename.is_null() || cstr_eq(CStr::from_ptr(*bound.add(1)), CStr::from_ptr(tablename))
+        if tablename.is_null() || c_str_bytes(*bound.add(1)) == c_str_bytes(tablename)
         {
             break;
         }
@@ -2008,12 +2012,12 @@ unsafe fn generate_table_schema(
 
         quoted_name = ((*backend_ptr).quote_schema_name.unwrap())(ptr::null(), c.name().as_ptr());
         quoted_name = mdb_normalise_and_replace(mdb, &mut quoted_name);
-        let qn = CStr::from_ptr(quoted_name).to_string_lossy();
+        let qn = String::from_utf8_lossy(c_str_bytes(quoted_name));
         let tp = mdb_get_colbacktype_string(col);
         let tp_s = if tp.is_null() {
             std::borrow::Cow::Borrowed("")
         } else {
-            CStr::from_ptr(tp).to_string_lossy()
+            String::from_utf8_lossy(c_str_bytes(tp))
         };
         let _ = write!(outfile, "\t{}\t\t\t{}", qn, tp_s);
         g_free(quoted_name as *mut c_void);
@@ -2062,11 +2066,13 @@ unsafe fn generate_table_schema(
         if export_options & MDB_SHEXP_DEFVALUES as u32 != 0 {
             let mut done = 0;
             if !c.props.is_null() {
-                let defval =
-                    g_hash_table_lookup((*c.props).hash, c"DefaultValue".as_ptr() as *const c_void)
-                        as *mut c_char;
+                let cp = &*c.props;
+                let defval = cp
+                    .hash
+                    .get(c"DefaultValue".to_bytes())
+                    .map_or(std::ptr::null_mut(), |v| v.as_ptr() as *mut c_char);
                 if !defval.is_null() {
-                    let def_len = CStr::from_ptr(defval).to_bytes().len();
+                    let def_len = c_str_bytes(defval).len();
                     let _ = write!(outfile, " DEFAULT ");
                     /* ugly hack to detect the type */
                     if *defval == b'"' as c_char && *defval.add(def_len - 1) == b'"' as c_char {
@@ -2082,11 +2088,11 @@ unsafe fn generate_table_schema(
                         write_cstr(outfile, output_default_escaped);
                         g_free(output_default_escaped as *mut c_void);
                         g_free(output_default as *mut c_void);
-                    } else if cstr_eq(CStr::from_ptr(defval), c"Yes") {
+                    } else if c_str_bytes(defval) == b"Yes" {
                         let _ = write!(outfile, "TRUE");
-                    } else if cstr_eq(CStr::from_ptr(defval), c"No") {
+                    } else if c_str_bytes(defval) == b"No" {
                         let _ = write!(outfile, "FALSE");
-                    } else if g_ascii_str_eq_ignore_case(CStr::from_ptr(defval), c"date()") {
+                    } else if g_ascii_str_eq_ignore_case(c_str_bytes(defval), b"date()") {
                         if mdb_col_is_shortdate(col) != 0 {
                             write_cstr(outfile, opt_cstr_ptr((*backend_ptr).short_now));
                         } else {
@@ -2240,12 +2246,12 @@ pub unsafe fn mdb_print_schema(
     }
 
     let num_catalog = (*mdb).num_catalog;
-    let catalog = (*mdb).catalog;
+    let catalog = &(*mdb).catalog;
     for i in 0..num_catalog {
-        entry = g_ptr_array_item::<MdbCatalogEntry>(catalog, i as usize);
+        entry = mdb_catalog_entry(catalog, i as usize);
         let e = &*entry;
         if e.object_type == MDB_TABLE {
-            if (!tabname.is_null() && cstr_eq(e.name(), CStr::from_ptr(tabname)))
+            if (!tabname.is_null() && e.name().to_bytes() == c_str_bytes(tabname))
                 || (tabname.is_null() && mdb_is_user_table(entry) != 0)
             {
                 generate_table_schema(outfile, entry, dbnamespace, export_options);
@@ -2299,10 +2305,10 @@ pub unsafe fn mdb_print_col(
     flags: i32,
 ) {
     /* quote_text: Don't quote if 0. */
-    let quote_len = CStr::from_ptr(quote_char).to_bytes().len(); /* multibyte */
+    let quote_len = c_str_bytes(quote_char).len(); /* multibyte */
 
     let orig_escape_len = if !escape_char.is_null() {
-        CStr::from_ptr(escape_char).to_bytes().len()
+        c_str_bytes(escape_char).len()
     } else {
         0
     };
@@ -2346,22 +2352,14 @@ pub unsafe fn mdb_print_col(
             let _ = write!(outfile, "{:02X}", v as i32);
         } else if quoting
             && quote_len != 0
-            && cstr_eq_n(
-                CStr::from_ptr(col_val),
-                CStr::from_ptr(quote_char),
-                quote_len,
-            )
+            && cstr_eq_n(c_str_bytes(col_val), c_str_bytes(quote_char), quote_len)
         {
             write_cstr(outfile, escape_char);
             write_cstr(outfile, quote_char);
             col_val = col_val.add(quote_len);
         } else if quoting
             && orig_escape_len != 0
-            && cstr_eq_n(
-                CStr::from_ptr(col_val),
-                CStr::from_ptr(escape_char),
-                orig_escape_len,
-            )
+            && cstr_eq_n(c_str_bytes(col_val), c_str_bytes(escape_char), orig_escape_len)
         {
             write_cstr(outfile, escape_char);
             write_cstr(outfile, escape_char);

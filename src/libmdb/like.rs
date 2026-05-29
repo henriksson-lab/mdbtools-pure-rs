@@ -1,5 +1,6 @@
 //! Translation of `src/libmdb/like.c`
 
+use crate::libmdb::fakeglib::c_str_bytes;
 use crate::libmdb::options::*;
 use crate::mdb_debug;
 use crate::mdbtools::MDB_DEBUG_LIKE;
@@ -25,7 +26,7 @@ fn r_strncmp_bytes(a: &[u8], b: &[u8], n: usize) -> i32 {
 
 #[inline]
 unsafe fn cstr_bytes<'a>(p: *const c_char) -> &'a [u8] {
-    CStr::from_ptr(p).to_bytes()
+    c_str_bytes(p)
 }
 
 /// int mdb_like_cmp(char *s, char *r)

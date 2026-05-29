@@ -291,15 +291,14 @@ unsafe fn convert_field(
     }
     match col.col_type {
         MDB_TEXT => {
-            let cstr = CStr::from_ptr(s);
             row.push_value(
                 field_idx,
-                cstr.to_bytes_with_nul().to_vec(),
-                cstr.to_bytes().len() as i32,
+                c_str_bytes_with_nul(s).to_vec(),
+                c_str_bytes(s).len() as i32,
             );
         }
         MDB_BYTE => {
-            let s_bytes = CStr::from_ptr(s).to_bytes_with_nul();
+            let s_bytes = c_str_bytes_with_nul(s);
             let (v, end) = strtol_hex(s_bytes);
             let int_value = v as i32;
             if s_bytes[end] != 0 {
@@ -311,7 +310,7 @@ unsafe fn convert_field(
             row.push_value(field_idx, bytes, size);
         }
         MDB_INT => {
-            let s_bytes = CStr::from_ptr(s).to_bytes_with_nul();
+            let s_bytes = c_str_bytes_with_nul(s);
             let (v, end) = strtol_hex(s_bytes);
             let int_value = v as i32;
             if s_bytes[end] != 0 {
@@ -323,7 +322,7 @@ unsafe fn convert_field(
             row.push_value(field_idx, bytes, size);
         }
         MDB_LONGINT => {
-            let s_bytes = CStr::from_ptr(s).to_bytes_with_nul();
+            let s_bytes = c_str_bytes_with_nul(s);
             let (v, end) = strtol_hex(s_bytes);
             let int_value = v as i32;
             if s_bytes[end] != 0 {
@@ -390,7 +389,7 @@ unsafe fn prep_row(
             std::ptr::copy(s as *const u8, s.add(1) as *mut u8, slen);
         }
         // "field = %s\n"
-        let s_str = CStr::from_ptr(s).to_string_lossy();
+        let s_str = String::from_utf8_lossy(c_str_bytes(s));
         println!("field = {}", s_str);
         let col = &columns[i as usize];
         if convert_field(col, s, row, i as usize) != 0 {

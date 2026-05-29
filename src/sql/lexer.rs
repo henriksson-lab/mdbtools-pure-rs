@@ -7,6 +7,7 @@
 //! semantic value (`yylval.name`) for the value-bearing tokens.  We reproduce
 //! the flex "longest match, earliest rule on tie" semantics by hand.
 
+use crate::libmdb::fakeglib::c_str_bytes;
 use std::ffi::CStr;
 use std::os::raw::c_char;
 
@@ -127,7 +128,7 @@ impl Lexer {
         let mut buf: Vec<u8> = if str.is_null() {
             Vec::new()
         } else {
-            CStr::from_ptr(str).to_bytes().to_vec()
+            c_str_bytes(str).to_vec()
         };
         buf.push(0); // keep a NUL sentinel
         Lexer { buf, pos: 0 }

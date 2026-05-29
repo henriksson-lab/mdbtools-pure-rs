@@ -34,15 +34,17 @@ unsafe fn cstr(p: *const c_char) -> String {
     }
 }
 
-/// Walk a GHashTable into a Vec<(key, value)> of Rust strings (read-only).
-unsafe fn hash_to_pairs(hash: *mut GHashTable) -> Vec<(String, String)> {
-    let out: *mut Vec<(String, String)> = Box::into_raw(Box::new(Vec::new()));
-    unsafe extern "C" fn collect(key: gpointer, value: gpointer, user: gpointer) {
-        let v = &mut *(user as *mut Vec<(String, String)>);
-        v.push((cstr(key as *const c_char), cstr(value as *const c_char)));
-    }
-    g_hash_table_foreach(hash, Some(collect), out as *mut c_void);
-    *Box::from_raw(out)
+/// Walk the property `HashMap` into a Vec<(key, value)> of Rust strings.
+fn hash_to_pairs(hash: &std::collections::HashMap<Vec<u8>, Vec<u8>>) -> Vec<(String, String)> {
+    hash.iter()
+        .map(|(k, v)| {
+            let vb = if v.last() == Some(&0) { &v[..v.len() - 1] } else { &v[..] };
+            (
+                String::from_utf8_lossy(k).into_owned(),
+                String::from_utf8_lossy(vb).into_owned(),
+            )
+        })
+        .collect()
 }
 
 // (Old FILE* capture helper is no longer needed: the dump functions now take
@@ -120,9 +122,8 @@ fn test_kkd_to_props_customers_lvprop() {
         for i in 0..aprops.len() {
             let props = aprops[i];
             assert!(!props.is_null(), "MdbProperties #{i} is NULL");
-            assert!(!(*props).hash.is_null(), "MdbProperties #{i} has NULL hash");
             let pname = cstr((*props).name); // possibly empty
-            let pairs = hash_to_pairs((*props).hash);
+            let pairs = hash_to_pairs(&(*props).hash);
             eprintln!("prop block #{i} name={pname:?} entries={:?}", pairs);
             all_pairs.extend(pairs);
         }
@@ -173,8 +174,7 @@ fn test_table_and_column_props_well_formed() {
         assert!(!mdb.is_null());
         // mdb_read_catalog parses every object's LvProp into entry->props,
         // which mdb_read_table / mdb_read_columns then propagate.
-        let catalog = mdb_read_catalog(mdb, MDB_TABLE);
-        assert!(!catalog.is_null());
+        assert!(mdb_read_catalog(mdb, MDB_TABLE));
 
         let table = mdb_read_table_by_name(mdb, c"Customers".as_ptr() as *mut c_char, MDB_TABLE);
         assert!(!table.is_null(), "mdb_read_table_by_name(Customers) NULL");
@@ -185,11 +185,7 @@ fn test_table_and_column_props_well_formed() {
         // well-formed and walkable.
         if !(*table).props.is_null() {
             let tp = (*table).props;
-            assert!(
-                !(*tp).hash.is_null(),
-                "table props present but hash is NULL"
-            );
-            let pairs = hash_to_pairs((*tp).hash);
+            let pairs = hash_to_pairs(&(*tp).hash);
             eprintln!(
                 "Customers table props name={:?} entries={:?}",
                 cstr((*tp).name),
@@ -220,11 +216,7 @@ fn test_table_and_column_props_well_formed() {
             }
             cols_with_props += 1;
             let cp = (*col).props;
-            assert!(
-                !(*cp).hash.is_null(),
-                "column `{cname}` props present but hash is NULL"
-            );
-            let pairs = hash_to_pairs((*cp).hash);
+            let pairs = hash_to_pairs(&(*cp).hash);
             eprintln!("column `{cname}` props entries={:?}", pairs);
 
             // Spot-check the read-only accessor used by the library itself.
@@ -314,8 +306,9 @@ fn test_concrete_description_property_value() {
             if !aprops.is_empty() {
                 let key = c"Description";
                 for &props in &aprops {
-                    let v = g_hash_table_lookup((*props).hash, key.as_ptr() as *const c_void)
-                        as *const c_char;
+                    let v = (&(*props).hash)
+                        .get(key.to_bytes())
+                        .map_or(std::ptr::null(), |b| b.as_ptr() as *const c_char);
                     if !v.is_null() {
                         description = Some(cstr(v));
                     }

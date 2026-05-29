@@ -91,15 +91,15 @@ fn test_read_catalog_any_vs_tables() {
         assert!(!mdb.is_null(), "mdb_open returned NULL");
 
         // --- MDB_ANY: all objects ---
-        let catalog = mdb_read_catalog(mdb, MDB_ANY);
         assert!(
-            !catalog.is_null(),
+            mdb_read_catalog(mdb, MDB_ANY),
             "mdb_read_catalog(MDB_ANY) returned NULL"
         );
-        let any_len = (*catalog).len;
+        let catalog = &(*mdb).catalog;
+        let any_len = (&(*mdb).catalog).len();
         assert!(any_len > 0, "MDB_ANY catalog is empty");
         assert_eq!(
-            (*mdb).num_catalog as guint,
+            (*mdb).num_catalog as usize,
             any_len,
             "num_catalog disagrees with catalog->len"
         );
@@ -107,7 +107,7 @@ fn test_read_catalog_any_vs_tables() {
         let mut counts: BTreeMap<c_int, usize> = BTreeMap::new();
         let mut any_names_by_type: BTreeMap<c_int, Vec<String>> = BTreeMap::new();
         for i in 0..any_len {
-            let entry = g_ptr_array_index(catalog, i as usize) as *mut MdbCatalogEntry;
+            let entry = catalog[i];
             let ot = (*entry).object_type;
             *counts.entry(ot).or_insert(0) += 1;
             any_names_by_type
@@ -151,15 +151,15 @@ fn test_read_catalog_any_vs_tables() {
             .cloned()
             .unwrap_or_default();
 
-        let tcatalog = mdb_read_catalog(mdb, MDB_TABLE);
         assert!(
-            !tcatalog.is_null(),
+            mdb_read_catalog(mdb, MDB_TABLE),
             "mdb_read_catalog(MDB_TABLE) returned NULL"
         );
-        let tlen = (*tcatalog).len;
+        let tcatalog = &(*mdb).catalog;
+        let tlen = (&(*mdb).catalog).len();
         let mut table_names = Vec::new();
         for i in 0..tlen {
-            let entry = g_ptr_array_index(tcatalog, i as usize) as *mut MdbCatalogEntry;
+            let entry = tcatalog[i];
             assert_eq!(
                 (*entry).object_type,
                 MDB_TABLE,
@@ -213,8 +213,7 @@ fn test_get_catalogentry_by_name() {
         // has a *form* also named "Customers" (object_type 0) which would
         // otherwise win. Reading the MDB_TABLE catalog is the correct usage when
         // you want the table entry.
-        let cat = mdb_read_catalog(mdb, MDB_TABLE);
-        assert!(!cat.is_null());
+        assert!(mdb_read_catalog(mdb, MDB_TABLE));
 
         let cust = CString::new("Customers").unwrap();
         let entry = mdb_get_catalogentry_by_name(mdb, cust.as_ptr() as *const c_char);

@@ -1,7 +1,7 @@
 //! Translation of `src/libmdb/table.c`
 
 use crate::libmdb::backend::mdb_get_colbacktype_string;
-use crate::libmdb::catalog::mdb_read_catalog;
+use crate::libmdb::catalog::{mdb_catalog_entry, mdb_read_catalog};
 use crate::libmdb::data::mdb_find_pg_row;
 use crate::libmdb::dump::mdb_buffer_dump;
 use crate::libmdb::fakeglib::*;
@@ -12,7 +12,6 @@ use crate::libmdb::options::mdb_get_option;
 use crate::libmdb::props::mdb_dump_props;
 use crate::mdb_debug;
 use crate::mdbtools::*;
-use std::ffi::CStr;
 use std::io::Write;
 use std::os::raw::{c_char, c_void};
 use std::ptr;
@@ -25,23 +24,23 @@ unsafe fn g_memdup2(src: *const c_void, len: usize) -> *mut c_void {
 }
 
 /// `strcasecmp(s1, s2)` — case-insensitive ASCII equality.
-fn ascii_str_eq_ignore_case(s1: &CStr, s2: &CStr) -> bool {
-    s1.to_bytes().eq_ignore_ascii_case(s2.to_bytes())
+fn ascii_str_eq_ignore_case(s1: &[u8], s2: &[u8]) -> bool {
+    s1.eq_ignore_ascii_case(s2)
 }
 
 /// `strcmp` for NUL-terminated C strings.
-fn cstr_eq(a: &CStr, b: &CStr) -> bool {
+fn cstr_eq(a: &[u8], b: &[u8]) -> bool {
     a == b
 }
 
 /// `snprintf(dst, dst_len, "%s", src)` — copy C-string `src` into the
 /// destination buffer with NUL termination, never overflowing.
-fn copy_cstr_into(dst: &mut [u8], src: Option<&CStr>) {
+fn copy_cstr_into(dst: &mut [u8], src: Option<&[u8]>) {
     if dst.is_empty() {
         return;
     }
     let n = if let Some(src) = src {
-        let bytes = src.to_bytes();
+        let bytes = src;
         let cap = dst.len() - 1;
         let n = bytes.len().min(cap);
         dst[..n].copy_from_slice(&bytes[..n]);
@@ -83,7 +82,7 @@ pub unsafe fn mdb_alloc_tabledef(entry: *mut MdbCatalogEntry) -> *mut MdbTableDe
     t.entry = entry;
     let entry_ref = &*entry;
     let dst = &mut t.name[..];
-    copy_cstr_into(dst, Some(entry_ref.name()));
+    copy_cstr_into(dst, Some(entry_ref.name().to_bytes()));
 
     table
 }
@@ -246,8 +245,8 @@ pub unsafe fn mdb_read_table_by_name(
 
     let mdb_ref = &*mdb;
     for i in 0..mdb_ref.num_catalog {
-        let entry = g_ptr_array_item::<MdbCatalogEntry>(mdb_ref.catalog, i as usize);
-        if ascii_str_eq_ignore_case((*entry).name(), CStr::from_ptr(table_name)) {
+        let entry = mdb_catalog_entry(&mdb_ref.catalog, i as usize);
+        if ascii_str_eq_ignore_case((*entry).name().to_bytes(), c_str_bytes(table_name)) {
             return mdb_read_table(entry);
         }
     }
@@ -511,7 +510,7 @@ pub unsafe fn mdb_read_columns(table: *mut MdbTableDef) -> bool {
             let pc = &mut *pcol;
             for j in 0..allprops.len() {
                 let props = allprops[j];
-                if !(*props).name.is_null() && cstr_eq(CStr::from_ptr((*props).name), pc.name()) {
+                if !(*props).name.is_null() && cstr_eq(c_str_bytes((*props).name), pc.name().to_bytes()) {
                     pc.props = props;
                     break;
                 }
@@ -563,7 +562,7 @@ pub unsafe fn mdb_table_dump(entry: *mut MdbCatalogEntry, outfile: &mut dyn Writ
         let type_s = if type_p.is_null() {
             std::borrow::Cow::Borrowed("")
         } else {
-            CStr::from_ptr(type_p).to_string_lossy()
+            String::from_utf8_lossy(c_str_bytes(type_p))
         };
         let _ = writeln!(
             outfile,
@@ -625,7 +624,11 @@ pub unsafe fn mdb_table_get_prop(table: *const MdbTableDef, key: *const c_char) 
     if t.props.is_null() {
         return ptr::null();
     }
-    g_hash_table_lookup((*t.props).hash, key as *const c_void) as *const c_char
+    let props = &*t.props;
+    props
+        .hash
+        .get(c_str_bytes(key))
+        .map_or(ptr::null(), |v| v.as_ptr() as *const c_char)
 }
 
 /// const char *mdb_col_get_prop(const MdbColumn *col, const c_char *key)
@@ -634,11 +637,15 @@ pub unsafe fn mdb_col_get_prop(col: *const MdbColumn, key: *const c_char) -> *co
     if c.props.is_null() {
         return ptr::null();
     }
-    g_hash_table_lookup((*c.props).hash, key as *const c_void) as *const c_char
+    let props = &*c.props;
+    props
+        .hash
+        .get(c_str_bytes(key))
+        .map_or(ptr::null(), |v| v.as_ptr() as *const c_char)
 }
 
 /// int mdb_col_is_shortdate(const MdbColumn *col)
 pub unsafe fn mdb_col_is_shortdate(col: *const MdbColumn) -> i32 {
     let format = mdb_col_get_prop(col, c"Format".as_ptr());
-    (!format.is_null() && cstr_eq(CStr::from_ptr(format), c"Short Date")) as i32
+    (!format.is_null() && cstr_eq(c_str_bytes(format), b"Short Date")) as i32
 }

@@ -66,12 +66,12 @@ fn test_all_user_tables_parse() {
     unsafe {
         let mdb = mdb_open(path_c("nwind.mdb").as_ptr(), MdbFileFlags::MDB_NOFLAGS);
         assert!(!mdb.is_null());
-        let catalog = mdb_read_catalog(mdb, MDB_TABLE);
-        assert!(!catalog.is_null());
+        assert!(mdb_read_catalog(mdb, MDB_TABLE));
+        let catalog = &(*mdb).catalog;
 
         let mut user_tables = 0;
-        for i in 0..(*catalog).len {
-            let entry = g_ptr_array_index(catalog, i as usize) as *mut MdbCatalogEntry;
+        for i in 0..catalog.len() {
+            let entry = catalog[i as usize];
             if mdb_is_system_table(entry) != 0 {
                 continue;
             }
@@ -186,12 +186,12 @@ fn test_accdb_format() {
             "expected an ACCDB version"
         );
 
-        let catalog = mdb_read_catalog(mdb, MDB_TABLE);
-        assert!(!catalog.is_null());
+        assert!(mdb_read_catalog(mdb, MDB_TABLE));
+        let catalog = &(*mdb).catalog;
 
         let mut found_user = false;
-        for i in 0..(*catalog).len {
-            let entry = g_ptr_array_index(catalog, i as usize) as *mut MdbCatalogEntry;
+        for i in 0..catalog.len() {
+            let entry = catalog[i as usize];
             if mdb_is_system_table(entry) != 0 {
                 continue;
             }

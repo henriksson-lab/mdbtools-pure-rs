@@ -10,7 +10,6 @@ use crate::libmdb::fakeglib::*;
 use crate::libmdb::iconv::{mdb_iconv_close, mdb_iconv_init};
 use crate::libmdb::rc4::mdbi_rc4;
 use crate::mdbtools::*;
-use std::ffi::CStr;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::raw::{c_char, c_void};
 use std::ptr;
@@ -81,23 +80,23 @@ unsafe fn mdb_find_file(file_name: *const c_char) -> *mut c_char {
     /* Convert the incoming C string to a Path. On unix, paths can be
      * arbitrary bytes (not necessarily UTF-8), so route through OsStr.
      * On non-unix we accept whatever to_str() gives us. */
-    fn cstr_to_pathbuf(cstr: &CStr) -> std::path::PathBuf {
+    fn cstr_to_pathbuf(bytes: &[u8]) -> std::path::PathBuf {
         #[cfg(unix)]
         {
             use std::os::unix::ffi::OsStrExt;
-            let os = std::ffi::OsStr::from_bytes(cstr.to_bytes());
+            let os = std::ffi::OsStr::from_bytes(bytes);
             std::path::PathBuf::from(os)
         }
         #[cfg(not(unix))]
         {
-            std::path::PathBuf::from(cstr.to_string_lossy().into_owned())
+            std::path::PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
         }
     }
 
     if file_name.is_null() {
         return ptr::null_mut();
     }
-    let candidate = cstr_to_pathbuf(CStr::from_ptr(file_name));
+    let candidate = cstr_to_pathbuf(c_str_bytes(file_name));
 
     /* try the provided file name first */
     if std::fs::metadata(&candidate).is_ok() {
@@ -114,7 +113,7 @@ unsafe fn mdb_find_file(file_name: *const c_char) -> *mut c_char {
         _ => return ptr::null_mut(),
     };
 
-    let file_bytes = CStr::from_ptr(file_name).to_bytes();
+    let file_bytes = c_str_bytes(file_name);
     for dir in mdbpath.split(':') {
         if dir.is_empty() {
             continue;
@@ -150,7 +149,7 @@ unsafe fn mdb_find_file(file_name: *const c_char) -> *mut c_char {
 
 /// static MdbHandle *mdb_handle_from_stream(FILE *stream, MdbFileFlags flags)
 unsafe fn mdb_handle_from_stream(stream: *mut MdbStream, flags: MdbFileFlags) -> *mut MdbHandle {
-    let mdb = g_new0::<MdbHandle>();
+    let mdb = Box::into_raw(Box::new(MdbHandle::default()));
     mdb_set_default_backend(mdb, c"access".as_ptr());
     mdb_set_date_fmt(mdb, c"%x %X".as_ptr());
     mdb_set_shortdate_fmt(mdb, c"%x".as_ptr());
@@ -263,14 +262,14 @@ pub unsafe fn mdb_open(filename: *const c_char, flags: MdbFileFlags) -> *mut Mdb
         return ptr::null_mut();
     }
 
-    let path_str = match CStr::from_ptr(filepath).to_str() {
+    let path_str = match std::str::from_utf8(c_str_bytes(filepath)) {
         Ok(s) => s.to_owned(),
         Err(_) => {
             // Non-UTF-8 path: fall back to bytes via OsStr (no allocation
             // failure path here; just bail if the string is empty).
             eprintln!(
                 "Couldn't open file {}",
-                CStr::from_ptr(filepath).to_string_lossy()
+                String::from_utf8_lossy(c_str_bytes(filepath))
             );
             g_free(filepath as *mut c_void);
             return ptr::null_mut();
@@ -329,30 +328,35 @@ pub unsafe fn mdb_close(mdb: *mut MdbHandle) {
     mdb_iconv_close(mdb);
     mdb_remove_backends(mdb);
 
-    g_free(mdb as *mut c_void);
+    drop(Box::from_raw(mdb));
 }
 
 /// MdbHandle *mdb_clone_handle(MdbHandle *mdb)
 pub unsafe fn mdb_clone_handle(mdb: *mut MdbHandle) -> *mut MdbHandle {
-    let newmdb =
-        g_memdup2(mdb as *const c_void, std::mem::size_of::<MdbHandle>()) as *mut MdbHandle;
+    // Box-allocate a fresh handle and copy only the "cloneable" prefix fields
+    // (everything before `catalog`); the rest start at their `Default` and are
+    // re-initialised below. (Replaces the old whole-struct `g_memdup2` +
+    // `write_bytes`, which is UB now that `catalog` owns a `Vec`.)
+    let newmdb = Box::into_raw(Box::new(MdbHandle::default()));
+    (*newmdb).f = (*mdb).f;
+    (*newmdb).cur_pg = (*mdb).cur_pg;
+    (*newmdb).row_num = (*mdb).row_num;
+    (*newmdb).cur_pos = (*mdb).cur_pos;
+    (*newmdb).pg_buf = (*mdb).pg_buf;
+    (*newmdb).alt_pg_buf = (*mdb).alt_pg_buf;
+    (*newmdb).fmt = (*mdb).fmt;
+    (*newmdb).bind_size = (*mdb).bind_size;
+    (*newmdb).repid_fmt = (*mdb).repid_fmt;
+    (*newmdb).boolean_false_value = (*mdb).boolean_false_value;
+    (*newmdb).boolean_true_value = (*mdb).boolean_true_value;
+    (*newmdb).num_catalog = (*mdb).num_catalog;
 
-    /* zero out everything from `catalog` onward (non-cloneable fields) */
-    let catalog_off = std::mem::offset_of!(MdbHandle, catalog);
-    std::ptr::write_bytes(
-        ptr::addr_of_mut!((*newmdb).catalog) as *mut u8,
-        0,
-        std::mem::size_of::<MdbHandle>() - catalog_off,
-    );
-
-    (*newmdb).catalog = g_ptr_array_new();
-    for i in 0..(*mdb).num_catalog {
-        let entry = g_ptr_array_item::<MdbCatalogEntry>((*mdb).catalog, i as usize);
+    for &entry in &(*mdb).catalog {
         // `MdbCatalogEntry` is Box-allocated and its `Clone` resets `props` to
         // an empty `Vec` (the C code memdup'd then nulled `props`).
         let data = Box::into_raw(Box::new((*entry).clone()));
         (*data).mdb = newmdb;
-        g_ptr_array_add((*newmdb).catalog, data as *mut c_void);
+        (*newmdb).catalog.push(data);
     }
 
     mdb_iconv_init(newmdb);

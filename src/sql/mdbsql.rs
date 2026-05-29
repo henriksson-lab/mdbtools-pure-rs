@@ -57,7 +57,7 @@ fn r_atol_bytes(bytes: &[u8]) -> i64 {
 
 #[inline]
 unsafe fn cstr_bytes<'a>(p: *const c_char) -> &'a [u8] {
-    CStr::from_ptr(p).to_bytes()
+    c_str_bytes(p)
 }
 
 #[inline]
@@ -309,7 +309,7 @@ pub unsafe fn mdb_sql_run_query(sql: *mut MdbSQL, querystr: *const c_char) -> *m
             sql,
             &format!(
                 "Could not parse '{}' command",
-                CStr::from_ptr(querystr).to_string_lossy()
+                String::from_utf8_lossy(c_str_bytes(querystr))
             ),
         );
         mdb_sql_reset(sql);
@@ -323,7 +323,7 @@ pub unsafe fn mdb_sql_run_query(sql: *mut MdbSQL, querystr: *const c_char) -> *m
             sql,
             &format!(
                 "Got no result for '{}' command",
-                CStr::from_ptr(querystr).to_string_lossy()
+                String::from_utf8_lossy(c_str_bytes(querystr))
             ),
         );
         return std::ptr::null_mut();
@@ -334,7 +334,7 @@ pub unsafe fn mdb_sql_run_query(sql: *mut MdbSQL, querystr: *const c_char) -> *m
             sql,
             &format!(
                 "Failed to bind columns for '{}' command",
-                CStr::from_ptr(querystr).to_string_lossy()
+                String::from_utf8_lossy(c_str_bytes(querystr))
             ),
         );
         return std::ptr::null_mut();
@@ -413,8 +413,7 @@ pub unsafe fn mdb_sql_close(sql: *mut MdbSQL) {
 /// MdbHandle *mdb_sql_open(MdbSQL *sql, char *db_name)
 pub unsafe fn mdb_sql_open(sql: *mut MdbSQL, db_name: *mut c_char) -> *mut MdbHandle {
     (*sql).mdb = mdb_open(db_name, MdbFileFlags::MDB_NOFLAGS);
-    let has_mdb_suffix = CStr::from_ptr(db_name)
-        .to_bytes()
+    let has_mdb_suffix = c_str_bytes(db_name)
         .windows(4)
         .any(|w| w == b".mdb");
     if (*sql).mdb.is_null() && !has_mdb_suffix {
@@ -427,7 +426,7 @@ pub unsafe fn mdb_sql_open(sql: *mut MdbSQL, db_name: *mut c_char) -> *mut MdbHa
             sql,
             &format!(
                 "Unable to locate database {}",
-                CStr::from_ptr(db_name).to_string_lossy()
+                String::from_utf8_lossy(c_str_bytes(db_name))
             ),
         );
     }
@@ -535,8 +534,7 @@ pub unsafe fn mdb_sql_add_and(sql: *mut MdbSQL) {
 /// Render `(*node).value.s` (a NUL-terminated C byte buffer) as a UTF-8
 /// best-effort `String` for human display.
 unsafe fn cstr_lossy(p: *const c_char) -> String {
-    CStr::from_ptr(p)
-        .to_bytes()
+    c_str_bytes(p)
         .iter()
         .map(|&b| b as char)
         .collect()
@@ -1180,10 +1178,10 @@ pub unsafe fn mdb_sql_listtables(sql: *mut MdbSQL) {
     );
 
     let num_catalog = (*mdb).num_catalog;
-    let catalog = (*mdb).catalog;
+    let catalog = &(*mdb).catalog;
     /* add all user tables in catalog to list */
     for i in 0..num_catalog {
-        let entry = g_ptr_array_item::<MdbCatalogEntry>(catalog, i as usize);
+        let entry = mdb_catalog_entry(catalog, i as usize);
         if mdb_is_user_table(entry) != 0 {
             //col = g_ptr_array_index(table->columns,0);
             let tmpsiz = mdb_ascii2unicode(

@@ -23,7 +23,7 @@ pub unsafe fn dump_string(s: *mut c_char) {
         println!("(null)");
         return;
     }
-    let bytes = CStr::from_ptr(s).to_bytes();
+    let bytes = c_str_bytes(s);
     if bytes.is_empty() {
         println!("(null)");
     } else {

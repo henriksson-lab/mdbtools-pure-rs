@@ -22,12 +22,12 @@ fn db_path() -> CString {
 
 /// Collect the object names from a freshly-read TABLE catalog.
 unsafe fn catalog_table_names(mdb: *mut MdbHandle) -> Vec<String> {
-    let catalog = mdb_read_catalog(mdb, MDB_TABLE);
-    assert!(!catalog.is_null(), "mdb_read_catalog returned NULL");
-    let len = (*catalog).len;
+    assert!(mdb_read_catalog(mdb, MDB_TABLE), "mdb_read_catalog returned NULL");
+    let catalog = &(*mdb).catalog;
+    let len = (&(*mdb).catalog).len();
     let mut names = Vec::new();
     for i in 0..len {
-        let entry = g_ptr_array_index(catalog, i as usize) as *mut MdbCatalogEntry;
+        let entry = catalog[i];
         names.push((*entry).name_str().into_owned());
     }
     names
@@ -282,15 +282,15 @@ fn test_clone_handle_independent_and_shared_state() {
         // The clone got its own freshly-built catalog (distinct GPtrArray) with
         // the same entry names, and each entry now points back at the clone.
         assert_ne!(
-            (*clone).catalog,
-            (*mdb).catalog,
+            (*clone).catalog.as_ptr(),
+            (*mdb).catalog.as_ptr(),
             "clone has its own catalog array"
         );
         assert_eq!((*clone).num_catalog, (*mdb).num_catalog);
-        let clone_cat = (*clone).catalog;
+        let clone_cat = &(*clone).catalog;
         let mut clone_names = Vec::new();
-        for i in 0..(*clone_cat).len {
-            let entry = g_ptr_array_index(clone_cat, i as usize) as *mut MdbCatalogEntry;
+        for i in 0..clone_cat.len() {
+            let entry = clone_cat[i];
             assert_eq!((*entry).mdb, clone, "cloned entry must point at the clone");
             clone_names.push((*entry).name_str().into_owned());
         }

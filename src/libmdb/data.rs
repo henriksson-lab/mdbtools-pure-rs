@@ -13,7 +13,6 @@ use crate::libmdb::table::*;
 use crate::libmdb::write::*;
 use crate::mdb_debug;
 use crate::mdbtools::*;
-use std::ffi::CStr;
 use std::os::raw::{c_char, c_void};
 
 // #define OFFSET_MASK 0x1fff
@@ -46,26 +45,26 @@ unsafe fn reallocf(ptr: *mut c_void, len: usize) -> *mut c_void {
 }
 
 /// `strcasecmp(s1, s2)` — case-insensitive ASCII equality.
-fn ascii_str_eq_ignore_case(s1: &CStr, s2: &CStr) -> bool {
-    s1.to_bytes().eq_ignore_ascii_case(s2.to_bytes())
+fn ascii_str_eq_ignore_case(s1: &[u8], s2: &[u8]) -> bool {
+    s1.eq_ignore_ascii_case(s2)
 }
 
 /// `strcpy(dst, src)` over a `&mut [u8]` writer. Caller must ensure dst has
-/// at least `src.to_bytes().len() + 1` bytes.
-fn cstrcpy_into(dst: &mut [u8], src: &CStr) {
-    let bytes = src.to_bytes();
+/// at least `src.len() + 1` bytes.
+fn cstrcpy_into(dst: &mut [u8], src: &[u8]) {
+    let bytes = src;
     dst[..bytes.len()].copy_from_slice(bytes);
     dst[bytes.len()] = 0;
 }
 
 /// `snprintf(dst, dst_len, "%s", src)` — copy `src` into `dst` with NUL
 /// termination, never overflowing the destination slice.
-fn copy_cstr_into(dst: &mut [u8], src: Option<&CStr>) {
+fn copy_cstr_into(dst: &mut [u8], src: Option<&[u8]>) {
     if dst.is_empty() {
         return;
     }
     let n = if let Some(src) = src {
-        let bytes = src.to_bytes();
+        let bytes = src;
         let cap = dst.len() - 1; // leave room for NUL
         let n = bytes.len().min(cap);
         dst[..n].copy_from_slice(&bytes[..n]);
@@ -94,7 +93,7 @@ pub unsafe fn mdb_set_date_fmt(mdb: *mut MdbHandle, fmt: *const c_char) {
     let src = if fmt.is_null() {
         None
     } else {
-        Some(CStr::from_ptr(fmt))
+        Some(c_str_bytes(fmt))
     };
     copy_cstr_into(dst, src);
 }
@@ -106,7 +105,7 @@ pub unsafe fn mdb_set_shortdate_fmt(mdb: *mut MdbHandle, fmt: *const c_char) {
     let src = if fmt.is_null() {
         None
     } else {
-        Some(CStr::from_ptr(fmt))
+        Some(c_str_bytes(fmt))
     };
     copy_cstr_into(dst, src);
 }
@@ -185,7 +184,7 @@ pub unsafe fn mdb_bind_column_by_name(
     for i in 0..t.num_cols {
         let col = mdb_column(&t.columns, i as usize);
         let c = &mut *col;
-        if ascii_str_eq_ignore_case(c.name(), CStr::from_ptr(col_name)) {
+        if ascii_str_eq_ignore_case(c.name().to_bytes(), c_str_bytes(col_name)) {
             col_num = i as i32 + 1;
             if !bind_ptr.is_null() {
                 c.bind_ptr = bind_ptr;
@@ -310,14 +309,12 @@ unsafe fn mdb_xfer_bound_bool(mdb: *mut MdbHandle, col: *mut MdbColumn, value: i
         } else {
             mdb.boolean_true_value
         };
-        let src = CStr::from_ptr(src_ptr);
-        let dst = std::slice::from_raw_parts_mut(col.bind_ptr as *mut u8, src.to_bytes().len() + 1);
+        let src = c_str_bytes(src_ptr);
+        let dst = std::slice::from_raw_parts_mut(col.bind_ptr as *mut u8, src.len() + 1);
         cstrcpy_into(dst, src);
     }
     if !col.len_ptr.is_null() {
-        *col.len_ptr = CStr::from_ptr(col.bind_ptr as *const c_char)
-            .to_bytes()
-            .len() as i32;
+        *col.len_ptr = c_str_bytes(col.bind_ptr as *const c_char).len() as i32;
     }
 
     1
@@ -395,14 +392,12 @@ unsafe fn mdb_xfer_bound_data(
             let src = if str_.is_null() {
                 None
             } else {
-                Some(CStr::from_ptr(str_))
+                Some(c_str_bytes(str_))
             };
             copy_cstr_into(dst, src);
             g_free(str_ as *mut c_void);
         }
-        ret = CStr::from_ptr((*col).bind_ptr as *const c_char)
-            .to_bytes()
-            .len() as i32;
+        ret = c_str_bytes((*col).bind_ptr as *const c_char).len() as i32;
         if !(*col).len_ptr.is_null() {
             *(*col).len_ptr = ret;
         }
@@ -1486,7 +1481,7 @@ pub(crate) unsafe fn take_cstr_to_string(p: *mut c_char) -> String {
     if p.is_null() {
         return String::new();
     }
-    let s = CStr::from_ptr(p).to_string_lossy().into_owned();
+    let s = String::from_utf8_lossy(c_str_bytes(p)).into_owned();
     g_free(p as *mut c_void);
     s
 }

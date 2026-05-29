@@ -32,7 +32,7 @@ use std::os::raw::{c_char, c_void};
 
 #[inline]
 unsafe fn cstr_len(p: *const c_char) -> usize {
-    CStr::from_ptr(p).to_bytes().len()
+    c_str_bytes(p).len()
 }
 
 /// `IS_JET3(mdb)` macro: `mdb->f->jet_version == MDB_VER_JET3`.

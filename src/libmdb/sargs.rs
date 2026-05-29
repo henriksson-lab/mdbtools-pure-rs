@@ -45,7 +45,7 @@ pub unsafe fn mdb_sql_walk_tree(node: *mut MdbSargNode, func: MdbSargTreeFunc, d
 
 /// int mdb_test_string(MdbSargNode *node, char *s)
 pub unsafe fn mdb_test_string(node: *mut MdbSargNode, s: *mut c_char) -> i32 {
-    mdb_test_string_bytes(node, CStr::from_ptr(s).to_bytes())
+    mdb_test_string_bytes(node, c_str_bytes(s))
 }
 
 pub unsafe fn mdb_test_string_bytes(node: *mut MdbSargNode, s: &[u8]) -> i32 {
@@ -340,7 +340,7 @@ pub unsafe fn mdb_add_sarg_by_name(
     colname: *mut c_char,
     in_sarg: *mut MdbSarg,
 ) -> i32 {
-    mdb_add_sarg_by_name_bytes(table, CStr::from_ptr(colname).to_bytes(), in_sarg)
+    mdb_add_sarg_by_name_bytes(table, c_str_bytes(colname), in_sarg)
 }
 
 pub unsafe fn mdb_add_sarg_by_name_bytes(

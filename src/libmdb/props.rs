@@ -8,12 +8,13 @@ use crate::libmdb::iconv::mdb_unicode2ascii;
 use crate::libmdb::options::mdb_get_option;
 use crate::mdb_debug;
 use crate::mdbtools::*;
+use std::collections::HashMap;
 use std::ffi::CStr;
 use std::io::Write;
 use std::os::raw::{c_char, c_void};
 
 /// `strcmp(a, b)` — byte-wise NUL-terminated C string compare.
-fn cstr_eq(a: &CStr, b: &CStr) -> bool {
+fn cstr_eq(a: &[u8], b: &[u8]) -> bool {
     a == b
 }
 
@@ -87,14 +88,13 @@ pub unsafe fn mdb_free_props(props: *mut MdbProperties) {
     // Bind-once for read access to the fields.
     let p: &MdbProperties = &*props;
 
-    if !p.name.is_null() {
-        g_free(p.name as *mut c_void);
+    let name = p.name;
+    if !name.is_null() {
+        g_free(name as *mut c_void);
     }
-    if !p.hash.is_null() {
-        g_hash_table_foreach(p.hash, Some(free_hash_entry), std::ptr::null_mut());
-        g_hash_table_destroy(p.hash);
-    }
-    g_free(props as *mut c_void);
+    // The `hash` field (a `HashMap` owning `Vec<u8>` keys/values) is dropped
+    // along with the `Box` below — no manual entry freeing needed.
+    drop(Box::from_raw(props));
 }
 
 /// static void do_g_free(gpointer ptr, gpointer user_data)
@@ -110,7 +110,26 @@ unsafe fn free_names(names: *mut GPtrArray) {
 
 /// MdbProperties *mdb_alloc_props(void)
 pub unsafe fn mdb_alloc_props() -> *mut MdbProperties {
-    g_new0::<MdbProperties>()
+    Box::into_raw(Box::new(MdbProperties::default()))
+}
+
+/// Insert a (name, value) pair into a property hash. `value_cstr` is a
+/// `g_malloc`'d NUL-terminated C string (or null) that is consumed (freed)
+/// here; its bytes (including the NUL) are copied into the owned `Vec<u8>`.
+unsafe fn props_hash_insert(
+    hash: &mut HashMap<Vec<u8>, Vec<u8>>,
+    name: *const c_char,
+    value_cstr: *mut c_char,
+) {
+    let key = c_str_bytes(name).to_vec();
+    let value = if value_cstr.is_null() {
+        vec![0u8]
+    } else {
+        let bytes = c_str_bytes_with_nul(value_cstr).to_vec();
+        g_free(value_cstr as *mut c_void);
+        bytes
+    };
+    hash.insert(key, value);
 }
 
 /// static MdbProperties *mdb_read_props(MdbHandle *mdb, GPtrArray *names, c_char *kkd, int len)
@@ -141,12 +160,12 @@ unsafe fn mdb_read_props(
         mdb_debug!(
             MDB_DEBUG_PROPS,
             "prop block named: {}",
-            CStr::from_ptr((*props).name as *const c_char).to_string_lossy()
+            String::from_utf8_lossy(c_str_bytes((*props).name as *const c_char))
         );
     }
     pos += name_len;
 
-    (*props).hash = g_hash_table_new(Some(g_str_hash), Some(g_str_equal_g));
+    // `(*props).hash` defaults to an empty `HashMap` (see `MdbProperties::default`).
 
     while pos < len {
         let record_len = mdb_get_int16(kkd as *mut c_void, pos as i32) as usize;
@@ -181,7 +200,7 @@ unsafe fn mdb_read_props(
                 MDB_DEBUG_PROPS,
                 "elem {} ({}) dsize {} dtype {}",
                 elem,
-                CStr::from_ptr(name as *const c_char).to_string_lossy(),
+                String::from_utf8_lossy(c_str_bytes(name as *const c_char)),
                 dsize_i32,
                 dtype
             );
@@ -193,36 +212,24 @@ unsafe fn mdb_read_props(
             dtype = MDB_TEXT;
         } else if dtype == MDB_BINARY
             && dsize_i32 == 16
-            && cstr_eq(
-                CStr::from_ptr(name),
-                CStr::from_bytes_with_nul_unchecked(b"GUID\0"),
-            )
+            && cstr_eq(c_str_bytes(name), b"GUID")
         {
             dtype = MDB_REPID;
         }
         if dtype == MDB_BOOL {
-            g_hash_table_insert(
-                (*props).hash,
-                g_strdup(name) as *mut c_void,
-                g_strdup(if *kkd.add((pos + 8) as usize) != 0 {
-                    b"yes\0".as_ptr() as *const c_char
-                } else {
-                    b"no\0".as_ptr() as *const c_char
-                }) as *mut c_void,
-            );
+            let v = g_strdup(if *kkd.add((pos + 8) as usize) != 0 {
+                b"yes\0".as_ptr() as *const c_char
+            } else {
+                b"no\0".as_ptr() as *const c_char
+            });
+            props_hash_insert(&mut (*props).hash, name, v);
         } else if dtype == MDB_BINARY || dtype == MDB_OLE {
-            g_hash_table_insert(
-                (*props).hash,
-                g_strdup(name) as *mut c_void,
-                rust_string_to_c(&format!("(binary data of length {})", dsize_i32)) as *mut c_void,
-            );
+            let v = rust_string_to_c(&format!("(binary data of length {})", dsize_i32));
+            props_hash_insert(&mut (*props).hash, name, v);
         } else {
-            g_hash_table_insert(
-                (*props).hash,
-                g_strdup(name) as *mut c_void,
-                mdb_col_to_string(mdb, kkd as *mut c_void, (pos + 8) as i32, dtype, dsize_i32)
-                    as *mut c_void,
-            );
+            let v = mdb_col_to_string(mdb, kkd as *mut c_void, (pos + 8) as i32, dtype, dsize_i32)
+                as *mut c_char;
+            props_hash_insert(&mut (*props).hash, name, v);
         }
         g_free(value as *mut c_void);
         pos += record_len;
@@ -239,16 +246,12 @@ unsafe extern "C" fn print_keyvalue(key: gpointer, value: gpointer, outfile: gpo
     let k = if key.is_null() {
         String::new()
     } else {
-        CStr::from_ptr(key as *const c_char)
-            .to_string_lossy()
-            .into_owned()
+        String::from_utf8_lossy(c_str_bytes(key as *const c_char)).into_owned()
     };
     let v = if value.is_null() {
         String::new()
     } else {
-        CStr::from_ptr(value as *const c_char)
-            .to_string_lossy()
-            .into_owned()
+        String::from_utf8_lossy(c_str_bytes(value as *const c_char)).into_owned()
     };
     let _ = writeln!(outfile, "\t{}: {}", k, v);
 }
@@ -258,22 +261,19 @@ pub unsafe fn mdb_dump_props(props: *mut MdbProperties, outfile: &mut dyn Write,
     let p: &MdbProperties = &*props;
     if show_name {
         let name_s = if !p.name.is_null() {
-            CStr::from_ptr(p.name as *const c_char)
-                .to_string_lossy()
-                .into_owned()
+            String::from_utf8_lossy(c_str_bytes(p.name as *const c_char)).into_owned()
         } else {
             "(none)".to_string()
         };
         let _ = writeln!(outfile, "name: {}", name_s);
     }
-    // The hash callback takes a `gpointer` user_data; we pass a pointer to our
-    // trait-object reference so the callback can write into the same sink.
-    let mut sink: &mut dyn Write = outfile;
-    g_hash_table_foreach(
-        p.hash,
-        Some(print_keyvalue),
-        (&mut sink) as *mut &mut dyn Write as *mut c_void,
-    );
+    for (k, v) in &p.hash {
+        let key_s = String::from_utf8_lossy(k);
+        // values carry a trailing NUL byte; drop it for display.
+        let vbytes = if v.last() == Some(&0) { &v[..v.len() - 1] } else { &v[..] };
+        let val_s = String::from_utf8_lossy(vbytes);
+        let _ = writeln!(outfile, "\t{}: {}", key_s, val_s);
+    }
     if show_name {
         let _ = writeln!(outfile);
     }
@@ -294,16 +294,12 @@ pub unsafe fn mdb_kkd_to_props(
     mdb_debug!(
         MDB_DEBUG_PROPS,
         "starting prop parsing of type {}",
-        CStr::from_ptr(buffer as *const c_char).to_string_lossy()
+        String::from_utf8_lossy(c_str_bytes(buffer as *const c_char))
     );
 
-    if !cstr_eq(
-        CStr::from_bytes_with_nul_unchecked(b"KKD\0"),
-        CStr::from_ptr(buffer as *const c_char),
-    ) && !cstr_eq(
-        CStr::from_bytes_with_nul_unchecked(b"MR2\0"),
-        CStr::from_ptr(buffer as *const c_char),
-    ) {
+    if !cstr_eq(b"KKD", c_str_bytes(buffer as *const c_char))
+        && !cstr_eq(b"MR2", c_str_bytes(buffer as *const c_char))
+    {
         eprintln!("Unrecognized format.");
         let stdout = std::io::stdout();
         let mut lock = stdout.lock();

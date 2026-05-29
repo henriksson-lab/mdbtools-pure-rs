@@ -100,13 +100,13 @@ fn test_accdb_all_user_tables() {
         let mdb = mdb_open(accdb_path_c().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
         assert!(!mdb.is_null(), "failed to open .accdb");
 
-        let catalog = mdb_read_catalog(mdb, MDB_TABLE);
-        assert!(!catalog.is_null(), "mdb_read_catalog returned NULL");
+        assert!(mdb_read_catalog(mdb, MDB_TABLE), "mdb_read_catalog returned NULL");
+        let catalog = &(*mdb).catalog;
 
         let mut user_tables = 0usize;
         let mut any_nonempty_value = false;
-        for i in 0..(*catalog).len {
-            let entry = g_ptr_array_index(catalog, i as usize) as *mut MdbCatalogEntry;
+        for i in 0..catalog.len() {
+            let entry = catalog[i as usize];
             if mdb_is_system_table(entry) != 0 {
                 continue;
             }
@@ -327,11 +327,11 @@ fn test_accdb_version_and_unicode() {
 
         // Unicode/text decoding: the catalog object names and a table's column
         // names come back as well-formed ASCII/Unicode strings.
-        let catalog = mdb_read_catalog(mdb, MDB_TABLE);
-        assert!(!catalog.is_null());
+        assert!(mdb_read_catalog(mdb, MDB_TABLE));
+        let catalog = &(*mdb).catalog;
         let mut saw_asset_items = false;
-        for i in 0..(*catalog).len {
-            let entry = g_ptr_array_index(catalog, i as usize) as *mut MdbCatalogEntry;
+        for i in 0..catalog.len() {
+            let entry = catalog[i as usize];
             let name = (*entry).name_str().into_owned();
             assert!(!name.is_empty(), "catalog entry {i} has empty name");
             if name == "Asset Items" {

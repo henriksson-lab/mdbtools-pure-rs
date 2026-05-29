@@ -10,7 +10,7 @@ use std::ffi::CStr;
 use std::os::raw::{c_char, c_void};
 
 use crate::libmdb::data::*;
-use crate::libmdb::fakeglib::GPtrArray;
+use crate::libmdb::fakeglib::{c_str_bytes, c_str_bytes_with_nul, GPtrArray};
 use crate::libmdb::props::*;
 use crate::mdbtools::*;
 use crate::safe::Db;
@@ -99,7 +99,7 @@ pub fn run(args: Args) -> i32 {
 
         let mut found = 0;
         while mdb_fetch_row(table) != 0 {
-            if CStr::from_ptr(name.as_c_char()) == object_name.as_c_str() {
+            if c_str_bytes(name.as_c_char()) == object_name.as_c_str().to_bytes() {
                 found = 1;
                 break;
             }

@@ -100,6 +100,36 @@ pub unsafe fn rust_string_to_c(s: &str) -> *mut c_char {
     p
 }
 
+/// Borrow a NUL-terminated C string's bytes (excluding the terminator),
+/// the idiomatic replacement for `CStr::from_ptr(p).to_bytes()` — a plain
+/// byte walk with no `CStr` round-trip and no UTF-8 assumption. A null pointer
+/// yields an empty slice.
+#[inline]
+pub unsafe fn c_str_bytes<'a>(p: *const c_char) -> &'a [u8] {
+    if p.is_null() {
+        return &[];
+    }
+    let mut len = 0usize;
+    while *p.add(len) != 0 {
+        len += 1;
+    }
+    std::slice::from_raw_parts(p as *const u8, len)
+}
+
+/// Like [`c_str_bytes`] but includes the trailing NUL terminator (replacement
+/// for `CStr::from_ptr(p).to_bytes_with_nul()`). A null pointer yields `&[0]`.
+#[inline]
+pub unsafe fn c_str_bytes_with_nul<'a>(p: *const c_char) -> &'a [u8] {
+    if p.is_null() {
+        return &[0];
+    }
+    let mut len = 0usize;
+    while *p.add(len) != 0 {
+        len += 1;
+    }
+    std::slice::from_raw_parts(p as *const u8, len + 1)
+}
+
 /// `realloc(p, n)` equivalent. If `p` is null, behaves like `rust_alloc(n)`.
 pub unsafe fn rust_realloc(p: *mut u8, n: usize) -> *mut u8 {
     if p.is_null() {
@@ -157,8 +187,8 @@ pub unsafe fn g_memdup2(src: *const c_void, len: usize) -> *mut c_void {
 pub unsafe fn g_ascii_strcasecmp(a: *const c_char, b: *const c_char) -> i32 {
     // ASCII-only case-insensitive compare. Treats every byte until either
     // string's NUL terminator as ASCII; non-ASCII bytes compare bytewise.
-    let abytes = CStr::from_ptr(a).to_bytes();
-    let bbytes = CStr::from_ptr(b).to_bytes();
+    let abytes = c_str_bytes(a);
+    let bbytes = c_str_bytes(b);
     ascii_strcasecmp_bytes(abytes, bbytes)
 }
 
@@ -296,8 +326,8 @@ pub unsafe fn g_memdup(src: *const c_void, len: usize) -> *mut c_void {
     dst
 }
 pub unsafe fn g_str_equal(str1: *const c_void, str2: *const c_void) -> i32 {
-    let a = CStr::from_ptr(str1 as *const c_char).to_bytes();
-    let b = CStr::from_ptr(str2 as *const c_char).to_bytes();
+    let a = c_str_bytes(str1 as *const c_char);
+    let b = c_str_bytes(str2 as *const c_char);
     (a == b) as i32
 }
 // max_tokens not yet implemented
@@ -306,8 +336,8 @@ pub unsafe fn g_strsplit(
     needle: *const c_char,
     _max_tokens: i32,
 ) -> *mut *mut c_char {
-    let haystack_bytes = CStr::from_ptr(haystack).to_bytes();
-    let needle_bytes = CStr::from_ptr(needle).to_bytes();
+    let haystack_bytes = c_str_bytes(haystack);
+    let needle_bytes = c_str_bytes(needle);
     let needle_len = needle_bytes.len();
 
     // First pass: count components.
@@ -345,11 +375,11 @@ pub unsafe fn g_strfreev(dir: *mut *mut c_char) {
 /// tail is not representable on stable Rust; callers should pass the remaining
 /// strings via `varargs` (NULL-terminated slice of C string pointers).
 pub unsafe fn g_strconcat(first: *const c_char, varargs: &[*const c_char]) -> *mut c_char {
-    let first_bytes = CStr::from_ptr(first).to_bytes();
+    let first_bytes = c_str_bytes(first);
     let mut len = first_bytes.len();
 
     for &arg in varargs.iter().take_while(|a| !a.is_null()) {
-        len += CStr::from_ptr(arg).to_bytes().len();
+        len += c_str_bytes(arg).len();
     }
 
     let ret = rust_alloc(len + 1) as *mut c_char;
@@ -359,7 +389,7 @@ pub unsafe fn g_strconcat(first: *const c_char, varargs: &[*const c_char]) -> *m
     let mut pos = ret.add(first_bytes.len());
 
     for &arg in varargs.iter().take_while(|a| !a.is_null()) {
-        let abytes = CStr::from_ptr(arg).to_bytes();
+        let abytes = c_str_bytes(arg);
         std::ptr::copy_nonoverlapping(abytes.as_ptr(), pos as *mut u8, abytes.len());
         pos = pos.add(abytes.len());
     }
@@ -369,7 +399,7 @@ pub unsafe fn g_strconcat(first: *const c_char, varargs: &[*const c_char]) -> *m
     ret
 }
 pub unsafe fn g_strdup(src: *const c_char) -> *mut c_char {
-    r_strdup_bytes(CStr::from_ptr(src).to_bytes())
+    r_strdup_bytes(c_str_bytes(src))
 }
 pub unsafe fn g_strndup(src: *const c_char, len: usize) -> *mut c_char {
     if src.is_null() {
@@ -403,7 +433,7 @@ pub unsafe fn g_strdelimit(
     let delims: &[u8] = if delimiters.is_null() {
         DEFAULT_DELIMS
     } else {
-        CStr::from_ptr(delimiters).to_bytes()
+        c_str_bytes(delimiters)
     };
     let mut p = string;
     while *p != 0 {
@@ -450,7 +480,7 @@ pub unsafe fn g_locale_to_utf8(
     // behaviour is permissive enough for the all-ASCII MDB identifiers
     // that flow through here.
     if len == usize::MAX {
-        len = CStr::from_ptr(opsysstring).to_bytes().len();
+        len = c_str_bytes(opsysstring).len();
     }
     let out = rust_alloc(len + 1) as *mut c_char;
     std::ptr::copy_nonoverlapping(opsysstring as *const u8, out as *mut u8, len);
@@ -471,7 +501,7 @@ pub unsafe fn g_utf8_casefold(str_: *const c_char, len: gssize) -> *mut c_char {
 pub unsafe fn g_utf8_strdown(str_: *const c_char, mut len: gssize) -> *mut c_char {
     let mut i: gssize = 0;
     if len == -1 {
-        len = CStr::from_ptr(str_).to_bytes().len() as gssize;
+        len = c_str_bytes(str_).len() as gssize;
     }
     // Worst case: every codepoint stays the same width; allocate `len + 1`.
     let lower = rust_alloc(len as usize + 1) as *mut c_char;
@@ -509,7 +539,7 @@ pub unsafe fn g_string_new(init: *const c_char) -> *mut GString {
     let init_bytes: &[u8] = if init.is_null() {
         &[]
     } else {
-        CStr::from_ptr(init).to_bytes()
+        c_str_bytes(init)
     };
     (*str_).str_ = r_strdup_bytes(init_bytes);
     (*str_).len = init_bytes.len();
@@ -517,7 +547,7 @@ pub unsafe fn g_string_new(init: *const c_char) -> *mut GString {
     str_
 }
 pub unsafe fn g_string_assign(string: *mut GString, rval: *const c_char) -> *mut GString {
-    let rval_bytes = CStr::from_ptr(rval).to_bytes();
+    let rval_bytes = c_str_bytes(rval);
     let len = rval_bytes.len();
     (*string).str_ = rust_realloc((*string).str_ as *mut u8, len + 1) as *mut c_char;
     // Copy rval bytes + NUL into the (possibly resized) buffer.
@@ -528,7 +558,7 @@ pub unsafe fn g_string_assign(string: *mut GString, rval: *const c_char) -> *mut
     string
 }
 pub unsafe fn g_string_append(string: *mut GString, val: *const c_char) -> *mut GString {
-    let val_bytes = CStr::from_ptr(val).to_bytes();
+    let val_bytes = c_str_bytes(val);
     let len = val_bytes.len();
     let new_total = (*string).len + len + 1;
     (*string).str_ = rust_realloc((*string).str_ as *mut u8, new_total) as *mut c_char;

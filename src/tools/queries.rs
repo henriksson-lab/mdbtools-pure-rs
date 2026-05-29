@@ -239,7 +239,7 @@ pub fn run(args: Args) -> i32 {
             mdb_rewind_table(table);
 
             while mdb_fetch_row(table) != 0 {
-                if query_id.as_c_str() == CStr::from_ptr(objectid) {
+                if query_id.as_c_str().to_bytes() == c_str_bytes(objectid) {
                     flagint = catoi(cstr_bytes(flag));
                     //we have a row for our query
                     match catoi(cstr_bytes(attribute)) {
@@ -288,7 +288,7 @@ pub fn run(args: Args) -> i32 {
                             if sql.sorting.is_empty_cstr() {
                                 cstr_copy(sql.sorting.as_mut_bytes(), b"ORDER BY ");
                                 cstr_append(sql.sorting.as_mut_bytes(), cstr_bytes(expression));
-                                if CStr::from_ptr(name1) == c"D" {
+                                if c_str_bytes(name1) == b"D" {
                                     cstr_append(sql.sorting.as_mut_bytes(), b" DESCENDING");
                                 }
                             }
@@ -300,14 +300,14 @@ pub fn run(args: Args) -> i32 {
 
             /* print out the sql statement */
             // Use to_string_lossy on each C buffer for %s emission.
-            let pred = CStr::from_ptr(sql.predicate.as_c_char()).to_string_lossy();
-            let cols = CStr::from_ptr(sql.columns.as_c_char()).to_string_lossy();
-            let tabs = CStr::from_ptr(sql.tables.as_c_char()).to_string_lossy();
-            let sortv = CStr::from_ptr(sql.sorting.as_c_char()).to_string_lossy();
+            let pred = String::from_utf8_lossy(c_str_bytes(sql.predicate.as_c_char()));
+            let cols = String::from_utf8_lossy(c_str_bytes(sql.columns.as_c_char()));
+            let tabs = String::from_utf8_lossy(c_str_bytes(sql.tables.as_c_char()));
+            let sortv = String::from_utf8_lossy(c_str_bytes(sql.sorting.as_c_char()));
             if sql.where_clause.is_empty_cstr() {
                 println!("SELECT{} {} FROM {} {}", pred, cols, tabs, sortv);
             } else {
-                let wh = CStr::from_ptr(sql.where_clause.as_c_char()).to_string_lossy();
+                let wh = String::from_utf8_lossy(c_str_bytes(sql.where_clause.as_c_char()));
                 println!(
                     "SELECT{} {} FROM {} WHERE {} {}",
                     pred, cols, tabs, wh, sortv
@@ -329,7 +329,7 @@ unsafe fn list_queries(catalog: &Catalog<'_>, line_break: i32, delimiter: *mut c
         if line_break != 0 {
             println!("{}", name);
         } else if !delimiter.is_null() {
-            let d = CStr::from_ptr(delimiter).to_string_lossy();
+            let d = String::from_utf8_lossy(c_str_bytes(delimiter));
             print!("{}{}", name, d);
         } else {
             print!("{} ", name);
@@ -357,8 +357,8 @@ unsafe fn mdb_get_query_id(db: &mut Db, query: *const c_char) -> Option<CString>
     mdb_rewind_table(table);
 
     while mdb_fetch_row(table) != 0 {
-        if CStr::from_ptr(query) == CStr::from_ptr(name.as_c_char()) {
-            result = Some(CStr::from_ptr(id.as_c_char()).to_owned());
+        if c_str_bytes(query) == c_str_bytes(name.as_c_char()) {
+            result = Some(std::ffi::CString::new(c_str_bytes(id.as_c_char())).unwrap());
             break;
         }
     }
