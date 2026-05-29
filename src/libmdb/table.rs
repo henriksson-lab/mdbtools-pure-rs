@@ -59,9 +59,9 @@ unsafe fn is_jet3(mdb: *mut MdbHandle) -> bool {
 
 /// static gint mdb_col_comparer(MdbColumn **a, MdbColumn **b)
 ///
-/// Signature adjusted to the C `GCompareFunc` ABI (`qsort` passes pointers to
-/// the array elements, i.e. `MdbColumn**`).
-unsafe extern "C" fn mdb_col_comparer(a: gconstpointer, b: gconstpointer) -> i32 {
+/// qsort-style comparator: callers pass pointers to array elements
+/// (`MdbColumn**`).
+unsafe extern "C" fn mdb_col_comparer(a: *const c_void, b: *const c_void) -> i32 {
     let a = a as *const *const MdbColumn;
     let b = b as *const *const MdbColumn;
     if (**a).col_num > (**b).col_num {
@@ -351,19 +351,18 @@ pub unsafe fn read_pg_if_n(
     _buf as *mut c_void
 }
 
-/// Index a column list, returning the raw `*mut MdbColumn` element (the
-/// `Vec<*mut _>` replacement for `g_ptr_array_item::<MdbColumn>(cols, i)`).
+/// Index a column list, returning the raw `*mut MdbColumn` element.
 #[inline]
 pub unsafe fn mdb_column(cols: &[*mut MdbColumn], i: usize) -> *mut MdbColumn {
     cols[i]
 }
 
-/// void mdb_append_column(GPtrArray *columns, MdbColumn *in_col)
+/// Append a cloned column definition to `columns`.
 pub unsafe fn mdb_append_column(columns: &mut Vec<*mut MdbColumn>, in_col: *mut MdbColumn) {
     columns.push(Box::into_raw(Box::new((*in_col).clone())));
 }
 
-/// void mdb_free_columns(GPtrArray *columns)
+/// Free all column definitions in `columns`.
 pub unsafe fn mdb_free_columns(columns: &mut Vec<*mut MdbColumn>) {
     for &col in columns.iter() {
         // Free the `g_malloc`'d MdbSarg elements held by the column's sarg
@@ -376,8 +375,6 @@ pub unsafe fn mdb_free_columns(columns: &mut Vec<*mut MdbColumn>) {
     columns.clear();
 }
 
-/// GPtrArray *mdb_read_columns(MdbTableDef *table)
-///
 /// Returns `true` on success, `false` on read failure (the old C API returned
 /// the column array pointer, `NULL` on failure).
 pub unsafe fn mdb_read_columns(table: *mut MdbTableDef) -> bool {
@@ -510,7 +507,9 @@ pub unsafe fn mdb_read_columns(table: *mut MdbTableDef) -> bool {
             let pc = &mut *pcol;
             for j in 0..allprops.len() {
                 let props = allprops[j];
-                if !(*props).name.is_null() && cstr_eq(c_str_bytes((*props).name), pc.name().to_bytes()) {
+                if !(*props).name.is_null()
+                    && cstr_eq(c_str_bytes((*props).name), pc.name().to_bytes())
+                {
                     pc.props = props;
                     break;
                 }

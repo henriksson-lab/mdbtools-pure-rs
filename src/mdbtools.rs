@@ -4,7 +4,6 @@
 
 use std::os::raw::{c_char, c_void};
 
-use crate::libmdb::fakeglib::{GHashTable, GPtrArray};
 use std::collections::HashMap;
 
 /* ------------------------------------------------------------------ */
@@ -164,7 +163,7 @@ pub type MdbSargNode = mdbsargtree;
 /// `struct S_MdbTableDef` forward declaration in C.
 pub type S_MdbTableDef = MdbTableDef;
 
-/// `typedef int (*MdbSargTreeFunc)(MdbSargNode *, gpointer data);`
+/// `typedef int (*MdbSargTreeFunc)(MdbSargNode *, void *data);`
 pub type MdbSargTreeFunc = Option<unsafe extern "C" fn(*mut MdbSargNode, *mut c_void) -> i32>;
 
 /// Backend name-quoting callback: `(schema, name) -> quoted`. `schema` is

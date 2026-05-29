@@ -22,7 +22,10 @@ fn db_path() -> CString {
 
 /// Collect the object names from a freshly-read TABLE catalog.
 unsafe fn catalog_table_names(mdb: *mut MdbHandle) -> Vec<String> {
-    assert!(mdb_read_catalog(mdb, MDB_TABLE), "mdb_read_catalog returned NULL");
+    assert!(
+        mdb_read_catalog(mdb, MDB_TABLE),
+        "mdb_read_catalog returned NULL"
+    );
     let catalog = &(*mdb).catalog;
     let len = (&(*mdb).catalog).len();
     let mut names = Vec::new();
@@ -279,7 +282,7 @@ fn test_clone_handle_independent_and_shared_state() {
             "refcount bumped on clone"
         );
 
-        // The clone got its own freshly-built catalog (distinct GPtrArray) with
+        // The clone got its own freshly-built catalog Vec with
         // the same entry names, and each entry now points back at the clone.
         assert_ne!(
             (*clone).catalog.as_ptr(),

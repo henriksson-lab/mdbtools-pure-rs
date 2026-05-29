@@ -38,7 +38,11 @@ unsafe fn cstr(p: *const c_char) -> String {
 fn hash_to_pairs(hash: &std::collections::HashMap<Vec<u8>, Vec<u8>>) -> Vec<(String, String)> {
     hash.iter()
         .map(|(k, v)| {
-            let vb = if v.last() == Some(&0) { &v[..v.len() - 1] } else { &v[..] };
+            let vb = if v.last() == Some(&0) {
+                &v[..v.len() - 1]
+            } else {
+                &v[..]
+            };
             (
                 String::from_utf8_lossy(k).into_owned(),
                 String::from_utf8_lossy(vb).into_owned(),
@@ -88,8 +92,7 @@ fn test_kkd_to_props_customers_lvprop() {
         let mut size: usize = 0;
         while mdb_fetch_row(table) != 0 {
             if libc::strcmp(name, wanted.as_ptr()) == 0 {
-                let col =
-                    (&(*table).columns)[(col_num - 1) as usize];
+                let col = (&(*table).columns)[(col_num - 1) as usize];
                 let mut s: usize = 0;
                 let blob = mdb_ole_read_full(mdb, col, &mut s);
                 if s != 0 && !blob.is_null() {

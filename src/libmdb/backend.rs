@@ -924,8 +924,7 @@ fn passthrough_unchanged(s: &[u8]) -> Vec<u8> {
     s.to_vec()
 }
 
-/// `normalise_case` impl: ASCII-lowercase the name (matches the project's
-/// `g_utf8_strdown` ASCII-range fold).
+/// `normalise_case` impl: ASCII-lowercase the name.
 fn to_lower_case(s: &[u8]) -> Vec<u8> {
     s.to_ascii_lowercase()
 }
@@ -1454,8 +1453,10 @@ unsafe fn mdb_print_pk_if_sqlite(outfile: &mut dyn Write, table: *mut MdbTableDe
                     let _ = write!(outfile, ", ");
                 }
                 let col = mdb_column(&t.columns, (idx_ref.key_col_num[j as usize] - 1) as usize);
-                let quoted_name =
-                    mdb_normalise_and_replace(mdb, quote_schema_name(None, (*col).name().to_bytes()));
+                let quoted_name = mdb_normalise_and_replace(
+                    mdb,
+                    quote_schema_name(None, (*col).name().to_bytes()),
+                );
                 let _ = outfile.write_all(&quoted_name);
                 if idx_ref.index_type != 1 && idx_ref.key_col_order[j as usize] != 0 {
                     /* no DESC for primary keys */
@@ -1694,8 +1695,7 @@ unsafe fn mdb_get_relationships(
             (*mdb).relationships_table = ptr::null_mut();
             return ptr::null_mut();
         }
-        if tablename.is_null() || c_str_bytes(*bound.add(1)) == c_str_bytes(tablename)
-        {
+        if tablename.is_null() || c_str_bytes(*bound.add(1)) == c_str_bytes(tablename) {
             break;
         }
     }
@@ -1773,7 +1773,8 @@ unsafe fn mdb_get_relationships(
             /* Other databases, namespace constraint and
              * column names.
              */
-            quoted_constraint_name = vec_to_cstr(quote_schema_name(ns, c_str_bytes(constraint_name)));
+            quoted_constraint_name =
+                vec_to_cstr(quote_schema_name(ns, c_str_bytes(constraint_name)));
             quoted_column_1 = vec_to_cstr(quote_schema_name(ns, c_str_bytes(*bound.add(0))));
             quoted_column_2 = vec_to_cstr(quote_schema_name(ns, c_str_bytes(*bound.add(2))));
         }
@@ -2035,7 +2036,8 @@ unsafe fn generate_table_schema(
                             def_len - 2,
                         );
                         *output_default.add(def_len - 2) = 0;
-                        let output_default_escaped = quote_with_squotes(c_str_bytes(output_default));
+                        let output_default_escaped =
+                            quote_with_squotes(c_str_bytes(output_default));
                         let _ = outfile.write_all(&output_default_escaped);
                         g_free(output_default as *mut c_void);
                     } else if c_str_bytes(defval) == b"Yes" {
@@ -2311,7 +2313,11 @@ pub unsafe fn mdb_print_col(
             col_val = col_val.add(quote_len);
         } else if quoting
             && orig_escape_len != 0
-            && cstr_eq_n(c_str_bytes(col_val), c_str_bytes(escape_char), orig_escape_len)
+            && cstr_eq_n(
+                c_str_bytes(col_val),
+                c_str_bytes(escape_char),
+                orig_escape_len,
+            )
         {
             write_cstr(outfile, escape_char);
             write_cstr(outfile, escape_char);

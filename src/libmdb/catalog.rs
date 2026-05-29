@@ -115,14 +115,13 @@ pub unsafe fn mdb_free_catalog(mdb: *mut MdbHandle) {
     mdb.catalog.clear();
 }
 
-/// Index a catalog entry list (the `Vec<*mut _>` replacement for
-/// `g_ptr_array_item::<MdbCatalogEntry>(cat, i)`).
+/// Index a catalog entry list.
 #[inline]
 pub unsafe fn mdb_catalog_entry(cat: &[*mut MdbCatalogEntry], i: usize) -> *mut MdbCatalogEntry {
     cat[i]
 }
 
-/// GPtrArray *mdb_read_catalog(MdbHandle *mdb, int objtype)
+/// Read catalog entries for `objtype` into `mdb.catalog`.
 pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: i32) -> bool {
     let mut table: *mut MdbTableDef = ptr::null_mut();
     let mut msysobj = MdbCatalogEntry::default();
@@ -243,8 +242,7 @@ pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: i32) -> bool {
                     let dst = &mut e.object_name[..];
                     copy_bytes_into(dst, nul_terminated_bytes(&obj_name));
                     e.object_type = type_ & 0x7F;
-                    e.table_pg = (c_atol_bytes(nul_terminated_bytes(&obj_id)) & 0x00FFFFFF)
-                        as u64;
+                    e.table_pg = (c_atol_bytes(nul_terminated_bytes(&obj_id)) & 0x00FFFFFF) as u64;
                     e.flags = c_atol_bytes(nul_terminated_bytes(&obj_flags)) as i32;
                 }
                 {

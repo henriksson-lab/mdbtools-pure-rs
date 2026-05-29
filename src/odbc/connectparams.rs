@@ -2,6 +2,7 @@
 
 use crate::libmdb::fakeglib::*;
 use crate::mdbtools::*;
+use std::collections::HashMap;
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_void};
 
@@ -136,75 +137,23 @@ pub const SYS_ODBC_INI: &[u8] = b"/etc/odbc.ini\0";
 /// FILENAME_MAX override (>= 512) used for the GetConnectParam buffer.
 pub const FILENAME_MAX: usize = 512;
 
-/// typedef struct { GString* dsnName; GString* iniFileName; GHashTable* table; } ConnectParams;
+/// Parsed connection parameters.
 #[repr(C)]
 pub struct ConnectParams {
     pub dsnName: *mut GString,
     pub iniFileName: *mut GString,
-    pub table: *mut GHashTable,
-}
-
-/// static guint HashFunction (gconstpointer key);
-///
-/// Make a hash from all the characters
-unsafe extern "C" fn HashFunction(key: gconstpointer) -> u32 {
-    CStr::from_ptr(key as *const c_char)
-        .to_bytes()
-        .iter()
-        .map(|&b| b as i8 as u32)
-        .fold(0 as u32, |acc, v| acc.wrapping_add(v))
-}
-
-/// g_str_equal callback wrapper matching GEqualFunc signature
-unsafe extern "C" fn g_str_equal_g(a: gconstpointer, b: gconstpointer) -> i32 {
-    g_str_equal(a, b)
-}
-
-/// static void visit (gpointer key, gpointer value, gpointer user_data);
-unsafe extern "C" fn visit(key: gpointer, value: gpointer, _user_data: gpointer) {
-    // Original C: fprintf(output, "Parameter: %s, Value: %s\n", key, value);
-    // No external FILE* is meaningful here (the only call site passes either
-    // stdout or stderr from DumpParams below). Mirror the diagnostic to
-    // stderr, matching how the C version was used.
-    use std::ffi::CStr;
-    let k = if key.is_null() {
-        ""
-    } else {
-        CStr::from_ptr(key as *const c_char).to_str().unwrap_or("")
-    };
-    let v = if value.is_null() {
-        ""
-    } else {
-        CStr::from_ptr(value as *const c_char)
-            .to_str()
-            .unwrap_or("")
-    };
-    eprintln!("Parameter: {}, Value: {}", k, v);
-}
-
-/// static void cleanup (gpointer key, gpointer value, gpointer user_data);
-unsafe extern "C" fn cleanup(key: gpointer, value: gpointer, _user_data: gpointer) {
-    g_free(key);
-    g_free(value);
+    pub table: HashMap<Vec<u8>, Vec<u8>>,
 }
 
 /// ConnectParams* NewConnectParams (void);
 ///
 /// Allocate create a ConnectParams object
 pub unsafe fn NewConnectParams() -> *mut ConnectParams {
-    let params = g_new::<ConnectParams>();
-    if params.is_null() {
-        return params;
-    }
-
-    {
-        let p: &mut ConnectParams = &mut *params;
-        p.dsnName = g_string_new(c"".as_ptr());
-        p.iniFileName = std::ptr::null_mut();
-        p.table = g_hash_table_new(Some(HashFunction), Some(g_str_equal_g));
-    }
-
-    params
+    Box::into_raw(Box::new(ConnectParams {
+        dsnName: g_string_new(c"".as_ptr()),
+        iniFileName: std::ptr::null_mut(),
+        table: HashMap::new(),
+    }))
 }
 
 /// void FreeConnectParams (ConnectParams* params);
@@ -220,12 +169,8 @@ pub unsafe fn FreeConnectParams(params: *mut ConnectParams) {
             if !p.iniFileName.is_null() {
                 g_string_free(p.iniFileName, TRUE);
             }
-            if !p.table.is_null() {
-                g_hash_table_foreach(p.table, Some(cleanup), std::ptr::null_mut());
-                g_hash_table_destroy(p.table);
-            }
         }
-        g_free(params as *mut c_void);
+        drop(Box::from_raw(params));
     }
 }
 
@@ -266,9 +211,6 @@ pub unsafe fn SetConnectString(params: *mut ConnectParams, connectString: *const
     let mut p: *mut c_char;
     let mut name: *mut c_char;
     let mut value: *mut c_char;
-    let mut key: gpointer = std::ptr::null_mut();
-    let mut oldvalue: gpointer = std::ptr::null_mut();
-
     if params.is_null() {
         return;
     }
@@ -328,34 +270,9 @@ pub unsafe fn SetConnectString(params: *mut ConnectParams, connectString: *const
             value = value.add(1);
         }
 
-        if g_hash_table_lookup_extended(
-            (*params).table,
-            name as *const c_void,
-            &mut key,
-            &mut oldvalue,
-        ) != 0
-        {
-            /*
-             * remove previous value
-             */
-            g_hash_table_remove((*params).table, key);
-            /*
-             * cleanup strings
-             */
-            g_free(key);
-            g_free(oldvalue);
-        }
-        /*
-         * Insert the name/value pair into the hash table.
-         *
-         * Note that these g_strdup allocations are freed in cleanup,
-         * which is called by FreeConnectParams.
-         */
-        g_hash_table_insert(
-            (*params).table,
-            g_strdup(name) as *mut c_void,
-            g_strdup(value) as *mut c_void,
-        );
+        (*params)
+            .table
+            .insert(c_str_bytes(name).to_vec(), c_str_bytes(value).to_vec());
 
         p = find_byte(s, b'=');
     }
@@ -390,7 +307,13 @@ pub unsafe fn DumpParams(params: *mut ConnectParams) {
         );
     }
 
-    g_hash_table_foreach(p.table, Some(visit), std::ptr::null_mut());
+    for (key, value) in &p.table {
+        eprintln!(
+            "Parameter: {}, Value: {}",
+            String::from_utf8_lossy(key),
+            String::from_utf8_lossy(value)
+        );
+    }
 }
 
 /// c_char* ExtractDSN (ConnectParams* params, const c_char* connectString);

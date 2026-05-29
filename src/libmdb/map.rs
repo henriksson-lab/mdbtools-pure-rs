@@ -35,12 +35,7 @@ unsafe fn mdb_map_find_next0(
 }
 
 /// static gint32 mdb_map_find_next1(MdbHandle *mdb, unsigned char *map, unsigned int map_sz, guint32 start_pg)
-unsafe fn mdb_map_find_next1(
-    mdb: *mut MdbHandle,
-    map: *mut u8,
-    map_sz: u32,
-    start_pg: u32,
-) -> i32 {
+unsafe fn mdb_map_find_next1(mdb: *mut MdbHandle, map: *mut u8, map_sz: u32, start_pg: u32) -> i32 {
     /*
      * start_pg will tell us where to (re)start the scan
      * for the next data page.  each usage_map entry points to a

@@ -11,7 +11,7 @@
 //!   if (table) {
 //!       mdb_read_columns(table); mdb_read_indices(table);
 //!       for (j=0;j<table->num_idxs;j++) {
-//!           idx = g_ptr_array_index(table->indices, j);
+//!           idx = table->indices[j];
 //!           if (!strcmp(idx->name, argv[3])) walk_index(mdb, idx);
 //!       }
 //!       mdb_free_tabledef(table);
@@ -29,8 +29,6 @@ use crate::libmdb::index::*;
 use crate::libmdb::write::*;
 use crate::mdbtools::*;
 use crate::safe::Db;
-use crate::tools::util::GPtrArrayIter;
-
 // `extern char idx_to_text[];` in the C source references the table defined in
 // the library's index module. Unused by the body but kept for fidelity.
 #[allow(unused_imports)]

@@ -28,7 +28,7 @@ use std::ptr::NonNull;
 
 use crate::libmdb::catalog::{mdb_catalog_entry, mdb_read_catalog};
 use crate::libmdb::data::{mdb_bind_column, mdb_fetch_row, mdb_rewind_table};
-use crate::libmdb::fakeglib::{c_str_bytes, g_ptr_array_item, GPtrArray};
+use crate::libmdb::fakeglib::c_str_bytes;
 use crate::libmdb::file::{mdb_close, mdb_open, mdb_read_pg};
 use crate::libmdb::table::{
     mdb_column, mdb_free_tabledef, mdb_is_system_table, mdb_read_columns, mdb_read_table_by_name,
@@ -45,16 +45,6 @@ fn cstr_to_str<'a>(p: *const c_char) -> &'a str {
         return "";
     }
     unsafe { std::str::from_utf8(c_str_bytes(p)).unwrap_or("") }
-}
-
-#[inline]
-fn ptr_array_len(array: NonNull<GPtrArray>) -> usize {
-    unsafe { array.as_ref().len as usize }
-}
-
-#[inline]
-fn ptr_array_item<T>(array: NonNull<GPtrArray>, idx: usize) -> Option<NonNull<T>> {
-    NonNull::new(unsafe { g_ptr_array_item::<T>(array.as_ptr(), idx) })
 }
 
 /// Owned catalog metadata detached from the raw MDB handle.
@@ -1056,8 +1046,8 @@ impl<'a> SqlRows<'a> {
         if idx >= s.num_columns as usize {
             return None;
         }
-        let col = ptr_array_item::<MdbSQLColumn>(NonNull::new(s.columns)?, idx)?;
-        std::str::from_utf8(unsafe { col.as_ref().name_bytes() }).ok()
+        let col = *s.columns.get(idx)?;
+        std::str::from_utf8(unsafe { (&*col).name_bytes() }).ok()
     }
 
     /// Iterate result column names.
@@ -1181,7 +1171,7 @@ impl<'a> SqlRow<'a> {
         if idx >= s.num_columns as usize {
             return None;
         }
-        let p = ptr_array_item::<c_char>(NonNull::new(s.bound_values)?, idx)?.as_ptr();
+        let p = *s.bound_values.get(idx)?;
         if p.is_null() {
             return Some("");
         }

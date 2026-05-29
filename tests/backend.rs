@@ -53,7 +53,11 @@ unsafe fn find_col_of_type(
 /// call, which would dangle the `col->table->entry` back-pointers of any table
 /// opened earlier. Going through the catalog entries with `mdb_read_table`
 /// keeps every opened table valid simultaneously.
-unsafe fn open_table(mdb: *mut MdbHandle, catalog: &Vec<*mut MdbCatalogEntry>, name: &str) -> *mut MdbTableDef {
+unsafe fn open_table(
+    mdb: *mut MdbHandle,
+    catalog: &Vec<*mut MdbCatalogEntry>,
+    name: &str,
+) -> *mut MdbTableDef {
     for i in 0..catalog.len() {
         let entry = catalog[i];
         if (*entry).name_str() == name {
@@ -365,7 +369,10 @@ fn test_normalise_and_replace() {
         // access -> passthrough_unchanged: bytes returned unchanged.
         set_backend(mdb, "access");
         let r = mdb_normalise_and_replace(mdb, b"MixedCase".to_vec());
-        assert_eq!(r, b"MixedCase", "access normalise should pass through unchanged");
+        assert_eq!(
+            r, b"MixedCase",
+            "access normalise should pass through unchanged"
+        );
 
         // postgres -> to_lower_case.
         set_backend(mdb, "postgres");

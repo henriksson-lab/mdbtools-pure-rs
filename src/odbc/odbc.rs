@@ -842,13 +842,19 @@ pub unsafe fn SQLBindParameter(
 pub unsafe fn SQLAllocConnect(henv: SQLHENV, phdbc: *mut SQLHDBC) -> SQLRETURN {
     TRACE!("SQLAllocConnect");
     let env: *mut _henv = henv as *mut _henv;
-    let dbc: *mut _hdbc = g_new0::<_hdbc>();
+    let dbc: *mut _hdbc = Box::into_raw(Box::new(_hdbc {
+        henv: env,
+        sqlconn: std::ptr::null_mut(),
+        params: std::ptr::null_mut(),
+        statements: Vec::new(),
+        lastError: [0; 256],
+        sqlState: [0; 6],
+        locale: std::ptr::null_mut(),
+    }));
     {
         let d: &mut _hdbc = &mut *dbc;
-        d.henv = env;
-        g_ptr_array_add((*env).connections, dbc as *mut c_void);
+        (*env).connections.push(dbc);
         d.params = NewConnectParams();
-        d.statements = g_ptr_array_new();
         d.sqlconn = mdb_sql_init();
         // The original C used newlocale("C.UTF-8") to scope mbstowcs/wcstombs
         // (which we no longer call). We keep the field non-null as a sentinel so
@@ -864,8 +870,10 @@ pub unsafe fn SQLAllocConnect(henv: SQLHENV, phdbc: *mut SQLHDBC) -> SQLRETURN {
 /// SQLRETURN SQL_API SQLAllocEnv(SQLHENV *phenv);
 pub unsafe fn SQLAllocEnv(phenv: *mut SQLHENV) -> SQLRETURN {
     TRACE!("SQLAllocEnv");
-    let env: *mut _henv = g_new0::<_henv>();
-    (*env).connections = g_ptr_array_new();
+    let env: *mut _henv = Box::into_raw(Box::new(_henv {
+        connections: Vec::new(),
+        sqlState: [0; 6],
+    }));
     *phenv = env as SQLHENV;
     SQL_SUCCESS
 }
@@ -878,7 +886,7 @@ pub unsafe fn SQLAllocStmt(hdbc: SQLHDBC, phstmt: *mut SQLHSTMT) -> SQLRETURN {
     {
         let s: &mut _hstmt = &mut *stmt;
         s.hdbc = dbc;
-        g_ptr_array_add((*dbc).statements, stmt as *mut c_void);
+        (*dbc).statements.push(stmt);
         s.sql = mdb_sql_init();
         (*s.sql).mdb = mdb_clone_handle((*(*dbc).sqlconn).mdb);
     }
@@ -1022,8 +1030,7 @@ pub unsafe fn SQLDescribeCol(
         r_strcpy((*stmt).sqlState.as_mut_ptr(), c"07009".as_ptr()); // Invalid descriptor index
         return SQL_ERROR;
     }
-    let sqlcol: &MdbSQLColumn =
-        &*g_ptr_array_item::<MdbSQLColumn>(sql_ref.columns, (icol - 1) as usize);
+    let sqlcol: &MdbSQLColumn = &*sql_ref.columns[(icol - 1) as usize];
     let table: *mut MdbTableDef = sql_ref.cur_table;
     let table_ref: &MdbTableDef = &*table;
     let mut col: *mut MdbColumn = std::ptr::null_mut();
@@ -1108,8 +1115,7 @@ pub unsafe fn SQLColAttributes(
     }
 
     /* find the column */
-    let sqlcol: &MdbSQLColumn =
-        &*g_ptr_array_item::<MdbSQLColumn>(sql_ref.columns, (icol - 1) as usize);
+    let sqlcol: &MdbSQLColumn = &*sql_ref.columns[(icol - 1) as usize];
     let table: *mut MdbTableDef = sql_ref.cur_table;
     let table_ref: &MdbTableDef = &*table;
     let mut col: *mut MdbColumn = std::ptr::null_mut();
@@ -1186,14 +1192,10 @@ pub unsafe fn SQLDisconnect(hdbc: SQLHDBC) -> SQLRETURN {
     TRACE!("SQLDisconnect");
 
     let dbc: *mut _hdbc = hdbc as *mut _hdbc;
-    let statements = (*dbc).statements;
     let sqlconn = (*dbc).sqlconn;
     // Automatically close all statements:
-    while (*statements).len != 0 {
-        SQLFreeStmt(
-            g_ptr_array_item::<c_void>(statements, 0) as SQLHSTMT,
-            SQL_DROP,
-        );
+    while let Some(&stmt) = (&(*dbc).statements).first() {
+        SQLFreeStmt(stmt as SQLHSTMT, SQL_DROP);
     }
     mdb_sql_close(sqlconn);
 
@@ -1340,25 +1342,24 @@ pub unsafe fn SQLFreeConnect(hdbc: SQLHDBC) -> SQLRETURN {
     TRACE!("SQLFreeConnect");
     let dbc: *mut _hdbc = hdbc as *mut _hdbc;
     let env: *mut _henv = (*dbc).henv;
-    let statements = (*dbc).statements;
     let params = (*dbc).params;
     let sqlconn = (*dbc).sqlconn;
 
-    if (*statements).len != 0 {
+    if !(*dbc).statements.is_empty() {
         // Function sequence error
         r_strcpy((*dbc).sqlState.as_mut_ptr(), c"HY010".as_ptr());
         return SQL_ERROR;
     }
-    if g_ptr_array_remove((*env).connections, dbc as gpointer) == 0 {
+    let Some(pos) = (&(*env).connections).iter().position(|&conn| conn == dbc) else {
         return SQL_INVALID_HANDLE;
-    }
+    };
+    (&mut (*env).connections).remove(pos);
 
     FreeConnectParams(params);
-    g_ptr_array_free(statements, TRUE);
     mdb_sql_exit(sqlconn);
     // dbc->locale is now an opaque non-null sentinel — nothing to free.
     (*dbc).locale = std::ptr::null_mut();
-    g_free(dbc as *mut c_void);
+    drop(Box::from_raw(dbc));
 
     SQL_SUCCESS
 }
@@ -1367,15 +1368,12 @@ pub unsafe fn SQLFreeConnect(hdbc: SQLHDBC) -> SQLRETURN {
 pub unsafe fn SQLFreeEnv(henv: SQLHENV) -> SQLRETURN {
     TRACE!("SQLFreeEnv");
     let env: *mut _henv = henv as *mut _henv;
-    let connections = (*env).connections;
-
-    if (*connections).len != 0 {
+    if !(*env).connections.is_empty() {
         // Function sequence error
         r_strcpy((*env).sqlState.as_mut_ptr(), c"HY010".as_ptr());
         return SQL_ERROR;
     }
-    g_ptr_array_free(connections, TRUE);
-    g_free(env as *mut c_void);
+    drop(Box::from_raw(env));
 
     SQL_SUCCESS
 }
@@ -1389,9 +1387,13 @@ pub unsafe fn SQLFreeStmt(hstmt: SQLHSTMT, fOption: SQLUSMALLINT) -> SQLRETURN {
     g_free((*stmt).ole_str as *mut c_void);
     (*stmt).ole_str = std::ptr::null_mut();
     if fOption == SQL_DROP {
-        if g_ptr_array_remove((*dbc).statements, stmt as gpointer) == 0 {
+        let Some(pos) = (&(*dbc).statements)
+            .iter()
+            .position(|&statement| statement == stmt)
+        else {
             return SQL_INVALID_HANDLE;
-        }
+        };
+        (&mut (*dbc).statements).remove(pos);
         let sql = (*stmt).sql;
         mdb_sql_exit(sql);
         unbind_columns(stmt);
@@ -1848,8 +1850,7 @@ pub unsafe fn SQLGetData(
         return SQL_ERROR;
     }
 
-    let sqlcol: &MdbSQLColumn =
-        &*g_ptr_array_item::<MdbSQLColumn>(sql_ref.columns, (icol - 1) as usize);
+    let sqlcol: &MdbSQLColumn = &*sql_ref.columns[(icol - 1) as usize];
     let table: *mut MdbTableDef = sql_ref.cur_table;
     let table_ref: &MdbTableDef = &*table;
     let mut col: *mut MdbColumn = std::ptr::null_mut();

@@ -252,7 +252,7 @@ fn test_sql_list_tables() {
 
         // Single synthetic column named "Tables".
         assert_eq!((*sql).num_columns, 1, "LIST TABLES should yield one column");
-        let col0 = g_ptr_array_index((*sql).columns, 0) as *mut MdbSQLColumn;
+        let col0 = (&(*sql).columns)[0];
         assert_eq!(
             (*col0).name_string(),
             "Tables",
@@ -261,7 +261,7 @@ fn test_sql_list_tables() {
 
         let mut names = Vec::new();
         while mdb_fetch_row((*sql).cur_table) != 0 {
-            let buf = g_ptr_array_index((*sql).bound_values, 0) as *mut c_char;
+            let buf = (&(*sql).bound_values)[0];
             names.push(cstr(buf));
             if names.len() >= 1000 {
                 break;
@@ -301,7 +301,7 @@ fn test_sql_describe_table() {
         assert_eq!((*sql).num_columns, 3, "DESCRIBE should yield 3 columns");
         let mut colnames = Vec::new();
         for j in 0..(*sql).num_columns {
-            let c = g_ptr_array_index((*sql).columns, j as usize) as *mut MdbSQLColumn;
+            let c = (&(*sql).columns)[j as usize];
             colnames.push((*c).name_string());
         }
         eprintln!("DESCRIBE columns: {:?}", colnames);
@@ -311,7 +311,7 @@ fn test_sql_describe_table() {
         while mdb_fetch_row((*sql).cur_table) != 0 {
             let mut row = Vec::new();
             for j in 0..(*sql).num_columns {
-                let buf = g_ptr_array_index((*sql).bound_values, j as usize) as *mut c_char;
+                let buf = (&(*sql).bound_values)[j as usize];
                 row.push(cstr(buf));
             }
             rows.push(row);

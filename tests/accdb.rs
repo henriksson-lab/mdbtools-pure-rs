@@ -100,7 +100,10 @@ fn test_accdb_all_user_tables() {
         let mdb = mdb_open(accdb_path_c().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
         assert!(!mdb.is_null(), "failed to open .accdb");
 
-        assert!(mdb_read_catalog(mdb, MDB_TABLE), "mdb_read_catalog returned NULL");
+        assert!(
+            mdb_read_catalog(mdb, MDB_TABLE),
+            "mdb_read_catalog returned NULL"
+        );
         let catalog = &(*mdb).catalog;
 
         let mut user_tables = 0usize;
@@ -359,7 +362,7 @@ unsafe fn run_query(sql: *mut MdbSQL, query: &str) -> (Vec<String>, Vec<Vec<Stri
     let ncols = (*sql).num_columns;
     let mut names = Vec::new();
     for j in 0..ncols {
-        let col = g_ptr_array_index((*sql).columns, j as usize) as *mut MdbSQLColumn;
+        let col = (&(*sql).columns)[j as usize];
         names.push((*col).name_string());
     }
 
@@ -367,7 +370,7 @@ unsafe fn run_query(sql: *mut MdbSQL, query: &str) -> (Vec<String>, Vec<Vec<Stri
     while mdb_fetch_row((*sql).cur_table) != 0 {
         let mut row = Vec::new();
         for j in 0..ncols {
-            let buf = g_ptr_array_index((*sql).bound_values, j as usize) as *mut c_char;
+            let buf = (&(*sql).bound_values)[j as usize];
             row.push(cstr(buf));
         }
         rows.push(row);

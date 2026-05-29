@@ -3,9 +3,7 @@ use std::io::Write;
 use std::os::raw::{c_char, c_void};
 
 use crate::libmdb::data::{mdb_bind_column, mdb_bind_column_by_name};
-use crate::libmdb::fakeglib::{
-    c_str_bytes, c_str_bytes_with_nul, g_free, g_ptr_array_item, g_strfreev, GPtrArray,
-};
+use crate::libmdb::fakeglib::{c_str_bytes, c_str_bytes_with_nul, g_free, g_strfreev};
 use crate::mdbtools::MdbTableDef;
 use crate::safe::Column;
 
@@ -30,46 +28,6 @@ impl<T> Drop for GPtr<T> {
         unsafe { g_free(self.0.cast::<c_void>()) };
     }
 }
-
-pub(super) struct GPtrArrayIter<T> {
-    array: *mut GPtrArray,
-    len: usize,
-    idx: usize,
-    _marker: std::marker::PhantomData<*mut T>,
-}
-
-impl<T> GPtrArrayIter<T> {
-    pub(super) unsafe fn new(array: *mut GPtrArray, len: usize) -> Self {
-        Self {
-            array,
-            len,
-            idx: 0,
-            _marker: std::marker::PhantomData,
-        }
-    }
-}
-
-impl<T> Iterator for GPtrArrayIter<T> {
-    type Item = *mut T;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.idx >= self.len {
-            return None;
-        }
-        let item = unsafe { g_ptr_array_item(self.array, self.idx) };
-        self.idx += 1;
-        Some(item)
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        let remaining = self.len.saturating_sub(self.idx);
-        (remaining, Some(remaining))
-    }
-}
-
-impl<T> ExactSizeIterator for GPtrArrayIter<T> {}
-
-impl<T> std::iter::FusedIterator for GPtrArrayIter<T> {}
 
 pub(super) struct GStrv(*mut *mut c_char);
 

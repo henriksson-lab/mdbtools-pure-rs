@@ -101,15 +101,12 @@ pub static idx_to_text_ling: [u8; 256] = [
     b'd', b'o', b'o', b'o', b'o', b'v', b'm', b'v', /* 248-255  0xF8-0xFF */
 ];
 
-/// Index a table's index list, returning the raw `*mut MdbIndex` element
-/// (the `Vec<*mut _>` replacement for `g_ptr_array_item::<MdbIndex>(idxs, i)`).
+/// Index a table's index list, returning the raw `*mut MdbIndex` element.
 #[inline]
 pub unsafe fn mdb_index(idxs: &[*mut MdbIndex], i: usize) -> *mut MdbIndex {
     idxs[i]
 }
 
-/// GPtrArray *mdb_read_indices(MdbTableDef *table)
-///
 /// Returns `true` on success, `false` on read failure (no caller inspects the
 /// result; the old C API returned the index array pointer / NULL).
 pub unsafe fn mdb_read_indices(table: *mut MdbTableDef) -> bool {
@@ -388,7 +385,10 @@ pub unsafe fn mdb_index_test_sargs(
 
     let mut i: u32 = 0;
     while i < (*idx).num_keys {
-        col = mdb_column(&(*table).columns, ((*idx).key_col_num[i as usize] - 1) as usize);
+        col = mdb_column(
+            &(*table).columns,
+            ((*idx).key_col_num[i as usize] - 1) as usize,
+        );
         /*
          * This will go away eventually
          */
@@ -807,7 +807,10 @@ pub unsafe fn mdb_index_find_next(
         ) as u32;
         *row = (pg_row & 0xff) as u16;
         *pg = pg_row >> 8;
-        col = mdb_column(&(*(*idx).table).columns, ((*idx).key_col_num[0] - 1) as usize);
+        col = mdb_column(
+            &(*(*idx).table).columns,
+            ((*idx).key_col_num[0] - 1) as usize,
+        );
         idx_sz = mdb_col_fixed_size(col);
         /* handle compressed indexes, single key indexes only? */
         if idx_sz < 0 {
@@ -938,7 +941,7 @@ pub unsafe fn mdb_index_walk(_table: *mut MdbTableDef, _idx: *mut MdbIndex) {
 
         for (i=0;i<idx->num_keys;i++) {
             marker = mdb->pg_buf[cur_pos++];
-            col=g_ptr_array_index(table->columns,idx->key_col_num[i]-1);
+            col=table->columns[idx->key_col_num[i]-1];
         }
     */
 }
@@ -956,7 +959,10 @@ pub unsafe fn mdb_index_dump(table: *mut MdbTableDef, idx: *mut MdbIndex) {
     }
     let mut i: u32 = 0;
     while i < idx_ref.num_keys {
-        let col = mdb_column(&table_ref.columns, (idx_ref.key_col_num[i as usize] - 1) as usize);
+        let col = mdb_column(
+            &table_ref.columns,
+            (idx_ref.key_col_num[i as usize] - 1) as usize,
+        );
         println!(
             "Column {}({}) Sorted {} Unique: {}",
             (*col).name_str(),
@@ -1124,10 +1130,7 @@ pub unsafe fn mdb_index_scan_init(mdb: *mut MdbHandle, table: *mut MdbTableDef) 
         table.scan_idx = mdb_index(&table.indices, i as usize);
         table.chain = g_new0::<MdbIndexChain>();
         table.mdbidx = mdb_clone_handle(mdb);
-        mdb_read_pg(
-            table.mdbidx,
-            (*table.scan_idx).first_pg as u64,
-        );
+        mdb_read_pg(table.mdbidx, (*table.scan_idx).first_pg as u64);
     }
 }
 
@@ -1144,7 +1147,7 @@ pub unsafe fn mdb_index_scan_free(table: *mut MdbTableDef) {
     }
 }
 
-/// void mdb_free_indices(GPtrArray *indices)
+/// Free all index definitions in `indices`.
 pub unsafe fn mdb_free_indices(indices: &mut Vec<*mut MdbIndex>) {
     for &idx in indices.iter() {
         g_free(idx as *mut std::os::raw::c_void);

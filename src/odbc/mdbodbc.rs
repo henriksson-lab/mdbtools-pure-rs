@@ -291,7 +291,7 @@ pub type HODBCINSTPROPERTY = *mut ODBCINSTPROPERTY;
 /// struct _henv
 #[repr(C)]
 pub struct _henv {
-    pub connections: *mut GPtrArray,
+    pub connections: Vec<*mut _hdbc>,
     pub sqlState: [c_char; 6],
 }
 
@@ -301,7 +301,7 @@ pub struct _hdbc {
     pub henv: *mut _henv,
     pub sqlconn: *mut MdbSQL,
     pub params: *mut ConnectParams,
-    pub statements: *mut GPtrArray,
+    pub statements: Vec<*mut _hstmt>,
     pub lastError: [c_char; 256],
     pub sqlState: [c_char; 6],
     pub locale: mdb_locale_t,

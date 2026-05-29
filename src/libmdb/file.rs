@@ -179,8 +179,7 @@ unsafe fn mdb_handle_from_stream(stream: *mut MdbStream, flags: MdbFileFlags) ->
         mdb_close(mdb);
         return ptr::null_mut();
     }
-    (*(*mdb).f).jet_version =
-        mdb_get_byte((*mdb).pg_buf.as_mut_ptr() as *mut c_void, 0x14) as u32;
+    (*(*mdb).f).jet_version = mdb_get_byte((*mdb).pg_buf.as_mut_ptr() as *mut c_void, 0x14) as u32;
     match (*(*mdb).f).jet_version as i32 {
         MDB_VER_JET3 => {
             (*mdb).fmt = &MdbJet3Constants;
@@ -209,14 +208,11 @@ unsafe fn mdb_handle_from_stream(stream: *mut MdbStream, flags: MdbFileFlags) ->
     );
 
     if (*(*mdb).f).jet_version == MDB_VER_JET3 as u32 {
-        (*(*mdb).f).lang_id =
-            mdb_get_int16((*mdb).pg_buf.as_mut_ptr() as *mut c_void, 0x3a) as u16;
+        (*(*mdb).f).lang_id = mdb_get_int16((*mdb).pg_buf.as_mut_ptr() as *mut c_void, 0x3a) as u16;
     } else {
-        (*(*mdb).f).lang_id =
-            mdb_get_int16((*mdb).pg_buf.as_mut_ptr() as *mut c_void, 0x6e) as u16;
+        (*(*mdb).f).lang_id = mdb_get_int16((*mdb).pg_buf.as_mut_ptr() as *mut c_void, 0x6e) as u16;
     }
-    (*(*mdb).f).code_page =
-        mdb_get_int16((*mdb).pg_buf.as_mut_ptr() as *mut c_void, 0x3c) as u16;
+    (*(*mdb).f).code_page = mdb_get_int16((*mdb).pg_buf.as_mut_ptr() as *mut c_void, 0x3c) as u16;
     (*(*mdb).f).db_key = mdb_get_int32((*mdb).pg_buf.as_mut_ptr() as *mut c_void, 0x3e) as u32;
     if (*(*mdb).f).jet_version == MDB_VER_JET3 as u32 {
         /* JET4 needs additional masking with the DB creation date, currently unsupported */

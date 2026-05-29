@@ -313,9 +313,8 @@ pub unsafe fn mdb_crack_row(
         if (*fields.add(i as usize)).is_fixed != 0 && (fixed_cols_found < row_fixed_cols) {
             col_start = ((*col).fixed_offset as u32) + col_count_size;
             (*fields.add(i as usize)).start = (row_start as u32 + col_start) as i32;
-            (*fields.add(i as usize)).value = (pg_buf as *mut c_char)
-                .add((row_start as u32 + col_start) as usize)
-                as *mut c_void;
+            (*fields.add(i as usize)).value =
+                (pg_buf as *mut c_char).add((row_start as u32 + col_start) as usize) as *mut c_void;
             (*fields.add(i as usize)).siz = (*col).col_size;
             fixed_cols_found += 1;
         /* Use col->var_col_num because a deleted column is still
@@ -323,9 +322,8 @@ pub unsafe fn mdb_crack_row(
         } else if (*fields.add(i as usize)).is_fixed == 0 && ((*col).var_col_num < row_var_cols) {
             col_start = *var_col_offsets.add((*col).var_col_num as usize);
             (*fields.add(i as usize)).start = (row_start as u32 + col_start) as i32;
-            (*fields.add(i as usize)).value = (pg_buf as *mut c_char)
-                .add((row_start as u32 + col_start) as usize)
-                as *mut c_void;
+            (*fields.add(i as usize)).value =
+                (pg_buf as *mut c_char).add((row_start as u32 + col_start) as usize) as *mut c_void;
             (*fields.add(i as usize)).siz = (*var_col_offsets
                 .add(((*col).var_col_num + 1) as usize))
             .wrapping_sub(col_start) as i32;
@@ -414,8 +412,7 @@ unsafe fn mdb_pack_row4(
     }
     /* For tables without variable-length columns */
     if (*table).num_var_cols == 0 {
-        pos += mdb_pack_null_mask(row_buffer.add(pos as usize), num_fields as i32, fields)
-            as u32;
+        pos += mdb_pack_null_mask(row_buffer.add(pos as usize), num_fields as i32, fields) as u32;
         return pos as i32;
     }
     /* Variable length columns */
@@ -489,8 +486,7 @@ unsafe fn mdb_pack_row3(
     }
     /* For tables without variable-length columns */
     if (*table).num_var_cols == 0 {
-        pos += mdb_pack_null_mask(row_buffer.add(pos as usize), num_fields as i32, fields)
-            as u32;
+        pos += mdb_pack_null_mask(row_buffer.add(pos as usize), num_fields as i32, fields) as u32;
         return pos as i32;
     }
     /* Variable length columns */
@@ -671,10 +667,7 @@ pub unsafe fn mdb_init_index_chain(table: *mut MdbTableDef, idx: *mut MdbIndex) 
     table.scan_idx = idx;
     table.chain = g_new0::<MdbIndexChain>();
     table.mdbidx = mdb_clone_handle(mdb);
-    mdb_read_pg(
-        table.mdbidx,
-        (*table.scan_idx).first_pg as u64,
-    );
+    mdb_read_pg(table.mdbidx, (*table.scan_idx).first_pg as u64);
 
     1
 }
@@ -743,12 +736,7 @@ pub unsafe fn mdb_insert_row(
         eprintln!("File is not open for writing");
         return 0;
     }
-    new_row_size = mdb_pack_row(
-        table,
-        row_buffer.as_mut_ptr(),
-        num_fields as u32,
-        fields,
-    );
+    new_row_size = mdb_pack_row(table, row_buffer.as_mut_ptr(), num_fields as u32, fields);
     if mdb_get_option(MDB_DEBUG_WRITE as u64) != 0 {
         mdb_buffer_dump(
             row_buffer.as_ptr() as *const c_void,
@@ -859,11 +847,7 @@ pub unsafe fn mdb_add_row_to_pg(
 
     /* update number rows on this page */
     num_rows += 1;
-    mdb_put_int16(
-        new_pg,
-        (*fmt).row_count_offset as u32,
-        num_rows as u32,
-    );
+    mdb_put_int16(new_pg, (*fmt).row_count_offset as u32, num_rows as u32);
 
     /* update the freespace */
     mdb_put_int16(

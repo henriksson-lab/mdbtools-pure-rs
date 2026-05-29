@@ -29,8 +29,8 @@ fn mdb_is_relational_op(x: i32) -> bool {
     )
 }
 
-/// void mdb_sql_walk_tree(MdbSargNode *node, MdbSargTreeFunc func, gpointer data)
-pub unsafe fn mdb_sql_walk_tree(node: *mut MdbSargNode, func: MdbSargTreeFunc, data: gpointer) {
+/// Walk an sarg tree, calling `func` for each node until it requests pruning.
+pub unsafe fn mdb_sql_walk_tree(node: *mut MdbSargNode, func: MdbSargTreeFunc, data: *mut c_void) {
     if (func.unwrap())(node, data) != 0 {
         return;
     }
@@ -127,8 +127,8 @@ pub unsafe fn mdb_test_double(op: i32, vd: c_double, d: c_double) -> i32 {
     }
 }
 
-/// int mdb_find_indexable_sargs(MdbSargNode *node, gpointer data)
-pub unsafe fn mdb_find_indexable_sargs(node: *mut MdbSargNode, _data: gpointer) -> i32 {
+/// Mark indexable sargs in an sarg tree.
+pub unsafe fn mdb_find_indexable_sargs(node: *mut MdbSargNode, _data: *mut c_void) -> i32 {
     let mut sarg = MdbSarg::default();
     let node = &*node;
 

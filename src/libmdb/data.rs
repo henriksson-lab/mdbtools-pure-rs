@@ -232,12 +232,7 @@ pub unsafe fn mdb_find_pg_row(
 }
 
 /// int mdb_find_row(MdbHandle *mdb, int row, int *start, size_t *len)
-pub unsafe fn mdb_find_row(
-    mdb: *mut MdbHandle,
-    row: i32,
-    start: *mut i32,
-    len: *mut usize,
-) -> i32 {
+pub unsafe fn mdb_find_row(mdb: *mut MdbHandle, row: i32, start: *mut i32, len: *mut usize) -> i32 {
     let mdb = &mut *mdb;
     let fmt = &*mdb.fmt;
     let rco: i32 = fmt.row_count_offset as i32;

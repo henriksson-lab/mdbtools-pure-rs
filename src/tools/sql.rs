@@ -12,7 +12,7 @@ use crate::libmdb::fakeglib::*;
 use crate::libmdb::stats::*;
 use crate::mdbtools::*;
 use crate::sql::mdbsql::*;
-use crate::tools::util::{cstr_bytes, cstr_len, cstring_ptr_or_null, GPtrArrayIter};
+use crate::tools::util::{cstr_bytes, cstr_len, cstring_ptr_or_null};
 
 /// MDB_FULL_VERSION "@PACKAGE@ v@VERSION@"
 const MDB_FULL_VERSION: &str = "mdbtools v1.0.1";
@@ -305,11 +305,11 @@ fn print_rows_retrieved(out: &mut dyn Write, row_count: u64) {
 }
 
 unsafe fn sql_columns(sql: *mut MdbSQL) -> Vec<*mut MdbSQLColumn> {
-    GPtrArrayIter::new((*sql).columns, (*sql).num_columns as usize).collect()
+    (&(*sql).columns).clone()
 }
 
-unsafe fn sql_bound_values(sql: *mut MdbSQL) -> GPtrArrayIter<c_char> {
-    GPtrArrayIter::new((*sql).bound_values, (*sql).num_columns as usize)
+unsafe fn sql_bound_values(sql: *mut MdbSQL) -> std::vec::IntoIter<*mut c_char> {
+    (&(*sql).bound_values).clone().into_iter()
 }
 
 /// void dump_results(FILE *out, MdbSQL *sql, char *delimiter)

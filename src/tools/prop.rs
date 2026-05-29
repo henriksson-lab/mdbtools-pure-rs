@@ -10,11 +10,11 @@ use std::ffi::CStr;
 use std::os::raw::{c_char, c_void};
 
 use crate::libmdb::data::*;
-use crate::libmdb::fakeglib::{c_str_bytes, c_str_bytes_with_nul, GPtrArray};
+use crate::libmdb::fakeglib::{c_str_bytes, c_str_bytes_with_nul};
 use crate::libmdb::props::*;
 use crate::mdbtools::*;
 use crate::safe::Db;
-use crate::tools::util::{GPtr, GPtrArrayIter, RawBuffer};
+use crate::tools::util::{GPtr, RawBuffer};
 
 /// `#define MDB_FULL_VERSION "@PACKAGE@ v@VERSION@"` -> "mdbtools v1.0.1"
 const MDB_FULL_VERSION: &str = "mdbtools v1.0.1";

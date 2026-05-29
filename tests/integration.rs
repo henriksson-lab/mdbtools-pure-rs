@@ -48,7 +48,10 @@ fn test_catalog_table_names() {
         let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
         assert!(!mdb.is_null());
 
-        assert!(mdb_read_catalog(mdb, MDB_TABLE), "mdb_read_catalog returned NULL");
+        assert!(
+            mdb_read_catalog(mdb, MDB_TABLE),
+            "mdb_read_catalog returned NULL"
+        );
         let catalog = &(*mdb).catalog;
 
         let mut names = Vec::new();
