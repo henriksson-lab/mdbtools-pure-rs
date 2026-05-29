@@ -4,7 +4,7 @@
 
 use std::os::raw::{c_char, c_void};
 
-use crate::libmdb::fakeglib::{gboolean, guint16, guint32, guint8, GHashTable, GPtrArray};
+use crate::libmdb::fakeglib::{GHashTable, GPtrArray};
 
 /* ------------------------------------------------------------------ */
 /* simple constants                                                    */
@@ -182,7 +182,7 @@ pub struct MdbBackendType {
 }
 
 pub struct MdbBackend {
-    pub capabilities: guint32, /* see MDB_SHEXP_* */
+    pub capabilities: u32, /* see MDB_SHEXP_* */
     pub types_table: &'static [MdbBackendType],
     pub type_shortdate: Option<&'static MdbBackendType>,
     pub type_autonum: Option<&'static MdbBackendType>,
@@ -204,16 +204,16 @@ pub struct MdbBackend {
 
 #[repr(C)]
 pub struct MdbStatistics {
-    pub collect: gboolean,
-    pub pg_reads: std::os::raw::c_ulong,
+    pub collect: i32,
+    pub pg_reads: u64,
 }
 
 #[repr(C)]
 pub struct MdbFile {
     pub stream: *mut MdbStream,
-    pub writable: gboolean,
-    pub jet_version: guint32,
-    pub db_key: guint32,
+    pub writable: i32,
+    pub jet_version: u32,
+    pub db_key: u32,
     pub db_passwd: [c_char; 14],
     pub stats: *mut MdbStatistics,
     /* free map */
@@ -221,40 +221,40 @@ pub struct MdbFile {
     pub free_map: *mut u8,
     /* reference count */
     pub refs: i32,
-    pub code_page: guint16,
-    pub lang_id: guint16,
+    pub code_page: u16,
+    pub lang_id: u16,
 }
 
 /// offset to row count on data pages...version dependant
 #[repr(C)]
 pub struct MdbFormatConstants {
     pub pg_size: isize,
-    pub row_count_offset: guint16,
-    pub tab_num_rows_offset: guint16,
-    pub tab_num_cols_offset: guint16,
-    pub tab_num_idxs_offset: guint16,
-    pub tab_num_ridxs_offset: guint16,
-    pub tab_usage_map_offset: guint16,
-    pub tab_first_dpg_offset: guint16,
-    pub tab_cols_start_offset: guint16,
-    pub tab_ridx_entry_size: guint16,
-    pub col_flags_offset: guint16,
-    pub col_size_offset: guint16,
-    pub col_num_offset: guint16,
-    pub tab_col_entry_size: guint16,
-    pub tab_free_map_offset: guint16,
-    pub tab_col_offset_var: guint16,
-    pub tab_col_offset_fixed: guint16,
-    pub tab_row_col_num_offset: guint16,
-    pub col_scale_offset: guint16,
-    pub col_prec_offset: guint16,
+    pub row_count_offset: u16,
+    pub tab_num_rows_offset: u16,
+    pub tab_num_cols_offset: u16,
+    pub tab_num_idxs_offset: u16,
+    pub tab_num_ridxs_offset: u16,
+    pub tab_usage_map_offset: u16,
+    pub tab_first_dpg_offset: u16,
+    pub tab_cols_start_offset: u16,
+    pub tab_ridx_entry_size: u16,
+    pub col_flags_offset: u16,
+    pub col_size_offset: u16,
+    pub col_num_offset: u16,
+    pub tab_col_entry_size: u16,
+    pub tab_free_map_offset: u16,
+    pub tab_col_offset_var: u16,
+    pub tab_col_offset_fixed: u16,
+    pub tab_row_col_num_offset: u16,
+    pub col_scale_offset: u16,
+    pub col_prec_offset: u16,
 }
 
 #[repr(C)]
 pub struct MdbHandle {
     pub f: *mut MdbFile,
-    pub cur_pg: guint32,
-    pub row_num: guint16,
+    pub cur_pg: u32,
+    pub row_num: u16,
     pub cur_pos: u32,
     pub pg_buf: [u8; MDB_PGSIZE],
     pub alt_pg_buf: [u8; MDB_PGSIZE],
@@ -285,7 +285,7 @@ pub struct MdbCatalogEntry {
     pub mdb: *mut MdbHandle,
     pub object_name: [c_char; MDB_MAX_OBJ_NAME + 1],
     pub object_type: i32,
-    pub table_pg: std::os::raw::c_ulong, /* misnomer since object may not be a table */
+    pub table_pg: u64, /* misnomer since object may not be a table */
     pub props: *mut GPtrArray,           /* GPtrArray of MdbProperties */
     pub flags: i32,
 }
@@ -342,7 +342,7 @@ pub struct MdbColumn {
     pub cur_value_start: i32,
     pub cur_value_len: i32,
     /* MEMO/OLE readers */
-    pub cur_blob_pg_row: guint32,
+    pub cur_blob_pg_row: u32,
     pub chunk_size: i32,
     /* numerics only */
     pub col_prec: i32,
@@ -416,12 +416,12 @@ impl Default for mdbsargtree {
 
 #[repr(C)]
 pub struct MdbIndexPage {
-    pub pg: guint32,
+    pub pg: u32,
     pub start_pos: i32,
     pub offset: i32,
     pub len: i32,
     pub rc: i32,
-    pub idx_starts: [guint16; 2000],
+    pub idx_starts: [u16; 2000],
     pub cache_value: [u8; 256],
 }
 
@@ -442,7 +442,7 @@ impl Default for MdbIndexPage {
 #[repr(C)]
 pub struct MdbIndexChain {
     pub cur_depth: i32,
-    pub last_leaf_found: guint32,
+    pub last_leaf_found: u32,
     pub clean_up_mode: i32,
     pub pages: [MdbIndexPage; MDB_MAX_INDEX_DEPTH],
 }
@@ -469,17 +469,17 @@ pub struct MdbTableDef {
     pub num_real_idxs: u32,
     pub num_idxs: u32,
     pub indices: *mut GPtrArray,
-    pub first_data_pg: guint32,
-    pub cur_pg_num: guint32,
-    pub cur_phys_pg: guint32,
+    pub first_data_pg: u32,
+    pub cur_pg_num: u32,
+    pub cur_phys_pg: u32,
     pub cur_row: u32,
     pub noskip_del: i32, /* don't skip deleted rows */
     /* object allocation map */
-    pub map_base_pg: guint32,
+    pub map_base_pg: u32,
     pub map_sz: usize,
     pub usage_map: *mut u8,
     /* pages with free space left */
-    pub freemap_base_pg: guint32,
+    pub freemap_base_pg: u32,
     pub freemap_sz: usize,
     pub free_usage_map: *mut u8,
     /* query planner */
@@ -500,7 +500,7 @@ pub struct mdbindex {
     pub index_num: i32,
     pub name: [c_char; MDB_MAX_OBJ_NAME + 1],
     pub index_type: u8,
-    pub first_pg: guint32,
+    pub first_pg: u32,
     pub num_rows: i32, /* number rows in index */
     pub num_keys: u32,
     pub key_col_num: [std::os::raw::c_short; MDB_MAX_IDX_COLS],

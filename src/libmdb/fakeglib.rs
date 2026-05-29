@@ -29,7 +29,7 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::ffi::CStr;
-use std::os::raw::{c_char, c_int, c_void};
+use std::os::raw::{c_char, c_void};
 
 /* ------------------------------------------------------------------ */
 /* Allocator                                                           */
@@ -154,7 +154,7 @@ pub unsafe fn g_memdup2(src: *const c_void, len: usize) -> *mut c_void {
     g_memdup(src, len)
 }
 #[inline]
-pub unsafe fn g_ascii_strcasecmp(a: *const c_char, b: *const c_char) -> c_int {
+pub unsafe fn g_ascii_strcasecmp(a: *const c_char, b: *const c_char) -> i32 {
     // ASCII-only case-insensitive compare. Treats every byte until either
     // string's NUL terminator as ASCII; non-ASCII bytes compare bytewise.
     let abytes = CStr::from_ptr(a).to_bytes();
@@ -168,7 +168,7 @@ pub unsafe fn g_ascii_strcasecmp(a: *const c_char, b: *const c_char) -> c_int {
 /// equal on both sides so a prefix-vs-longer-string comparison returns
 /// `0 - (next-byte)` like C's `strcasecmp` would.
 #[inline]
-fn ascii_strcasecmp_bytes(a: &[u8], b: &[u8]) -> c_int {
+fn ascii_strcasecmp_bytes(a: &[u8], b: &[u8]) -> i32 {
     let n = a.len().max(b.len());
     for i in 0..n {
         let ca = a.get(i).copied().unwrap_or(0);
@@ -176,7 +176,7 @@ fn ascii_strcasecmp_bytes(a: &[u8], b: &[u8]) -> c_int {
         let la = ca.to_ascii_lowercase();
         let lb = cb.to_ascii_lowercase();
         if la != lb {
-            return la as c_int - lb as c_int;
+            return la as i32 - lb as i32;
         }
     }
     0
@@ -226,8 +226,8 @@ pub type guint16 = u16;
 pub type guint32 = u32;
 pub type guint64 = u64;
 pub type gint32 = i32;
-pub type gboolean = c_int;
-pub type gint = c_int;
+pub type gboolean = i32;
+pub type gint = i32;
 pub type guint = u32;
 pub type gpointer = *mut c_void;
 pub type gconstpointer = *const c_void;
@@ -244,12 +244,12 @@ pub const G_STR_DELIMITERS: &str = "_-|> <.";
 /* ------------------------------------------------------------------ */
 /* callback ("template parameter") function-pointer typedefs           */
 /* ------------------------------------------------------------------ */
-pub type GHashFunc = Option<unsafe extern "C" fn(gconstpointer) -> guint>;
-pub type GCompareFunc = Option<unsafe extern "C" fn(gconstpointer, gconstpointer) -> c_int>;
-pub type GEqualFunc = Option<unsafe extern "C" fn(gconstpointer, gconstpointer) -> gboolean>;
+pub type GHashFunc = Option<unsafe extern "C" fn(gconstpointer) -> u32>;
+pub type GCompareFunc = Option<unsafe extern "C" fn(gconstpointer, gconstpointer) -> i32>;
+pub type GEqualFunc = Option<unsafe extern "C" fn(gconstpointer, gconstpointer) -> i32>;
 pub type GFunc = Option<unsafe extern "C" fn(gpointer, gpointer)>;
 pub type GHFunc = Option<unsafe extern "C" fn(gpointer, gpointer, gpointer)>;
-pub type GHRFunc = Option<unsafe extern "C" fn(gpointer, gpointer, gpointer) -> gboolean>;
+pub type GHRFunc = Option<unsafe extern "C" fn(gpointer, gpointer, gpointer) -> i32>;
 
 /* ------------------------------------------------------------------ */
 /* container structs                                                   */
@@ -264,7 +264,7 @@ pub struct GString {
 #[repr(C)]
 pub struct GPtrArray {
     pub pdata: *mut gpointer,
-    pub len: guint,
+    pub len: u32,
 }
 
 #[repr(C)]
@@ -283,7 +283,7 @@ pub struct GHashTable {
 #[repr(C)]
 pub struct GError {
     pub domain: GQuark,
-    pub code: gint,
+    pub code: i32,
     pub message: *mut c_char,
 }
 
@@ -295,16 +295,16 @@ pub unsafe fn g_memdup(src: *const c_void, len: usize) -> *mut c_void {
     std::ptr::copy_nonoverlapping(src as *const u8, dst as *mut u8, len);
     dst
 }
-pub unsafe fn g_str_equal(str1: *const c_void, str2: *const c_void) -> c_int {
+pub unsafe fn g_str_equal(str1: *const c_void, str2: *const c_void) -> i32 {
     let a = CStr::from_ptr(str1 as *const c_char).to_bytes();
     let b = CStr::from_ptr(str2 as *const c_char).to_bytes();
-    (a == b) as c_int
+    (a == b) as i32
 }
 // max_tokens not yet implemented
 pub unsafe fn g_strsplit(
     haystack: *const c_char,
     needle: *const c_char,
-    _max_tokens: c_int,
+    _max_tokens: i32,
 ) -> *mut *mut c_char {
     let haystack_bytes = CStr::from_ptr(haystack).to_bytes();
     let needle_bytes = CStr::from_ptr(needle).to_bytes();
@@ -418,7 +418,7 @@ pub unsafe fn g_strdelimit(
 /* ------------------------------------------------------------------ */
 /* conversion                                                          */
 /* ------------------------------------------------------------------ */
-pub unsafe fn g_unichar_to_utf8(u: gunichar, dst: *mut c_char) -> gint {
+pub unsafe fn g_unichar_to_utf8(u: gunichar, dst: *mut c_char) -> i32 {
     let mut d = dst;
     if u >= 0x0800 {
         *d = (0xE0 | ((u & 0xF000) >> 12)) as c_char;
@@ -543,7 +543,7 @@ pub unsafe fn g_string_append(string: *mut GString, val: *const c_char) -> *mut 
     (*string).allocated_len = (*string).len + len + 1;
     string
 }
-pub unsafe fn g_string_free(string: *mut GString, free_segment: gboolean) -> *mut c_char {
+pub unsafe fn g_string_free(string: *mut GString, free_segment: i32) -> *mut c_char {
     let data = (*string).str_;
     rust_free(string as *mut u8);
     if free_segment != 0 {
@@ -577,7 +577,7 @@ pub unsafe fn g_hash_table_lookup_extended(
     lookup_key: *const c_void,
     orig_key: *mut *mut c_void,
     value: *mut *mut c_void,
-) -> gboolean {
+) -> i32 {
     for i in 0..(*(*table).array).len {
         let node = g_ptr_array_item::<MyNode>((*table).array, i as usize);
         if ((*table).compare.unwrap())(lookup_key, (*node).key as *const c_void) != 0 {
@@ -594,7 +594,7 @@ pub unsafe fn g_hash_table_insert(table: *mut GHashTable, key: *mut c_void, valu
     (*node).key = key as *mut c_char;
     g_ptr_array_add((*table).array, node as *mut c_void);
 }
-pub unsafe fn g_hash_table_remove(table: *mut GHashTable, key: *const c_void) -> gboolean {
+pub unsafe fn g_hash_table_remove(table: *mut GHashTable, key: *const c_void) -> i32 {
     let mut found = 0;
     let array = (*table).array;
     for i in 0..(*array).len {
@@ -631,7 +631,7 @@ pub unsafe fn g_hash_table_foreach_remove(
     data: *mut c_void,
 ) {
     let array = (*table).array;
-    let mut out: guint = 0;
+    let mut out: u32 = 0;
     for i in 0..(*array).len {
         let node = g_ptr_array_item::<MyNode>(array, i as usize);
         if (function.unwrap())((*node).key as *mut c_void, (*node).value, data) != 0 {
@@ -699,7 +699,7 @@ pub unsafe fn g_ptr_array_add(array: *mut GPtrArray, entry: *mut c_void) {
     *(*array).pdata.add((*array).len as usize) = entry;
     (*array).len += 1;
 }
-pub unsafe fn g_ptr_array_remove(array: *mut GPtrArray, data: gpointer) -> gboolean {
+pub unsafe fn g_ptr_array_remove(array: *mut GPtrArray, data: gpointer) -> i32 {
     let mut found = 0;
     for i in 0..(*array).len {
         if found != 0 {
@@ -713,7 +713,7 @@ pub unsafe fn g_ptr_array_remove(array: *mut GPtrArray, data: gpointer) -> gbool
     }
     found
 }
-pub unsafe fn g_ptr_array_free(array: *mut GPtrArray, _something: gboolean) {
+pub unsafe fn g_ptr_array_free(array: *mut GPtrArray, _something: i32) {
     rust_free((*array).pdata as *mut u8);
     rust_free(array as *mut u8);
 }

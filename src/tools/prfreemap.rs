@@ -64,7 +64,7 @@ pub fn run(args: Args) -> i32 {
         }
 
         loop {
-            pgnum = mdb_map_find_next(mdb, map_buf, map_sz as u32, pgnum as guint32) as i64;
+            pgnum = mdb_map_find_next(mdb, map_buf, map_sz as u32, pgnum as u32) as i64;
             if pgnum <= 0 {
                 break;
             }

@@ -275,7 +275,7 @@ impl Db {
 
     /// Read `page` into the database handle's page buffer and return it.
     pub fn read_page(&mut self, page: u64) -> io::Result<&[u8]> {
-        let rc = unsafe { mdb_read_pg(self.raw_ptr(), page as std::os::raw::c_ulong) };
+        let rc = unsafe { mdb_read_pg(self.raw_ptr(), page as u64) };
         if rc == 0 {
             Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,

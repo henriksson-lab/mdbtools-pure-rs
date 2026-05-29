@@ -364,7 +364,7 @@ pub fn run(args: Args) -> i32 {
                 write_cstr(&mut outfile, row_delimiter);
             }
 
-            if (*(*mdb).default_backend).capabilities & MDB_SHEXP_BULK_INSERT as guint32 != 0 {
+            if (*(*mdb).default_backend).capabilities & MDB_SHEXP_BULK_INSERT as u32 != 0 {
                 let mut counter: i32 = 0;
                 while mdb_fetch_row(table) != 0 {
                     if counter % batch_size == 0 {

@@ -2,10 +2,9 @@
 
 use crate::libmdb::fakeglib::*;
 use crate::odbc::mdbodbc::*;
-use std::os::raw::c_int;
 
 /// int ODBCINSTGetProperties(HODBCINSTPROPERTY hLastProperty);
-pub unsafe fn ODBCINSTGetProperties(mut hLastProperty: HODBCINSTPROPERTY) -> c_int {
+pub unsafe fn ODBCINSTGetProperties(mut hLastProperty: HODBCINSTPROPERTY) -> i32 {
     (*hLastProperty).pNext = g_new0::<ODBCINSTPROPERTY>();
     hLastProperty = (*hLastProperty).pNext;
     // g_malloc0 already zeroes the allocation; mirror the original memset(0)

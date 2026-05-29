@@ -4,7 +4,7 @@ use crate::libmdb::options::*;
 use crate::mdb_debug;
 use crate::mdbtools::MDB_DEBUG_LIKE;
 use std::ffi::CStr;
-use std::os::raw::{c_char, c_int};
+use std::os::raw::c_char;
 
 /// strncmp-like compare over byte slices: stops at first NUL or after `n`
 /// bytes, returning a C-`strncmp`-shaped int (`0` on equal-prefix).
@@ -35,7 +35,7 @@ unsafe fn cstr_bytes<'a>(p: *const c_char) -> &'a [u8] {
 /// characters, and an underscore indicates matching any single character.
 ///
 /// Returns: 1 if the string matches, 0 if the string does not match.
-pub unsafe fn mdb_like_cmp(s: *mut c_char, r: *mut c_char) -> c_int {
+pub unsafe fn mdb_like_cmp(s: *mut c_char, r: *mut c_char) -> i32 {
     mdb_like_cmp_bytes(cstr_bytes(s), cstr_bytes(r))
 }
 
@@ -108,7 +108,7 @@ pub fn mdb_like_cmp_bytes(s: &[u8], r: &[u8]) -> i32 {
 /// regard to case; this mimics the behavior of the Access LIKE operator.
 ///
 /// Returns: 1 if the string matches, 0 if the string does not match.
-pub unsafe fn mdb_ilike_cmp(s: *mut c_char, r: *mut c_char) -> c_int {
+pub unsafe fn mdb_ilike_cmp(s: *mut c_char, r: *mut c_char) -> i32 {
     mdb_ilike_cmp_bytes(cstr_bytes(s), cstr_bytes(r))
 }
 

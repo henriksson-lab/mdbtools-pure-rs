@@ -4,7 +4,7 @@ use crate::libmdb::fakeglib::*;
 use crate::mdbtools::*;
 use crate::odbc::connectparams::*;
 use crate::sql::mdbsql::*;
-use std::os::raw::{c_char, c_int, c_void};
+use std::os::raw::{c_char, c_void};
 
 // ---------------------------------------------------------------------------
 // unixODBC type aliases (from <sql.h> / <sqlext.h>), matching ABI widths.
@@ -36,7 +36,7 @@ pub type HSTMT = SQLHANDLE;
 pub type UCHAR = u8;
 pub type SWORD = i16;
 pub type SDWORD = i32;
-pub type BOOL = c_int;
+pub type BOOL = i32;
 
 /// SQL_DATE_STRUCT (DATE_STRUCT) from <sqltypes.h>
 #[repr(C)]
@@ -82,8 +82,8 @@ pub const SQL_INVALID_HANDLE: SQLRETURN = -2;
 pub const SQL_NTS: SQLINTEGER = -3;
 pub const SQL_NULL_DATA: SQLLEN = -1;
 
-pub const SQL_TRUE: c_int = 1;
-pub const SQL_FALSE: c_int = 0;
+pub const SQL_TRUE: i32 = 1;
+pub const SQL_FALSE: i32 = 0;
 
 // Handle types
 pub const SQL_HANDLE_ENV: SQLSMALLINT = 1;
@@ -254,12 +254,12 @@ pub const SQL_DRIVER_PROMPT: SQLUSMALLINT = 2;
 pub const SQL_DRIVER_COMPLETE_REQUIRED: SQLUSMALLINT = 3;
 
 // odbcinst prompt types (from <odbcinstext.h>), used by getproperties.c
-pub const ODBCINST_PROMPTTYPE_TEXTEDIT: c_int = 0;
-pub const ODBCINST_PROMPTTYPE_LISTBOX: c_int = 1;
-pub const ODBCINST_PROMPTTYPE_COMBOBOX: c_int = 2;
-pub const ODBCINST_PROMPTTYPE_FILENAME: c_int = 3;
-pub const ODBCINST_PROMPTTYPE_HIDDEN: c_int = 4;
-pub const ODBCINST_PROMPTTYPE_LABEL: c_int = 5;
+pub const ODBCINST_PROMPTTYPE_TEXTEDIT: i32 = 0;
+pub const ODBCINST_PROMPTTYPE_LISTBOX: i32 = 1;
+pub const ODBCINST_PROMPTTYPE_COMBOBOX: i32 = 2;
+pub const ODBCINST_PROMPTTYPE_FILENAME: i32 = 3;
+pub const ODBCINST_PROMPTTYPE_HIDDEN: i32 = 4;
+pub const ODBCINST_PROMPTTYPE_LABEL: i32 = 5;
 
 // ---------------------------------------------------------------------------
 // odbcinst property type (from <odbcinstext.h>), used by getproperties.c
@@ -273,14 +273,14 @@ pub struct ODBCINSTPROPERTY {
     pub pNext: *mut ODBCINSTPROPERTY,
     pub szName: [c_char; INI_MAX_PROPERTY_NAME + 1],
     pub szValue: [c_char; INI_MAX_PROPERTY_VALUE + 1],
-    pub nPromptType: c_int,
+    pub nPromptType: i32,
     pub aPromptData: *mut *mut c_char,
     pub pszHelp: *mut c_char,
-    pub bRefresh: c_int,
+    pub bRefresh: i32,
     pub hDLL: *mut c_void,
     pub pWidget: *mut c_void,
-    pub bEnabled: c_int,
-    pub nOrder: c_int,
+    pub bEnabled: i32,
+    pub nOrder: i32,
 }
 pub type HODBCINSTPROPERTY = *mut ODBCINSTPROPERTY;
 
@@ -318,16 +318,16 @@ pub struct _hstmt {
     pub ole_str: *mut c_char,
     pub ole_len: usize,
     pub bind_head: *mut _sql_bind_info,
-    pub rows_affected: c_int,
-    pub icol: c_int,
-    pub pos: c_int,
+    pub rows_affected: i32,
+    pub icol: i32,
+    pub pos: i32,
 }
 
 /// struct _sql_bind_info
 #[repr(C)]
 pub struct _sql_bind_info {
-    pub column_number: c_int,
-    pub column_bindtype: c_int,
+    pub column_number: i32,
+    pub column_bindtype: i32,
     pub column_bindlen: SQLLEN,
     pub column_lenbind: *mut SQLLEN,
     pub varaddr: *mut c_char,

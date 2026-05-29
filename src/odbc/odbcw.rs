@@ -8,7 +8,7 @@ use crate::odbc::odbc::{
     SQLExecDirect, SQLGetInfo, _mdb_odbc_ascii2unicode,
 };
 use crate::sql::mdbsql::*;
-use std::os::raw::{c_char, c_int, c_void};
+use std::os::raw::{c_char, c_void};
 
 // TRACE(x) is a no-op macro in the original C.
 macro_rules! TRACE {
@@ -102,8 +102,8 @@ unsafe fn unicode2ascii(
 }
 
 /// static int sqlwlen(SQLWCHAR *p);
-unsafe fn sqlwlen(p: *mut SQLWCHAR) -> c_int {
-    let mut r: c_int = 0;
+unsafe fn sqlwlen(p: *mut SQLWCHAR) -> i32 {
+    let mut r: i32 = 0;
     let mut p = p;
     while *p != 0 {
         r += 1;

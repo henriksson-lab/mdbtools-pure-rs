@@ -9,7 +9,7 @@ use crate::odbc::odbc::{
     SQLError, SQLExecute, SQLFetch, SQLFreeStmt, SQLNumResultCols, SQLPrepare, SQLSetConnectOption,
 };
 use std::ffi::CStr;
-use std::os::raw::{c_char, c_int};
+use std::os::raw::c_char;
 
 pub const SALES_PERSON_LEN: usize = 2;
 pub const STATUS_LEN: usize = 6;
@@ -107,12 +107,12 @@ unsafe fn print_diag(label: &str, henv_: HENV, hdbc_: HDBC, hstmt_: SQLHSTMT) {
 }
 
 /// int main(int argc, char **argv);  (renamed from `main` for library build)
-pub unsafe fn unittest_main(_argc: c_int, _argv: *mut *mut c_char) -> c_int {
-    let mut i: c_int;
+pub unsafe fn unittest_main(_argc: i32, _argv: *mut *mut c_char) -> i32 {
+    let mut i: i32;
 
     retcode = SQLAllocEnv(&mut henv);
     if retcode != SQL_SUCCESS {
-        eprintln!("SQLAllocEnv failed: {}", retcode as c_int);
+        eprintln!("SQLAllocEnv failed: {}", retcode as i32);
         return 1;
     }
 
@@ -233,7 +233,7 @@ pub unsafe fn unittest_main(_argc: c_int, _argv: *mut *mut c_char) -> c_int {
                 i,
                 id_value,
                 cstr_to_str(szCol1.as_ptr()),
-                length as c_int,
+                length as i32,
             );
         }
         if retcode != SQL_NO_DATA_FOUND {
@@ -269,10 +269,10 @@ pub unsafe fn unittest_main(_argc: c_int, _argv: *mut *mut c_char) -> c_int {
 
             println!(
                 "Checking column types for Order Details ({} columns):",
-                numCols as c_int
+                numCols as i32
             );
 
-            for i in 1..=numCols as c_int {
+            for i in 1..=numCols as i32 {
                 let mut colType: SQLLEN = 0;
                 let mut nameLen: SQLSMALLINT = 0;
                 let mut colName: [SQLCHAR; 128] = [0; 128];
@@ -316,7 +316,7 @@ pub unsafe fn unittest_main(_argc: c_int, _argv: *mut *mut c_char) -> c_int {
                         "\nERROR: Column {} returned SQL_FLOAT ({}) instead of SQL_REAL ({})!",
                         cstr_to_str(colName.as_ptr()),
                         colType,
-                        SQL_REAL as c_int,
+                        SQL_REAL as i32,
                     );
                     eprintln!("This indicates issue #458 is not fixed.");
                     return 1;

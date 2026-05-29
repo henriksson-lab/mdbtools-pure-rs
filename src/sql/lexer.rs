@@ -8,7 +8,7 @@
 //! the flex "longest match, earliest rule on tie" semantics by hand.
 
 use std::ffi::CStr;
-use std::os::raw::{c_char, c_int};
+use std::os::raw::c_char;
 
 /* ------------------------------------------------------------------ */
 /* Token codes.                                                        */
@@ -21,46 +21,46 @@ use std::os::raw::{c_char, c_int};
 /* colliding with any single byte.                                     */
 /* ------------------------------------------------------------------ */
 
-pub const YYEOF: c_int = 0;
+pub const YYEOF: i32 = 0;
 
-pub const IDENT: c_int = 256;
-pub const NAME: c_int = 257;
-pub const PATH: c_int = 258;
-pub const STRING: c_int = 259;
-pub const NUMBER: c_int = 260;
-pub const OPENING: c_int = 261;
-pub const CLOSING: c_int = 262;
+pub const IDENT: i32 = 256;
+pub const NAME: i32 = 257;
+pub const PATH: i32 = 258;
+pub const STRING: i32 = 259;
+pub const NUMBER: i32 = 260;
+pub const OPENING: i32 = 261;
+pub const CLOSING: i32 = 262;
 
-pub const SELECT: c_int = 263;
-pub const FROM: c_int = 264;
-pub const WHERE: c_int = 265;
-pub const CONNECT: c_int = 266;
-pub const DISCONNECT: c_int = 267;
-pub const TO: c_int = 268;
-pub const LIST: c_int = 269;
-pub const TABLES: c_int = 270;
-pub const AND: c_int = 271;
-pub const OR: c_int = 272;
-pub const NOT: c_int = 273;
-pub const LIMIT: c_int = 274;
-pub const COUNT: c_int = 275;
-pub const STRPTIME: c_int = 276;
-pub const DESCRIBE: c_int = 277;
-pub const TABLE: c_int = 278;
-pub const TOP: c_int = 279;
-pub const PERCENT: c_int = 280;
+pub const SELECT: i32 = 263;
+pub const FROM: i32 = 264;
+pub const WHERE: i32 = 265;
+pub const CONNECT: i32 = 266;
+pub const DISCONNECT: i32 = 267;
+pub const TO: i32 = 268;
+pub const LIST: i32 = 269;
+pub const TABLES: i32 = 270;
+pub const AND: i32 = 271;
+pub const OR: i32 = 272;
+pub const NOT: i32 = 273;
+pub const LIMIT: i32 = 274;
+pub const COUNT: i32 = 275;
+pub const STRPTIME: i32 = 276;
+pub const DESCRIBE: i32 = 277;
+pub const TABLE: i32 = 278;
+pub const TOP: i32 = 279;
+pub const PERCENT: i32 = 280;
 
-pub const LTEQ: c_int = 281;
-pub const GTEQ: c_int = 282;
-pub const NEQ: c_int = 283;
-pub const LIKE: c_int = 284;
-pub const ILIKE: c_int = 285;
-pub const IS: c_int = 286;
-pub const NUL: c_int = 287;
+pub const LTEQ: i32 = 281;
+pub const GTEQ: i32 = 282;
+pub const NEQ: i32 = 283;
+pub const LIKE: i32 = 284;
+pub const ILIKE: i32 = 285;
+pub const IS: i32 = 286;
+pub const NUL: i32 = 287;
 
-pub const EQ: c_int = 288;
-pub const LT: c_int = 289;
-pub const GT: c_int = 290;
+pub const EQ: i32 = 288;
+pub const LT: i32 = 289;
+pub const GT: i32 = 290;
 
 /// Semantic value of a token. Value-bearing SQL tokens are owned byte strings;
 /// they are not NUL-terminated until an older C-shaped API explicitly needs
@@ -155,7 +155,7 @@ impl Lexer {
     /// The scanner entry point.  Mirrors flex `yylex`: returns the next token
     /// code (0 at end of input) and, for value-bearing tokens, stores the
     /// semantic value into `*yylval`.
-    pub unsafe fn yylex(&mut self, yylval: &mut YYSTYPE) -> c_int {
+    pub unsafe fn yylex(&mut self, yylval: &mut YYSTYPE) -> i32 {
         loop {
             let rem = self.remaining();
             if rem.is_empty() {
@@ -207,7 +207,7 @@ impl Lexer {
 
             // --- catch-all: `.` returns yytext[0] ---
             self.pos += 1;
-            return first as c_int;
+            return first as i32;
         }
     }
 
@@ -260,11 +260,11 @@ impl Lexer {
 
     /// Try the fixed keyword/operator rules in source order, returning the
     /// first match with its length (flex earliest-rule-on-tie).
-    fn try_fixed_rules(&self) -> Option<(c_int, usize)> {
+    fn try_fixed_rules(&self) -> Option<(i32, usize)> {
         // (keyword bytes, token). Order matches lexer.l.
         // Note multi-char operators must be tried; `count(` / `strptime(`
         // include the open paren.
-        const KW: &[(&[u8], c_int)] = &[
+        const KW: &[(&[u8], i32)] = &[
             (b"select", SELECT),
             (b"from", FROM),
             (b"connect", CONNECT),
@@ -300,7 +300,7 @@ impl Lexer {
         // table is in source order and we only replace on a strictly longer
         // match).  Returning the first match in source order would let a short
         // prefix keyword (e.g. `to`) shadow a longer one (`top`).
-        let mut best: Option<(c_int, usize)> = None;
+        let mut best: Option<(i32, usize)> = None;
         for &(kw, tok) in KW {
             if self.match_kw(kw) {
                 match best {
@@ -313,7 +313,7 @@ impl Lexer {
     }
 
     /// Try the value rules (those that set yylval->name), in source order.
-    fn try_value_rules(&mut self, yylval: &mut YYSTYPE) -> Option<c_int> {
+    fn try_value_rules(&mut self, yylval: &mut YYSTYPE) -> Option<i32> {
         let rem = self.remaining();
         if rem.is_empty() {
             return None;

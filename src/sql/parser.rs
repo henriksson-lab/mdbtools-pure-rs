@@ -35,7 +35,7 @@
 use crate::mdbtools::*;
 use crate::sql::lexer::*;
 use crate::sql::mdbsql::*;
-use std::os::raw::{c_char, c_int};
+use std::os::raw::c_char;
 
 fn with_nul_mut<T>(bytes: &[u8], f: impl FnOnce(*mut c_char) -> T) -> T {
     let mut owned = Vec::with_capacity(bytes.len() + 1);
@@ -52,7 +52,7 @@ struct Parser {
     lexer: Lexer,
     mdb: *mut MdbSQL,
     /// one-token lookahead
-    tok: c_int,
+    tok: i32,
     lval: YYSTYPE,
     /// set to true on a syntax error (mirrors bison returning non-zero)
     error: bool,
@@ -89,7 +89,7 @@ impl Parser {
 
     /// Consume a token of the given type, or fail.  Returns the semantic value
     /// captured at the moment of consumption.
-    unsafe fn expect(&mut self, t: c_int) -> YYSTYPE {
+    unsafe fn expect(&mut self, t: i32) -> YYSTYPE {
         if self.tok == t {
             let v = std::mem::take(&mut self.lval);
             self.advance();
@@ -250,7 +250,7 @@ impl Parser {
     ///
     /// The semantic actions (`mdb_sql_add_or/and/not`) run after both operands
     /// are parsed, matching the bottom-up tree construction in the C builders.
-    unsafe fn sarg_list(&mut self, min_bp: c_int) {
+    unsafe fn sarg_list(&mut self, min_bp: i32) {
         // --- prefix / primary ---
         self.sarg_prefix();
         if self.error {
@@ -375,7 +375,7 @@ impl Parser {
     }
 
     /// operator: EQ|GT|LT|LTEQ|GTEQ|NEQ|LIKE|ILIKE  -> MDB_* code
-    unsafe fn operator(&mut self) -> c_int {
+    unsafe fn operator(&mut self) -> i32 {
         let r = match self.tok {
             EQ => MDB_EQUAL,
             GT => MDB_GT,
@@ -395,7 +395,7 @@ impl Parser {
     }
 
     /// nulloperator: IS NUL -> MDB_ISNULL | IS NOT NUL -> MDB_NOTNULL
-    unsafe fn nulloperator(&mut self) -> c_int {
+    unsafe fn nulloperator(&mut self) -> i32 {
         self.expect(IS);
         if self.error {
             return 0;
@@ -420,7 +420,7 @@ impl Parser {
                 if self.error {
                     return Vec::new();
                 }
-                self.expect(b',' as c_int);
+                self.expect(b',' as i32);
                 if self.error {
                     return Vec::new();
                 }
@@ -479,7 +479,7 @@ impl Parser {
     unsafe fn column_list(&mut self) {
         if self.tok == COUNT {
             self.advance();
-            self.expect(b'*' as c_int);
+            self.expect(b'*' as i32);
             if self.error {
                 return;
             }
@@ -490,7 +490,7 @@ impl Parser {
             mdb_sql_sel_count(self.mdb);
             return;
         }
-        if self.tok == b'*' as c_int {
+        if self.tok == b'*' as i32 {
             self.advance();
             mdb_sql_all_columns(self.mdb);
             return;
@@ -501,7 +501,7 @@ impl Parser {
             if self.error {
                 return;
             }
-            if self.tok == b',' as c_int {
+            if self.tok == b',' as i32 {
                 self.advance();
                 continue;
             }
@@ -522,7 +522,7 @@ impl Parser {
 }
 
 /// True if `tok` can begin a `constant` production.
-fn is_constant_start(tok: c_int) -> bool {
+fn is_constant_start(tok: i32) -> bool {
     tok == NUMBER || tok == STRING || tok == STRPTIME
 }
 
@@ -530,7 +530,7 @@ fn is_constant_start(tok: c_int) -> bool {
 ///
 /// Entry point that drives the recursive-descent parser.  Returns 0 on
 /// success and 1 on a parse error, matching bison's convention.
-pub unsafe fn yyparse(mdb: *mut MdbSQL, lexer: Lexer) -> c_int {
+pub unsafe fn yyparse(mdb: *mut MdbSQL, lexer: Lexer) -> i32 {
     let mut parser = Parser::new(mdb, lexer);
     parser.stmt();
     if parser.error {

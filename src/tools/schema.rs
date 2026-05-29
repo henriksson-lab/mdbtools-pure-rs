@@ -124,7 +124,7 @@ impl SchemaExportOptions {
         }
     }
 
-    fn bits(self) -> guint32 {
+    fn bits(self) -> u32 {
         [
             (self.drop_table, MDB_SHEXP_DROPTABLE),
             (self.not_null, MDB_SHEXP_CST_NOTNULL),
@@ -135,7 +135,7 @@ impl SchemaExportOptions {
             (self.relations, MDB_SHEXP_RELATIONS),
         ]
         .into_iter()
-        .filter_map(|(enabled, bit)| enabled.then_some(bit as guint32))
+        .filter_map(|(enabled, bit)| enabled.then_some(bit as u32))
         .fold(0, |bits, bit| bits | bit)
     }
 

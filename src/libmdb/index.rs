@@ -10,7 +10,7 @@ use crate::libmdb::sargs::{mdb_test_sarg, mdb_test_string};
 use crate::libmdb::table::{read_pg_if_16, read_pg_if_32, read_pg_if_8, read_pg_if_n};
 use crate::mdbtools::*;
 use std::ffi::CStr;
-use std::os::raw::{c_char, c_int};
+use std::os::raw::c_char;
 
 /// `IS_JET3(mdb)` macro: `mdb->f->jet_version==MDB_VER_JET3`
 ///
@@ -20,7 +20,7 @@ use std::os::raw::{c_char, c_int};
 #[inline]
 #[allow(non_snake_case)]
 unsafe fn IS_JET3(mdb: &MdbHandle) -> bool {
-    (*mdb.f).jet_version == MDB_VER_JET3 as guint32
+    (*mdb.f).jet_version == MDB_VER_JET3 as u32
 }
 
 /// Index text translation table.
@@ -107,24 +107,24 @@ pub unsafe fn mdb_read_indices(table: *mut MdbTableDef) -> *mut GPtrArray {
     let mdb: *mut MdbHandle = (*entry).mdb;
     let fmt: *const MdbFormatConstants = (*mdb).fmt;
     let mut pidx: *mut MdbIndex = std::ptr::null_mut();
-    let mut j: guint32;
+    let mut j: u32;
     let mut key_num;
-    let mut col_num: c_int;
-    let mut cleaned_col_num: c_int;
-    let mut cur_pos: c_int;
-    let mut name_sz: c_int;
-    let idx2_sz: c_int;
-    let type_offset: c_int;
-    let index_start_pg: c_int = (*mdb).cur_pg as c_int;
+    let mut col_num: i32;
+    let mut cleaned_col_num: i32;
+    let mut cur_pos: i32;
+    let mut name_sz: i32;
+    let idx2_sz: i32;
+    let type_offset: i32;
+    let index_start_pg: i32 = (*mdb).cur_pg as i32;
 
     (*table).indices = g_ptr_array_new();
 
     if IS_JET3(&*mdb) {
-        cur_pos = (*table).index_start + 39 * (*table).num_real_idxs as c_int;
+        cur_pos = (*table).index_start + 39 * (*table).num_real_idxs as i32;
         idx2_sz = 20;
         type_offset = 19;
     } else {
-        cur_pos = (*table).index_start + 52 * (*table).num_real_idxs as c_int;
+        cur_pos = (*table).index_start + 52 * (*table).num_real_idxs as i32;
         idx2_sz = 28;
         type_offset = 23;
     }
@@ -135,9 +135,9 @@ pub unsafe fn mdb_read_indices(table: *mut MdbTableDef) -> *mut GPtrArray {
      * It's not always the case. Happens on Northwind Orders table.
      */
 
-    let mut num_idxs_type_other_than_2: guint32 = 0;
+    let mut num_idxs_type_other_than_2: u32 = 0;
     let mut tmpbuf = g_malloc(idx2_sz as usize) as *mut c_char;
-    let mut i: guint32 = 0;
+    let mut i: u32 = 0;
     while i < (*table).num_idxs {
         if read_pg_if_n(
             mdb,
@@ -173,9 +173,9 @@ pub unsafe fn mdb_read_indices(table: *mut MdbTableDef) -> *mut GPtrArray {
     while i < (*table).num_idxs {
         pidx = g_ptr_array_item::<MdbIndex>((*table).indices, i as usize);
         if IS_JET3(&*mdb) {
-            name_sz = read_pg_if_8(mdb, &mut cur_pos) as c_int;
+            name_sz = read_pg_if_8(mdb, &mut cur_pos) as i32;
         } else {
-            name_sz = read_pg_if_16(mdb, &mut cur_pos) as c_int;
+            name_sz = read_pg_if_16(mdb, &mut cur_pos) as i32;
         }
         tmpbuf = g_malloc(name_sz as usize) as *mut c_char;
         if !read_pg_if_n(
@@ -204,7 +204,7 @@ pub unsafe fn mdb_read_indices(table: *mut MdbTableDef) -> *mut GPtrArray {
      * same (so left with index_num until a counter example is found).
      */
     mdb_read_alt_pg(mdb, (*entry).table_pg);
-    mdb_read_pg(mdb, index_start_pg as std::os::raw::c_ulong);
+    mdb_read_pg(mdb, index_start_pg as u64);
     cur_pos = (*table).index_start;
     i = 0;
     while i < (*table).num_real_idxs {
@@ -215,7 +215,7 @@ pub unsafe fn mdb_read_indices(table: *mut MdbTableDef) -> *mut GPtrArray {
         j = 0;
         while j < (*table).num_idxs {
             pidx = g_ptr_array_item::<MdbIndex>((*table).indices, j as usize);
-            if (*pidx).index_type != 2 && (*pidx).index_num as guint32 == i {
+            if (*pidx).index_type != 2 && (*pidx).index_num as u32 == i {
                 break;
             }
             j += 1;
@@ -228,15 +228,15 @@ pub unsafe fn mdb_read_indices(table: *mut MdbTableDef) -> *mut GPtrArray {
 
         (*pidx).num_rows = mdb_get_int32(
             (*mdb).alt_pg_buf.as_mut_ptr() as *mut std::os::raw::c_void,
-            (*fmt).tab_cols_start_offset as c_int
-                + ((*pidx).index_num * (*fmt).tab_ridx_entry_size as c_int),
-        ) as c_int;
+            (*fmt).tab_cols_start_offset as i32
+                + ((*pidx).index_num * (*fmt).tab_ridx_entry_size as i32),
+        ) as i32;
 
         /* Read columns in each index */
         key_num = {
             let mut kn = 0usize;
             for _j in 0..MDB_MAX_IDX_COLS {
-                col_num = read_pg_if_16(mdb, &mut cur_pos) as c_int;
+                col_num = read_pg_if_16(mdb, &mut cur_pos) as i32;
                 if col_num == 0xFFFF {
                     cur_pos += 1;
                     continue;
@@ -244,11 +244,11 @@ pub unsafe fn mdb_read_indices(table: *mut MdbTableDef) -> *mut GPtrArray {
                 /* here we have the internal column number that does not
                  * always match the table columns because of deletions */
                 cleaned_col_num = -1;
-                let mut k: guint32 = 0;
+                let mut k: u32 = 0;
                 while k < (*table).num_cols {
                     let col = g_ptr_array_item::<MdbColumn>((*table).columns, k as usize);
                     if (*col).col_num == col_num {
-                        cleaned_col_num = k as c_int;
+                        cleaned_col_num = k as i32;
                         break;
                     }
                     k += 1;
@@ -273,7 +273,7 @@ pub unsafe fn mdb_read_indices(table: *mut MdbTableDef) -> *mut GPtrArray {
             }
             kn
         };
-        (*pidx).num_keys = key_num as guint32;
+        (*pidx).num_keys = key_num as u32;
 
         cur_pos += 4; // Skip Usage map information
         (*pidx).first_pg = read_pg_if_32(mdb, &mut cur_pos);
@@ -320,9 +320,9 @@ pub unsafe fn mdb_index_hash_text(mdb: *mut MdbHandle, text: *const u8, hash: *m
  * reverse the order of the column for hashing
  */
 /// void mdb_index_swap_n(unsigned char *src, int sz, unsigned char *dest)
-pub unsafe fn mdb_index_swap_n(src: *mut u8, sz: c_int, dest: *mut u8) {
-    let mut j: c_int = 0;
-    let mut i: c_int = sz - 1;
+pub unsafe fn mdb_index_swap_n(src: *mut u8, sz: i32, dest: *mut u8) {
+    let mut j: i32 = 0;
+    let mut i: i32 = sz - 1;
     while i >= 0 {
         *dest.add(j as usize) = *src.add(i as usize);
         j += 1;
@@ -351,7 +351,7 @@ pub unsafe fn mdb_index_cache_sarg(
         }
 
         x if x == MDB_LONGINT => {
-            idx_sarg.value.i = ((*sarg).value.i as u32).swap_bytes() as c_int;
+            idx_sarg.value.i = ((*sarg).value.i as u32).swap_bytes() as i32;
             c = std::ptr::addr_of_mut!(idx_sarg.value.i) as *mut u8;
             *c.add(0) |= 0x80;
         }
@@ -367,17 +367,17 @@ pub unsafe fn mdb_index_test_sargs(
     mdb: *mut MdbHandle,
     idx: *mut MdbIndex,
     buf: *mut c_char,
-    _len: c_int,
-) -> c_int {
+    _len: i32,
+) -> i32 {
     let mut col: *mut MdbColumn;
     let table: *mut MdbTableDef = (*idx).table;
     let mut idx_sarg: *mut MdbSarg;
     let mut sarg: *mut MdbSarg;
     let mut field = MdbField::default();
     let mut node = MdbSargNode::default();
-    let mut c_len: c_int;
+    let mut c_len: i32;
 
-    let mut i: guint32 = 0;
+    let mut i: u32 = 0;
     while i < (*idx).num_keys {
         col = g_ptr_array_item::<MdbColumn>(
             (*table).columns,
@@ -387,7 +387,7 @@ pub unsafe fn mdb_index_test_sargs(
          * This will go away eventually
          */
         if (*col).col_type == MDB_TEXT {
-            c_len = CStr::from_ptr(buf).to_bytes().len() as c_int;
+            c_len = CStr::from_ptr(buf).to_bytes().len() as i32;
         } else {
             c_len = (*col).col_size;
         }
@@ -397,7 +397,7 @@ pub unsafe fn mdb_index_test_sargs(
          */
         if (*col).num_sargs != 0 && (*col).idx_sarg_cache.is_null() {
             (*col).idx_sarg_cache = g_ptr_array_new();
-            let mut j: guint32 = 0;
+            let mut j: u32 = 0;
             while j < (*col).num_sargs {
                 sarg = g_ptr_array_item::<MdbSarg>((*col).sargs, j as usize);
                 idx_sarg = g_memdup(
@@ -410,7 +410,7 @@ pub unsafe fn mdb_index_test_sargs(
             }
         }
 
-        let mut j: guint32 = 0;
+        let mut j: u32 = 0;
         while j < (*col).num_sargs {
             sarg = g_ptr_array_item::<MdbSarg>((*col).idx_sarg_cache, j as usize);
             /* XXX - kludge */
@@ -439,25 +439,25 @@ pub unsafe fn mdb_index_test_sargs(
  * pack the pages bitmap
  */
 /// int mdb_index_pack_bitmap(MdbHandle *mdb, MdbIndexPage *ipg)
-pub unsafe fn mdb_index_pack_bitmap(mdb: *mut MdbHandle, ipg: *mut MdbIndexPage) -> c_int {
+pub unsafe fn mdb_index_pack_bitmap(mdb: *mut MdbHandle, ipg: *mut MdbIndexPage) -> i32 {
     // Bind-once at the top: `mdb` and `ipg` become safe references. The byte
     // arithmetic on `mask_pos` / bitmap math below is intentionally preserved
     // verbatim from the C version.
     let mdb: &mut MdbHandle = &mut *mdb;
     let ipg: &mut MdbIndexPage = &mut *ipg;
-    let mut mask_bit: c_int = 0;
-    let mut mask_pos: c_int = if IS_JET3(mdb) { 0x16 } else { 0x1b };
-    let mut mask_byte: c_int = 0;
-    let mut elem: c_int = 0;
-    let mut len: c_int;
-    let mut start: c_int;
-    let mut i: c_int;
+    let mut mask_bit: i32 = 0;
+    let mut mask_pos: i32 = if IS_JET3(mdb) { 0x16 } else { 0x1b };
+    let mut mask_byte: i32 = 0;
+    let mut elem: i32 = 0;
+    let mut len: i32;
+    let mut start: i32;
+    let mut i: i32;
 
-    start = ipg.idx_starts[elem as usize] as c_int;
+    start = ipg.idx_starts[elem as usize] as i32;
     elem += 1;
 
     while start != 0 {
-        len = ipg.idx_starts[elem as usize] as c_int - start;
+        len = ipg.idx_starts[elem as usize] as i32 - start;
         i = 0;
         while i < len {
             mask_bit += 1;
@@ -471,7 +471,7 @@ pub unsafe fn mdb_index_pack_bitmap(mdb: *mut MdbHandle, ipg: *mut MdbIndexPage)
             i += 1;
         }
         mask_byte = (1 << mask_bit) | mask_byte;
-        start = ipg.idx_starts[elem as usize] as c_int;
+        start = ipg.idx_starts[elem as usize] as i32;
         elem += 1;
     }
     /* flush the last byte if any */
@@ -491,19 +491,19 @@ pub unsafe fn mdb_index_pack_bitmap(mdb: *mut MdbHandle, ipg: *mut MdbIndexPage)
  * unpack the pages bitmap
  */
 /// int mdb_index_unpack_bitmap(MdbHandle *mdb, MdbIndexPage *ipg)
-pub unsafe fn mdb_index_unpack_bitmap(mdb: *mut MdbHandle, ipg: *mut MdbIndexPage) -> c_int {
+pub unsafe fn mdb_index_unpack_bitmap(mdb: *mut MdbHandle, ipg: *mut MdbIndexPage) -> i32 {
     // Bind-once: byte/bitmap arithmetic below is preserved verbatim from C.
     let mdb: &MdbHandle = &*mdb;
     let ipg: &mut MdbIndexPage = &mut *ipg;
-    let mut mask_bit: c_int = 0;
-    let mut mask_pos: c_int = if IS_JET3(mdb) { 0x16 } else { 0x1b };
-    let mut mask_byte: c_int;
-    let jet_start: c_int = if IS_JET3(mdb) { 0xf8 } else { 0x1e0 };
-    let mut start: c_int = jet_start;
-    let mut elem: c_int = 0;
-    let mut len: c_int;
+    let mut mask_bit: i32 = 0;
+    let mut mask_pos: i32 = if IS_JET3(mdb) { 0x16 } else { 0x1b };
+    let mut mask_byte: i32;
+    let jet_start: i32 = if IS_JET3(mdb) { 0xf8 } else { 0x1e0 };
+    let mut start: i32 = jet_start;
+    let mut elem: i32 = 0;
+    let mut len: i32;
 
-    ipg.idx_starts[elem as usize] = start as guint16;
+    ipg.idx_starts[elem as usize] = start as u16;
     elem += 1;
 
     loop {
@@ -514,7 +514,7 @@ pub unsafe fn mdb_index_unpack_bitmap(mdb: *mut MdbHandle, ipg: *mut MdbIndexPag
                 mask_bit = 0;
                 mask_pos += 1;
             }
-            mask_byte = mdb.pg_buf[mask_pos as usize] as c_int;
+            mask_byte = mdb.pg_buf[mask_pos as usize] as i32;
             len += 1;
             if !(mask_pos <= jet_start && ((1 << mask_bit) & mask_byte) == 0) {
                 break;
@@ -523,7 +523,7 @@ pub unsafe fn mdb_index_unpack_bitmap(mdb: *mut MdbHandle, ipg: *mut MdbIndexPag
 
         start += len;
         if mask_pos < jet_start {
-            ipg.idx_starts[elem as usize] = start as guint16;
+            ipg.idx_starts[elem as usize] = start as u16;
             elem += 1;
         }
 
@@ -543,7 +543,7 @@ pub unsafe fn mdb_index_unpack_bitmap(mdb: *mut MdbHandle, ipg: *mut MdbIndexPag
  * stored in the MdbIndexPage across calls.
  */
 /// int mdb_index_find_next_on_page(MdbHandle *mdb, MdbIndexPage *ipg)
-pub unsafe fn mdb_index_find_next_on_page(mdb: *mut MdbHandle, ipg: *mut MdbIndexPage) -> c_int {
+pub unsafe fn mdb_index_find_next_on_page(mdb: *mut MdbHandle, ipg: *mut MdbIndexPage) -> i32 {
     if (*ipg).pg == 0 {
         return 0;
     }
@@ -559,8 +559,8 @@ pub unsafe fn mdb_index_find_next_on_page(mdb: *mut MdbHandle, ipg: *mut MdbInde
     if ipg.idx_starts[(ipg.start_pos + 1) as usize] == 0 {
         return 0;
     }
-    ipg.len = ipg.idx_starts[(ipg.start_pos + 1) as usize] as c_int
-        - ipg.idx_starts[ipg.start_pos as usize] as c_int;
+    ipg.len = ipg.idx_starts[(ipg.start_pos + 1) as usize] as i32
+        - ipg.idx_starts[ipg.start_pos as usize] as i32;
     ipg.start_pos += 1;
 
     ipg.len
@@ -593,8 +593,8 @@ pub unsafe fn mdb_find_next_leaf(
 ) -> *mut MdbIndexPage {
     let ipg: *mut MdbIndexPage;
     let newipg: *mut MdbIndexPage;
-    let pg: guint32;
-    let passed: guint = 0;
+    let pg: u32;
+    let passed: u32 = 0;
 
     ipg = mdb_index_read_bottom_pg(mdb, idx, chain);
 
@@ -603,7 +603,7 @@ pub unsafe fn mdb_find_next_leaf(
      * we are simply done. (there is no page to find
      */
 
-    if (*mdb).pg_buf[0] as c_int == MDB_PAGE_LEAF {
+    if (*mdb).pg_buf[0] as i32 == MDB_PAGE_LEAF {
         /* Indexes can have leaves at the end that don't appear
          * in the upper tree, stash the last index found so
          * we can follow it at the end.  */
@@ -622,7 +622,7 @@ pub unsafe fn mdb_find_next_leaf(
         pg = (mdb_get_int32_msb(
             (*mdb).pg_buf.as_mut_ptr() as *mut std::os::raw::c_void,
             (*ipg).offset + (*ipg).len - 3,
-        ) >> 8) as guint32;
+        ) >> 8) as u32;
         (*ipg).offset += (*ipg).len;
 
         /*
@@ -643,7 +643,7 @@ pub unsafe fn mdb_find_next_leaf(
 unsafe fn mdb_chain_add_page(
     mdb: *mut MdbHandle,
     chain: *mut MdbIndexChain,
-    pg: guint32,
+    pg: u32,
 ) -> *mut MdbIndexPage {
     // Bind-once: `chain` becomes a safe `&mut MdbIndexChain`.
     let chain: &mut MdbIndexChain = &mut *chain;
@@ -692,7 +692,7 @@ unsafe fn mdb_index_read_bottom_pg(
         (*ipg).len = 0;
     }
 
-    mdb_read_pg(mdb, (*ipg).pg as std::os::raw::c_ulong);
+    mdb_read_pg(mdb, (*ipg).pg as u64);
 
     ipg
 }
@@ -746,16 +746,16 @@ pub unsafe fn mdb_index_find_next(
     mdb: *mut MdbHandle,
     idx: *mut MdbIndex,
     chain: *mut MdbIndexChain,
-    pg: *mut guint32,
-    row: *mut guint16,
-) -> c_int {
+    pg: *mut u32,
+    row: *mut u16,
+) -> i32 {
     let mut ipg: *mut MdbIndexPage;
-    let mut passed: c_int = 0;
-    let mut idx_sz: c_int;
-    let mut idx_start: c_int;
+    let mut passed: i32 = 0;
+    let mut idx_sz: i32;
+    let mut idx_start: i32;
     let mut compress_bytes: std::os::raw::c_ushort;
     let mut col: *mut MdbColumn;
-    let mut pg_row: guint32;
+    let mut pg_row: u32;
 
     ipg = mdb_index_read_bottom_pg(mdb, idx, chain);
 
@@ -780,12 +780,12 @@ pub unsafe fn mdb_index_find_next(
                 if (*chain).last_leaf_found == 0 {
                     return 0;
                 }
-                mdb_read_pg(mdb, (*chain).last_leaf_found as std::os::raw::c_ulong);
+                mdb_read_pg(mdb, (*chain).last_leaf_found as u64);
                 (*chain).last_leaf_found = mdb_get_int32(
                     (*mdb).pg_buf.as_mut_ptr() as *mut std::os::raw::c_void,
                     0x0c,
-                ) as guint32;
-                mdb_read_pg(mdb, (*chain).last_leaf_found as std::os::raw::c_ulong);
+                ) as u32;
+                mdb_read_pg(mdb, (*chain).last_leaf_found as u64);
                 /* reuse the chain for cleanup mode */
                 (*chain).cur_depth = 1;
                 ipg = &mut (*chain).pages[0];
@@ -799,8 +799,8 @@ pub unsafe fn mdb_index_find_next(
         pg_row = mdb_get_int32_msb(
             (*mdb).pg_buf.as_mut_ptr() as *mut std::os::raw::c_void,
             (*ipg).offset + (*ipg).len - 4,
-        ) as guint32;
-        *row = (pg_row & 0xff) as guint16;
+        ) as u32;
+        *row = (pg_row & 0xff) as u16;
         *pg = pg_row >> 8;
         col = g_ptr_array_item::<MdbColumn>(
             (*(*idx).table).columns,
@@ -865,13 +865,13 @@ pub unsafe fn mdb_index_find_row(
     mdb: *mut MdbHandle,
     idx: *mut MdbIndex,
     chain: *mut MdbIndexChain,
-    pg: guint32,
-    row: guint16,
-) -> c_int {
+    pg: u32,
+    row: u16,
+) -> i32 {
     let mut ipg: *mut MdbIndexPage;
-    let mut passed: c_int = 0;
-    let pg_row: guint32 = (pg << 8) | (row as guint32 & 0xff);
-    let mut datapg_row: guint32;
+    let mut passed: i32 = 0;
+    let pg_row: u32 = (pg << 8) | (row as u32 & 0xff);
+    let mut datapg_row: u32;
 
     ipg = mdb_index_read_bottom_pg(mdb, idx, chain);
 
@@ -906,7 +906,7 @@ pub unsafe fn mdb_index_find_row(
         datapg_row = mdb_get_int32_msb(
             (*mdb).pg_buf.as_mut_ptr() as *mut std::os::raw::c_void,
             (*ipg).offset + (*ipg).len - 4,
-        ) as guint32;
+        ) as u32;
         if pg_row == datapg_row {
             passed = 1;
         }
@@ -952,7 +952,7 @@ pub unsafe fn mdb_index_dump(table: *mut MdbTableDef, idx: *mut MdbIndex) {
     if idx_ref.index_type == 1 {
         println!("index is a primary key");
     }
-    let mut i: guint32 = 0;
+    let mut i: u32 = 0;
     while i < idx_ref.num_keys {
         let col = g_ptr_array_item::<MdbColumn>(
             table_ref.columns,
@@ -962,12 +962,12 @@ pub unsafe fn mdb_index_dump(table: *mut MdbTableDef, idx: *mut MdbIndex) {
             "Column {}({}) Sorted {} Unique: {}",
             (*col).name_str(),
             idx_ref.key_col_num[i as usize],
-            if idx_ref.key_col_order[i as usize] as c_int == MDB_ASC {
+            if idx_ref.key_col_order[i as usize] as i32 == MDB_ASC {
                 "ascending"
             } else {
                 "descending"
             },
-            if idx_ref.flags as c_int & MDB_IDX_UNIQUE != 0 {
+            if idx_ref.flags as i32 & MDB_IDX_UNIQUE != 0 {
                 "Yes"
             } else {
                 "No"
@@ -987,19 +987,19 @@ pub unsafe fn mdb_index_dump(table: *mut MdbTableDef, idx: *mut MdbIndex) {
  * Operator preference is equal, like, isnull, others
  */
 /// int mdb_index_compute_cost(MdbTableDef *table, MdbIndex *idx)
-pub unsafe fn mdb_index_compute_cost(table: *mut MdbTableDef, idx: *mut MdbIndex) -> c_int {
+pub unsafe fn mdb_index_compute_cost(table: *mut MdbTableDef, idx: *mut MdbIndex) -> i32 {
     // Bind-once: both are read-only here.
     let table: &MdbTableDef = &*table;
     let idx: &MdbIndex = &*idx;
     let mut col: *mut MdbColumn;
     let mut sarg: *mut MdbSarg = std::ptr::null_mut();
-    let mut not_all_equal: c_int = 0;
+    let mut not_all_equal: i32 = 0;
 
     if idx.num_keys == 0 {
         return 0;
     }
     if idx.num_keys > 1 {
-        let mut i: guint32 = 0;
+        let mut i: u32 = 0;
         while i < idx.num_keys {
             col = g_ptr_array_item::<MdbColumn>(
                 table.columns,
@@ -1035,7 +1035,7 @@ pub unsafe fn mdb_index_compute_cost(table: *mut MdbTableDef, idx: *mut MdbIndex
     /*
      * this needs a lot of tweaking.
      */
-    if idx.flags as c_int & MDB_IDX_UNIQUE != 0 {
+    if idx.flags as i32 & MDB_IDX_UNIQUE != 0 {
         if idx.num_keys == 1 {
             match (*sarg).op {
                 x if x == MDB_EQUAL => return 1,
@@ -1089,23 +1089,23 @@ pub unsafe fn mdb_index_compute_cost(table: *mut MdbTableDef, idx: *mut MdbIndex
  * Returns strategy to use (table scan, or index scan)
  */
 /// MdbStrategy mdb_choose_index(MdbTableDef *table, int *choice)
-pub unsafe fn mdb_choose_index(table: *mut MdbTableDef, choice: *mut c_int) -> MdbStrategy {
-    // Bind once. `choice` is a single c_int writer, not aliased with `table`.
-    let choice: &mut c_int = &mut *choice;
+pub unsafe fn mdb_choose_index(table: *mut MdbTableDef, choice: *mut i32) -> MdbStrategy {
+    // Bind once. `choice` is a single i32 writer, not aliased with `table`.
+    let choice: &mut i32 = &mut *choice;
     let num_idxs = (*table).num_idxs;
     let indices = (*table).indices;
     let mut idx: *mut MdbIndex;
-    let mut cost: c_int;
-    let mut least: c_int = 99;
+    let mut cost: i32;
+    let mut least: i32 = 99;
 
     *choice = -1;
-    let mut i: guint32 = 0;
+    let mut i: u32 = 0;
     while i < num_idxs {
         idx = g_ptr_array_item::<MdbIndex>(indices, i as usize);
         cost = mdb_index_compute_cost(table, idx);
         if cost != 0 && cost < least {
             least = cost;
-            *choice = i as c_int;
+            *choice = i as i32;
         }
         i += 1;
     }
@@ -1118,9 +1118,9 @@ pub unsafe fn mdb_choose_index(table: *mut MdbTableDef, choice: *mut c_int) -> M
 
 /// void mdb_index_scan_init(MdbHandle *mdb, MdbTableDef *table)
 pub unsafe fn mdb_index_scan_init(mdb: *mut MdbHandle, table: *mut MdbTableDef) {
-    let mut i: c_int = 0;
+    let mut i: i32 = 0;
 
-    if mdb_get_option(MDB_USE_INDEX as std::os::raw::c_ulong) != 0
+    if mdb_get_option(MDB_USE_INDEX as u64) != 0
         && mdb_choose_index(table, &mut i) == MdbStrategy::MDB_INDEX_SCAN
     {
         let table: &mut MdbTableDef = &mut *table;
@@ -1130,7 +1130,7 @@ pub unsafe fn mdb_index_scan_init(mdb: *mut MdbHandle, table: *mut MdbTableDef) 
         table.mdbidx = mdb_clone_handle(mdb);
         mdb_read_pg(
             table.mdbidx,
-            (*table.scan_idx).first_pg as std::os::raw::c_ulong,
+            (*table.scan_idx).first_pg as u64,
         );
     }
 }
@@ -1153,8 +1153,8 @@ pub unsafe fn mdb_free_indices(indices: *mut GPtrArray) {
     if indices.is_null() {
         return;
     }
-    let len: guint = (*indices).len;
-    let mut i: guint = 0;
+    let len: u32 = (*indices).len;
+    let mut i: u32 = 0;
     while i < len {
         g_free(g_ptr_array_item::<std::os::raw::c_void>(
             indices, i as usize,

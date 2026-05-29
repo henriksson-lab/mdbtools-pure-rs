@@ -14,7 +14,7 @@ use crate::libmdb::worktable::*;
 use crate::libmdb::write::*;
 use crate::mdbtools::*;
 use std::ffi::CStr;
-use std::os::raw::{c_char, c_int, c_void};
+use std::os::raw::{c_char, c_void};
 
 /* ------------------------------------------------------------------ */
 /* local glib-ish helpers not present in fakeglib                      */
@@ -127,7 +127,7 @@ fn r_strtod_bytes(bytes: &[u8]) -> f64 {
 
 /// `#define mdb_is_relational_op(x)` from mdbtools.h
 #[inline]
-fn mdb_is_relational_op(x: c_int) -> bool {
+fn mdb_is_relational_op(x: i32) -> bool {
     x == MDB_EQUAL
         || x == MDB_GT
         || x == MDB_LT
@@ -144,11 +144,11 @@ fn mdb_is_relational_op(x: c_int) -> bool {
 #[repr(C)]
 pub struct MdbSQL {
     pub mdb: *mut MdbHandle,
-    pub all_columns: c_int,
-    pub sel_count: c_int,
-    pub num_columns: guint32,
+    pub all_columns: i32,
+    pub sel_count: i32,
+    pub num_columns: u32,
     pub columns: *mut GPtrArray,
-    pub num_tables: guint32,
+    pub num_tables: u32,
     pub tables: *mut GPtrArray,
     pub cur_table: *mut MdbTableDef,
     pub sarg_tree: *mut MdbSargNode,
@@ -157,20 +157,20 @@ pub struct MdbSQL {
     pub kludge_ttable_pg: *mut u8,
     pub max_rows: i64,
     pub error_msg: [c_char; 1024],
-    pub limit: c_int,
-    pub limit_percent: c_int,
+    pub limit: i32,
+    pub limit_percent: i32,
     pub row_count: i64,
 }
 
 /// typedef struct { ... } MdbSQLColumn;
 pub struct MdbSQLColumn {
     pub name: Vec<u8>,
-    pub disp_size: c_int,
+    pub disp_size: i32,
     /// if !NULL then cp parameter to here
     pub bind_addr: *mut c_void,
-    pub bind_type: c_int,
-    pub bind_len: *mut c_int,
-    pub bind_max: c_int,
+    pub bind_type: i32,
+    pub bind_len: *mut i32,
+    pub bind_max: i32,
 }
 
 /// typedef struct { ... } MdbSQLTable;
@@ -207,7 +207,7 @@ pub struct MdbSQLSarg {
 }
 
 /// #define mdb_sql_has_error(sql) ((sql)->error_msg[0] ? 1 : 0)
-pub unsafe fn mdb_sql_has_error(sql: *mut MdbSQL) -> c_int {
+pub unsafe fn mdb_sql_has_error(sql: *mut MdbSQL) -> i32 {
     let sql = &*sql;
     if sql.error_msg[0] != 0 {
         1
@@ -227,7 +227,7 @@ pub unsafe fn mdb_sql_last_error(sql: *mut MdbSQL) -> *mut c_char {
 /// The canonical implementation lives in `crate::sql::parser`.  This wrapper
 /// keeps the historical name available from `mdbsql`; `parse_sql` calls the
 /// real entry point directly (it owns the lexer it must hand over).
-pub unsafe fn yyparse(sql: *mut MdbSQL, lexer: crate::sql::lexer::Lexer) -> c_int {
+pub unsafe fn yyparse(sql: *mut MdbSQL, lexer: crate::sql::lexer::Lexer) -> i32 {
     crate::sql::parser::yyparse(sql, lexer)
 }
 
@@ -344,7 +344,7 @@ pub unsafe fn mdb_sql_run_query(sql: *mut MdbSQL, querystr: *const c_char) -> *m
 }
 
 /// void mdb_sql_set_maxrow(MdbSQL *sql, int maxrow)
-pub unsafe fn mdb_sql_set_maxrow(sql: *mut MdbSQL, maxrow: c_int) {
+pub unsafe fn mdb_sql_set_maxrow(sql: *mut MdbSQL, maxrow: i32) {
     let s: &mut MdbSQL = &mut *sql;
     s.max_rows = maxrow as i64;
 }
@@ -543,7 +543,7 @@ unsafe fn cstr_lossy(p: *const c_char) -> String {
 }
 
 /// void mdb_sql_dump_node(MdbSargNode *node, int level)
-pub unsafe fn mdb_sql_dump_node(node: *mut MdbSargNode, level: c_int) {
+pub unsafe fn mdb_sql_dump_node(node: *mut MdbSargNode, level: i32) {
     let mylevel = level + 1;
 
     if level == 0 {
@@ -846,18 +846,18 @@ fn quoted_body(bytes: &[u8]) -> Option<&[u8]> {
 pub unsafe fn mdb_sql_eval_expr(
     sql: *mut MdbSQL,
     const1: *mut c_char,
-    op: c_int,
+    op: i32,
     const2: *mut c_char,
-) -> c_int {
+) -> i32 {
     mdb_sql_eval_expr_bytes(sql, cstr_bytes(const1), op, cstr_bytes(const2))
 }
 
 pub unsafe fn mdb_sql_eval_expr_bytes(
     sql: *mut MdbSQL,
     const1: &[u8],
-    op: c_int,
+    op: i32,
     const2: &[u8],
-) -> c_int {
+) -> i32 {
     let val1: i64;
     let val2: i64;
     let value: i64;
@@ -922,9 +922,9 @@ pub unsafe fn mdb_sql_eval_expr_bytes(
 pub unsafe fn mdb_sql_add_sarg(
     sql: *mut MdbSQL,
     col_name: *mut c_char,
-    op: c_int,
+    op: i32,
     constant: *mut c_char,
-) -> c_int {
+) -> i32 {
     let constant = if constant.is_null() {
         None
     } else {
@@ -936,9 +936,9 @@ pub unsafe fn mdb_sql_add_sarg(
 pub unsafe fn mdb_sql_add_sarg_bytes(
     sql: *mut MdbSQL,
     col_name: &[u8],
-    op: c_int,
+    op: i32,
     constant: Option<&[u8]>,
-) -> c_int {
+) -> i32 {
     let node: *mut MdbSargNode = mdb_sql_alloc_node();
     {
         let n: &mut MdbSargNode = &mut *node;
@@ -967,7 +967,7 @@ pub unsafe fn mdb_sql_add_sarg_bytes(
                     n.value.d = r_strtod_bytes(constant);
                     n.val_type = MDB_DOUBLE as u8;
                 } else {
-                    n.value.i = r_atol_bytes(constant) as c_int;
+                    n.value.i = r_atol_bytes(constant) as i32;
                     n.val_type = MDB_INT as u8;
                 }
             }
@@ -994,11 +994,11 @@ pub unsafe fn mdb_sql_sel_count(sql: *mut MdbSQL) {
 }
 
 /// int mdb_sql_add_column(MdbSQL *sql, char *column_name)
-pub unsafe fn mdb_sql_add_column(sql: *mut MdbSQL, column_name: *mut c_char) -> c_int {
+pub unsafe fn mdb_sql_add_column(sql: *mut MdbSQL, column_name: *mut c_char) -> i32 {
     mdb_sql_add_column_bytes(sql, cstr_bytes(column_name))
 }
 
-pub unsafe fn mdb_sql_add_column_bytes(sql: *mut MdbSQL, column_name: &[u8]) -> c_int {
+pub unsafe fn mdb_sql_add_column_bytes(sql: *mut MdbSQL, column_name: &[u8]) -> i32 {
     let s: &mut MdbSQL = &mut *sql;
     let c = Box::new(MdbSQLColumn {
         name: column_name.to_vec(),
@@ -1014,13 +1014,13 @@ pub unsafe fn mdb_sql_add_column_bytes(sql: *mut MdbSQL, column_name: &[u8]) -> 
 }
 
 /// int mdb_sql_add_limit(MdbSQL *sql, char *limit, int percent)
-pub unsafe fn mdb_sql_add_limit(sql: *mut MdbSQL, limit: *mut c_char, percent: c_int) -> c_int {
+pub unsafe fn mdb_sql_add_limit(sql: *mut MdbSQL, limit: *mut c_char, percent: i32) -> i32 {
     mdb_sql_add_limit_bytes(sql, cstr_bytes(limit), percent)
 }
 
-pub unsafe fn mdb_sql_add_limit_bytes(sql: *mut MdbSQL, limit: &[u8], percent: c_int) -> c_int {
+pub unsafe fn mdb_sql_add_limit_bytes(sql: *mut MdbSQL, limit: &[u8], percent: i32) -> i32 {
     let s: &mut MdbSQL = &mut *sql;
-    s.limit = r_atol_bytes(limit) as c_int;
+    s.limit = r_atol_bytes(limit) as i32;
     s.limit_percent = percent;
 
     if s.limit_percent != 0 && (s.limit < 0 || s.limit > 100) {
@@ -1031,7 +1031,7 @@ pub unsafe fn mdb_sql_add_limit_bytes(sql: *mut MdbSQL, limit: &[u8], percent: c
 }
 
 /// int mdb_sql_get_limit(MdbSQL *sql)
-pub unsafe fn mdb_sql_get_limit(sql: *mut MdbSQL) -> c_int {
+pub unsafe fn mdb_sql_get_limit(sql: *mut MdbSQL) -> i32 {
     let s: &MdbSQL = &*sql;
     s.limit
 }
@@ -1041,7 +1041,7 @@ pub unsafe fn mdb_sql_add_function1(
     _sql: *mut MdbSQL,
     func_name: *mut c_char,
     arg1: *mut c_char,
-) -> c_int {
+) -> i32 {
     // C: fprintf(stderr, "calling function %s with %s", func_name, arg1) — no
     // newline. We replicate via eprint! to keep the byte stream identical.
     eprint!(
@@ -1053,11 +1053,11 @@ pub unsafe fn mdb_sql_add_function1(
 }
 
 /// int mdb_sql_add_table(MdbSQL *sql, char *table_name)
-pub unsafe fn mdb_sql_add_table(sql: *mut MdbSQL, table_name: *mut c_char) -> c_int {
+pub unsafe fn mdb_sql_add_table(sql: *mut MdbSQL, table_name: *mut c_char) -> i32 {
     mdb_sql_add_table_bytes(sql, cstr_bytes(table_name))
 }
 
-pub unsafe fn mdb_sql_add_table_bytes(sql: *mut MdbSQL, table_name: &[u8]) -> c_int {
+pub unsafe fn mdb_sql_add_table_bytes(sql: *mut MdbSQL, table_name: &[u8]) -> i32 {
     let s: &mut MdbSQL = &mut *sql;
     let t = Box::new(MdbSQLTable {
         name: table_name.to_vec(),
@@ -1116,7 +1116,7 @@ pub unsafe fn mdb_sql_reset(sql: *mut MdbSQL) {
 }
 
 /// static void print_break(int sz, int first)
-unsafe fn print_break(sz: c_int, first: c_int) {
+unsafe fn print_break(sz: i32, first: i32) {
     if first != 0 {
         print!("+");
     }
@@ -1127,11 +1127,11 @@ unsafe fn print_break(sz: c_int, first: c_int) {
 }
 
 /// static void print_value(char *v, int sz, int first)
-unsafe fn print_value(v: *mut c_char, sz: c_int, first: c_int) {
+unsafe fn print_value(v: *mut c_char, sz: i32, first: i32) {
     if first != 0 {
         print!("|");
     }
-    let vlen = cstr_len(v) as c_int;
+    let vlen = cstr_len(v) as i32;
     for i in 0..sz {
         let ch = if i >= vlen {
             b' '
@@ -1143,7 +1143,7 @@ unsafe fn print_value(v: *mut c_char, sz: c_int, first: c_int) {
     print!("|");
 }
 
-fn print_value_bytes(v: &[u8], sz: c_int, first: c_int) {
+fn print_value_bytes(v: &[u8], sz: i32, first: i32) {
     if first != 0 {
         print!("|");
     }
@@ -1203,7 +1203,7 @@ pub unsafe fn mdb_sql_listtables(sql: *mut MdbSQL) {
                 0,
             );
             let row_size = mdb_pack_row(ttable, row_buffer.as_mut_ptr(), 1, fields.as_mut_ptr());
-            mdb_add_row_to_pg(ttable, row_buffer.as_mut_ptr(), row_size as c_int);
+            mdb_add_row_to_pg(ttable, row_buffer.as_mut_ptr(), row_size as i32);
             (*ttable).num_rows += 1;
         }
     }
@@ -1214,12 +1214,12 @@ pub unsafe fn mdb_sql_listtables(sql: *mut MdbSQL) {
 pub unsafe fn mdb_sql_add_temp_col(
     sql: *mut MdbSQL,
     ttable: *mut MdbTableDef,
-    col_num: c_int,
+    col_num: i32,
     name: *mut c_char,
-    col_type: c_int,
-    col_size: c_int,
+    col_type: i32,
+    col_size: i32,
     is_fixed: bool,
-) -> c_int {
+) -> i32 {
     let mut tcol = MdbColumn::default();
 
     mdb_fill_temp_col(&mut tcol, name, col_size, col_type, is_fixed);
@@ -1306,7 +1306,7 @@ pub unsafe fn mdb_sql_describe_table(sql: *mut MdbSQL) {
     let columns_arr = (*table).columns;
     for i in 0..num_cols {
         let col: *mut MdbColumn = g_ptr_array_item::<MdbColumn>(columns_arr, i as usize);
-        let mut tmpsiz: c_int = mdb_ascii2unicode(
+        let mut tmpsiz: i32 = mdb_ascii2unicode(
             mdb,
             (*col).name().as_ptr(),
             0,
@@ -1372,8 +1372,8 @@ pub unsafe fn mdb_sql_describe_table(sql: *mut MdbSQL) {
             2,
         );
 
-        let row_size: c_int =
-            mdb_pack_row(ttable, row_buffer.as_mut_ptr(), 3, fields.as_mut_ptr()) as c_int;
+        let row_size: i32 =
+            mdb_pack_row(ttable, row_buffer.as_mut_ptr(), 3, fields.as_mut_ptr()) as i32;
         mdb_add_row_to_pg(ttable, row_buffer.as_mut_ptr(), row_size);
         (*ttable).num_rows += 1;
     }
@@ -1400,7 +1400,7 @@ unsafe fn mdb_sql_find_colbyname_bytes(table: *mut MdbTableDef, name: &[u8]) -> 
 }
 
 /// int mdb_sql_find_sargcol(MdbSargNode *node, gpointer data)
-pub unsafe fn mdb_sql_find_sargcol(node: *mut MdbSargNode, data: gpointer) -> c_int {
+pub unsafe fn mdb_sql_find_sargcol(node: *mut MdbSargNode, data: gpointer) -> i32 {
     let table: *mut MdbTableDef = data as *mut MdbTableDef;
     let n: &mut MdbSargNode = &mut *node;
 
@@ -1421,7 +1421,7 @@ pub unsafe fn mdb_sql_find_sargcol(node: *mut MdbSargNode, data: gpointer) -> c_
         /* Do conversion to required target value type.
          * Plain integers are UNIX timestamps for backwards compatibility of parser
          */
-        if (*col).col_type == MDB_DATETIME && n.val_type as c_int == MDB_INT {
+        if (*col).col_type == MDB_DATETIME && n.val_type as i32 == MDB_INT {
             // Hand-rolled gmtime: convert UNIX timestamp seconds into
             // a `Tm`, populating only the fields `mdb_tm_to_date`
             // reads (tm_year, tm_mon, tm_mday, tm_hour, tm_min, tm_sec).
@@ -1437,13 +1437,13 @@ pub unsafe fn mdb_sql_find_sargcol(node: *mut MdbSargNode, data: gpointer) -> c_
 
 /* extern "C" trampolines so these can be passed as MdbSargTreeFunc to
  * mdb_sql_walk_tree (which expects a C-ABI function pointer). */
-unsafe extern "C" fn mdb_sql_find_sargcol_cb(node: *mut MdbSargNode, data: *mut c_void) -> c_int {
+unsafe extern "C" fn mdb_sql_find_sargcol_cb(node: *mut MdbSargNode, data: *mut c_void) -> i32 {
     mdb_sql_find_sargcol(node, data)
 }
 unsafe extern "C" fn mdb_find_indexable_sargs_cb(
     node: *mut MdbSargNode,
     data: *mut c_void,
-) -> c_int {
+) -> i32 {
     mdb_find_indexable_sargs(node, data)
 }
 
@@ -1454,7 +1454,7 @@ pub unsafe fn mdb_sql_select(sql: *mut MdbSQL) {
     let sql_tab: *mut MdbSQLTable;
     let mut col: *mut MdbColumn;
     let mut sqlcol: *mut MdbSQLColumn;
-    let mut found: c_int = 0;
+    let mut found: i32 = 0;
 
     if mdb.is_null() {
         mdb_sql_set_error(sql, "You must connect to a database first");
@@ -1501,8 +1501,8 @@ pub unsafe fn mdb_sql_select(sql: *mut MdbSQL) {
         let mut row_cnt: [u8; 32] = [0; 32];
         let mut row_buffer: [u8; MDB_PGSIZE] = [0; MDB_PGSIZE];
         let mut fields: [MdbField; 1] = std::array::from_fn(|_| MdbField::default());
-        let row_size: c_int;
-        let tmpsiz: c_int;
+        let row_size: i32;
+        let tmpsiz: i32;
 
         mdb_sql_add_temp_col(
             sql,
@@ -1535,7 +1535,7 @@ pub unsafe fn mdb_sql_select(sql: *mut MdbSQL) {
             0,
             0,
         );
-        row_size = mdb_pack_row(ttable, row_buffer.as_mut_ptr(), 1, fields.as_mut_ptr()) as c_int;
+        row_size = mdb_pack_row(ttable, row_buffer.as_mut_ptr(), 1, fields.as_mut_ptr()) as i32;
         mdb_add_row_to_pg(ttable, row_buffer.as_mut_ptr(), row_size);
         (*ttable).num_rows += 1;
         (*sql).cur_table = ttable;
@@ -1607,7 +1607,7 @@ pub unsafe fn mdb_sql_select(sql: *mut MdbSQL) {
     /* We know how many rows there are, so convert limit percentage
      * to an row count */
     if (*sql).limit != -1 && (*sql).limit_percent != 0 {
-        (*sql).limit = ((*table).num_rows as f64 / 100.0 * (*sql).limit as f64) as c_int;
+        (*sql).limit = ((*table).num_rows as f64 / 100.0 * (*sql).limit as f64) as i32;
         (*sql).limit_percent = 0;
     }
 
@@ -1617,12 +1617,12 @@ pub unsafe fn mdb_sql_select(sql: *mut MdbSQL) {
 /// int mdb_sql_bind_column(MdbSQL *sql, int colnum, void *varaddr, int *len_ptr)
 pub unsafe fn mdb_sql_bind_column(
     sql: *mut MdbSQL,
-    colnum: c_int,
+    colnum: i32,
     varaddr: *mut c_void,
-    len_ptr: *mut c_int,
-) -> c_int {
+    len_ptr: *mut i32,
+) -> i32 {
     let s: &MdbSQL = &*sql;
-    if colnum <= 0 || colnum > s.num_columns as c_int {
+    if colnum <= 0 || colnum > s.num_columns as i32 {
         return -1;
     }
 
@@ -1634,16 +1634,16 @@ pub unsafe fn mdb_sql_bind_column(
 }
 
 /// int mdb_sql_bind_all(MdbSQL *sql)
-pub unsafe fn mdb_sql_bind_all(sql: *mut MdbSQL) -> c_int {
+pub unsafe fn mdb_sql_bind_all(sql: *mut MdbSQL) -> i32 {
     for i in 0..(*sql).num_columns {
         let bound_value = g_malloc0((*(*sql).mdb).bind_size);
         g_ptr_array_add((*sql).bound_values, bound_value);
-        if mdb_sql_bind_column(sql, (i + 1) as c_int, bound_value, std::ptr::null_mut()) == -1 {
+        if mdb_sql_bind_column(sql, (i + 1) as i32, bound_value, std::ptr::null_mut()) == -1 {
             mdb_sql_unbind_all(sql);
             return -1;
         }
     }
-    (*sql).num_columns as c_int
+    (*sql).num_columns as i32
 }
 
 /// void mdb_sql_unbind_all(MdbSQL *sql)
@@ -1660,7 +1660,7 @@ pub unsafe fn mdb_sql_unbind_all(sql: *mut MdbSQL) {
  *   It is left here only for backward compatibility.
  */
 /// int mdb_sql_fetch_row(MdbSQL *sql, MdbTableDef *table)
-pub unsafe fn mdb_sql_fetch_row(sql: *mut MdbSQL, table: *mut MdbTableDef) -> c_int {
+pub unsafe fn mdb_sql_fetch_row(sql: *mut MdbSQL, table: *mut MdbTableDef) -> i32 {
     let rc = mdb_fetch_row(table);
     if rc != 0 {
         let s: &mut MdbSQL = &mut *sql;
@@ -1682,17 +1682,17 @@ pub unsafe fn mdb_sql_dump_results(sql: *mut MdbSQL) {
     /* print header */
     for j in 0..num_columns {
         let sqlcol: &MdbSQLColumn = &*g_ptr_array_item::<MdbSQLColumn>(columns, j as usize);
-        print_break(sqlcol.disp_size, (j == 0) as c_int);
+        print_break(sqlcol.disp_size, (j == 0) as i32);
     }
     println!();
     for j in 0..num_columns {
         let sqlcol: &MdbSQLColumn = &*g_ptr_array_item::<MdbSQLColumn>(columns, j as usize);
-        print_value_bytes(sqlcol.name_bytes(), sqlcol.disp_size, (j == 0) as c_int);
+        print_value_bytes(sqlcol.name_bytes(), sqlcol.disp_size, (j == 0) as i32);
     }
     println!();
     for j in 0..num_columns {
         let sqlcol: &MdbSQLColumn = &*g_ptr_array_item::<MdbSQLColumn>(columns, j as usize);
-        print_break(sqlcol.disp_size, (j == 0) as c_int);
+        print_break(sqlcol.disp_size, (j == 0) as i32);
     }
     println!();
 
@@ -1703,7 +1703,7 @@ pub unsafe fn mdb_sql_dump_results(sql: *mut MdbSQL) {
             print_value(
                 g_ptr_array_item::<c_char>(bound_values, j as usize),
                 sqlcol.disp_size,
-                (j == 0) as c_int,
+                (j == 0) as i32,
             );
         }
         println!();
@@ -1712,7 +1712,7 @@ pub unsafe fn mdb_sql_dump_results(sql: *mut MdbSQL) {
     /* footer */
     for j in 0..num_columns {
         let sqlcol: &MdbSQLColumn = &*g_ptr_array_item::<MdbSQLColumn>(columns, j as usize);
-        print_break(sqlcol.disp_size, (j == 0) as c_int);
+        print_break(sqlcol.disp_size, (j == 0) as i32);
     }
 
     println!();
@@ -1733,7 +1733,7 @@ pub unsafe fn mdb_sql_alloc_sarg() -> *mut MdbSQLSarg {
 /// scanner over `str`, run `yyparse`, tear the scanner down, return the code.
 /// Here the scanner (`Lexer`) is owned by the parser, so we hand it over to
 /// `yyparse`, which consumes (and thereby destroys) it on return.
-pub unsafe fn parse_sql(mdb: *mut MdbSQL, str: *const c_char) -> c_int {
+pub unsafe fn parse_sql(mdb: *mut MdbSQL, str: *const c_char) -> i32 {
     let lexer = crate::sql::lexer::Lexer::new(str);
     crate::sql::parser::yyparse(mdb, lexer)
 }

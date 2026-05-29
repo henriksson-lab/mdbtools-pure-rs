@@ -3,7 +3,7 @@
 use crate::libmdb::fakeglib::*;
 use crate::mdbtools::*;
 use std::ffi::CStr;
-use std::os::raw::{c_char, c_int, c_void};
+use std::os::raw::{c_char, c_void};
 
 // ------------------------------------------------------------------
 // Local helpers: small byte-loops standing in for the libc string functions
@@ -25,13 +25,13 @@ unsafe fn cstr_len(p: *const c_char) -> usize {
 /// strncasecmp over byte slices: ASCII case-insensitive prefix compare. Returns
 /// 0 if the first `n` bytes (or until either side has a NUL) compare equal,
 /// else a positive/negative discriminator like libc strncasecmp.
-fn r_strncasecmp_bytes(a: &[u8], b: &[u8], n: usize) -> c_int {
+fn r_strncasecmp_bytes(a: &[u8], b: &[u8], n: usize) -> i32 {
     let lim = n.min(a.len()).min(b.len());
     for i in 0..lim {
         let ca = a[i].to_ascii_lowercase();
         let cb = b[i].to_ascii_lowercase();
         if ca != cb {
-            return ca as c_int - cb as c_int;
+            return ca as i32 - cb as i32;
         }
         if ca == 0 {
             return 0;
@@ -56,9 +56,9 @@ unsafe fn SQLGetPrivateProfileString(
     lpszEntry: *const c_char,
     lpszDefault: *const c_char,
     lpszRetBuffer: *mut c_char,
-    cbRetBuffer: c_int,
+    cbRetBuffer: i32,
     lpszFilename: *const c_char,
-) -> c_int {
+) -> i32 {
     use std::ffi::CStr;
 
     fn to_str<'a>(p: *const c_char) -> &'a str {
@@ -127,7 +127,7 @@ unsafe fn SQLGetPrivateProfileString(
     let n = bytes.len().min(max);
     std::ptr::copy_nonoverlapping(bytes.as_ptr() as *const c_char, lpszRetBuffer, n);
     *lpszRetBuffer.add(n) = 0;
-    n as c_int
+    n as i32
 }
 
 /// SYS_ODBC_INI default INI path.
@@ -147,16 +147,16 @@ pub struct ConnectParams {
 /// static guint HashFunction (gconstpointer key);
 ///
 /// Make a hash from all the characters
-unsafe extern "C" fn HashFunction(key: gconstpointer) -> guint {
+unsafe extern "C" fn HashFunction(key: gconstpointer) -> u32 {
     CStr::from_ptr(key as *const c_char)
         .to_bytes()
         .iter()
-        .map(|&b| b as i8 as guint)
-        .fold(0 as guint, |acc, v| acc.wrapping_add(v))
+        .map(|&b| b as i8 as u32)
+        .fold(0 as u32, |acc, v| acc.wrapping_add(v))
 }
 
 /// g_str_equal callback wrapper matching GEqualFunc signature
-unsafe extern "C" fn g_str_equal_g(a: gconstpointer, b: gconstpointer) -> gboolean {
+unsafe extern "C" fn g_str_equal_g(a: gconstpointer, b: gconstpointer) -> i32 {
     g_str_equal(a, b)
 }
 
@@ -247,7 +247,7 @@ pub unsafe fn GetConnectParam(params: *mut ConnectParams, paramName: *const c_ch
             paramName,
             c"".as_ptr(),
             tmp.cast::<c_char>(),
-            FILENAME_MAX as c_int,
+            FILENAME_MAX as i32,
             c"odbc.ini".as_ptr(),
         ) > 0
         {
@@ -316,7 +316,7 @@ pub unsafe fn SetConnectString(params: *mut ConnectParams, connectString: *const
         /*
          * remove trailing spaces from name
          */
-        let mut end: c_int = cstr_len(name) as c_int - 1;
+        let mut end: i32 = cstr_len(name) as i32 - 1;
         while end > 0 && (*name.add(end as usize) as u8).is_ascii_whitespace() {
             *name.add(end as usize) = b'\0' as c_char;
             end -= 1;

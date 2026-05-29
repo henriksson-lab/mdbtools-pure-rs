@@ -6,7 +6,7 @@
 use std::ffi::CString;
 use std::fs::File;
 use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
-use std::os::raw::{c_char, c_ulong, c_void};
+use std::os::raw::{c_char, c_void};
 
 use crate::libmdb::fakeglib::*;
 use crate::libmdb::stats::*;
@@ -293,7 +293,7 @@ fn print_break(out: &mut dyn Write, sz: i32, first: i32) {
 }
 
 /// void print_rows_retrieved(FILE *out, unsigned long row_count)
-fn print_rows_retrieved(out: &mut dyn Write, row_count: c_ulong) {
+fn print_rows_retrieved(out: &mut dyn Write, row_count: u64) {
     if row_count == 0 {
         let _ = out.write_all(b"No Rows retrieved\n");
     } else if row_count == 1 {
@@ -349,7 +349,7 @@ unsafe fn dump_results(
         let _ = out.flush();
     }
     if options.footers {
-        print_rows_retrieved(out, (*sql).row_count as c_ulong);
+        print_rows_retrieved(out, (*sql).row_count as u64);
     }
 }
 
@@ -408,7 +408,7 @@ unsafe fn dump_results_pp(out: &mut dyn Write, sql: *mut MdbSQL, options: &SqlOu
     let _ = out.write_all(b"\n");
     let _ = out.flush();
     if options.footers {
-        print_rows_retrieved(out, (*sql).row_count as c_ulong);
+        print_rows_retrieved(out, (*sql).row_count as u64);
     }
 }
 

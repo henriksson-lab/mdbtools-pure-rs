@@ -65,7 +65,7 @@ unsafe fn rc4(key: &mut RC4_KEY, buffer_len: usize, buff: *mut u8) {
 }
 
 /// void mdbi_rc4(unsigned char *key, guint32 key_len, unsigned char *buf, guint32 buf_len)
-pub unsafe fn mdbi_rc4(key: *mut u8, key_len: guint32, buf: *mut u8, buf_len: guint32) {
+pub unsafe fn mdbi_rc4(key: *mut u8, key_len: u32, buf: *mut u8, buf_len: u32) {
     let mut rc4_key = RC4_KEY::default();
     rc4_set_key(&mut rc4_key, key_len as usize, key);
     rc4(&mut rc4_key, buf_len as usize, buf);

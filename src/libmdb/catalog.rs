@@ -9,7 +9,7 @@ use crate::libmdb::table::{mdb_free_tabledef, mdb_read_columns, mdb_read_table};
 use crate::mdbtools::*;
 use std::ffi::CStr;
 use std::io::Write;
-use std::os::raw::{c_char, c_int, c_void};
+use std::os::raw::{c_char, c_void};
 use std::ptr;
 
 /* ------------------------------------------------------------------ */
@@ -50,8 +50,8 @@ fn c_atol_bytes(bytes: &[u8]) -> i64 {
 }
 
 #[inline]
-fn c_atoi_bytes(bytes: &[u8]) -> c_int {
-    c_atol_bytes(bytes) as c_int
+fn c_atoi_bytes(bytes: &[u8]) -> i32 {
+    c_atol_bytes(bytes) as i32
 }
 
 fn nul_terminated_bytes(buf: &[u8]) -> &[u8] {
@@ -76,7 +76,7 @@ fn copy_cstr_into(dst: &mut [u8], src: &CStr) {
 }
 
 /// const char *mdb_get_objtype_string(int obj_type)
-pub unsafe fn mdb_get_objtype_string(obj_type: c_int) -> *const c_char {
+pub unsafe fn mdb_get_objtype_string(obj_type: i32) -> *const c_char {
     const type_name: [*const c_char; 12] = [
         c"Form".as_ptr(),
         c"Table".as_ptr(),
@@ -92,7 +92,7 @@ pub unsafe fn mdb_get_objtype_string(obj_type: c_int) -> *const c_char {
         c"Database".as_ptr(),
     ];
 
-    if obj_type >= type_name.len() as c_int {
+    if obj_type >= type_name.len() as i32 {
         ptr::null()
     } else {
         type_name[obj_type as usize]
@@ -125,10 +125,10 @@ pub unsafe fn mdb_free_catalog(mdb: *mut MdbHandle) {
 }
 
 /// GPtrArray *mdb_read_catalog(MdbHandle *mdb, int objtype)
-pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: c_int) -> *mut GPtrArray {
+pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: i32) -> *mut GPtrArray {
     let mut table: *mut MdbTableDef = ptr::null_mut();
     let mut msysobj = MdbCatalogEntry::default();
-    let mut kkd_size_ole: c_int = 0;
+    let mut kkd_size_ole: i32 = 0;
 
     if mdb.is_null() {
         return ptr::null_mut();
@@ -252,8 +252,8 @@ pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: c_int) -> *mut GPtr
                     copy_bytes_into(dst, nul_terminated_bytes(&obj_name));
                     e.object_type = type_ & 0x7F;
                     e.table_pg = (c_atol_bytes(nul_terminated_bytes(&obj_id)) & 0x00FFFFFF)
-                        as std::os::raw::c_ulong;
-                    e.flags = c_atol_bytes(nul_terminated_bytes(&obj_flags)) as c_int;
+                        as u64;
+                    e.flags = c_atol_bytes(nul_terminated_bytes(&obj_flags)) as i32;
                 }
                 {
                     let m = &mut *mdb;
@@ -303,7 +303,7 @@ pub unsafe fn mdb_get_catalogentry_by_name(
 ///
 /// (The original C wrote unconditionally to `stdout`; the Rust port takes any
 ///  `std::io::Write` for testability.)
-pub unsafe fn mdb_dump_catalog(mdb: *mut MdbHandle, outfile: &mut dyn Write, obj_type: c_int) {
+pub unsafe fn mdb_dump_catalog(mdb: *mut MdbHandle, outfile: &mut dyn Write, obj_type: i32) {
     mdb_read_catalog(mdb, obj_type);
     let mdb_ref = &*mdb;
     for i in 0..mdb_ref.num_catalog {

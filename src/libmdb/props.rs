@@ -18,7 +18,7 @@ fn cstr_eq(a: &CStr, b: &CStr) -> bool {
 }
 
 /// g_str_hash callback (matches GHashFunc)
-unsafe extern "C" fn g_str_hash(v: gconstpointer) -> guint {
+unsafe extern "C" fn g_str_hash(v: gconstpointer) -> u32 {
     /* glib's djb2-ish hash */
     let mut p = v as *const u8;
     let mut h: u32 = 5381;
@@ -30,8 +30,8 @@ unsafe extern "C" fn g_str_hash(v: gconstpointer) -> guint {
 }
 
 /// g_str_equal wrapped to match GEqualFunc
-unsafe extern "C" fn g_str_equal_g(a: gconstpointer, b: gconstpointer) -> gboolean {
-    g_str_equal(a as *const c_void, b as *const c_void) as gboolean
+unsafe extern "C" fn g_str_equal_g(a: gconstpointer, b: gconstpointer) -> i32 {
+    g_str_equal(a as *const c_void, b as *const c_void) as i32
 }
 
 /// static GPtrArray *mdb_read_props_list(MdbHandle *mdb, c_char *kkd, int len)
@@ -44,7 +44,7 @@ unsafe fn mdb_read_props_list(mdb: *mut MdbHandle, kkd: *mut c_char, len: usize)
     while pos < len {
         let record_len = mdb_get_int16(kkd as *mut c_void, pos as i32) as usize;
         pos += 2;
-        if mdb_get_option(MDB_DEBUG_PROPS as std::os::raw::c_ulong) != 0 {
+        if mdb_get_option(MDB_DEBUG_PROPS as u64) != 0 {
             eprint!("{:02} ", i);
             i += 1;
             let stdout = std::io::stdout();
@@ -151,7 +151,7 @@ unsafe fn mdb_read_props(
     while pos < len {
         let record_len = mdb_get_int16(kkd as *mut c_void, pos as i32) as usize;
         let mut dtype = *kkd.add(pos + 3) as i32;
-        let elem: guint = mdb_get_int16(kkd as *mut c_void, (pos + 4) as i32) as guint;
+        let elem: u32 = mdb_get_int16(kkd as *mut c_void, (pos + 4) as i32) as u32;
         if elem >= (*names).len {
             break;
         }
@@ -174,7 +174,7 @@ unsafe fn mdb_read_props(
             rust_string_to_c(&String::from_utf8_lossy(slice))
         };
         let name = g_ptr_array_item::<c_char>(names, elem as usize);
-        if mdb_get_option(MDB_DEBUG_PROPS as std::os::raw::c_ulong) != 0 {
+        if mdb_get_option(MDB_DEBUG_PROPS as u64) != 0 {
             eprint!("{:02} ", i);
             i += 1;
             mdb_debug!(
@@ -316,7 +316,7 @@ pub unsafe fn mdb_kkd_to_props(
     let mut pos: usize = 4;
     while pos < len {
         let record_len = mdb_get_int32(buffer, pos as i32) as usize;
-        let record_type: guint16 = mdb_get_int16(buffer, (pos + 4) as i32) as guint16;
+        let record_type: u16 = mdb_get_int16(buffer, (pos + 4) as i32) as u16;
         mdb_debug!(
             MDB_DEBUG_PROPS,
             "prop chunk type:0x{:04x} len:{}",

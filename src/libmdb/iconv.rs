@@ -28,7 +28,7 @@
 use crate::libmdb::fakeglib::*;
 use crate::mdbtools::*;
 use std::ffi::CStr;
-use std::os::raw::{c_char, c_int, c_void};
+use std::os::raw::{c_char, c_void};
 
 #[inline]
 unsafe fn cstr_len(p: *const c_char) -> usize {
@@ -38,7 +38,7 @@ unsafe fn cstr_len(p: *const c_char) -> usize {
 /// `IS_JET3(mdb)` macro: `mdb->f->jet_version == MDB_VER_JET3`.
 #[inline]
 unsafe fn IS_JET3(mdb: &MdbHandle) -> bool {
-    (*mdb.f).jet_version == MDB_VER_JET3 as guint32
+    (*mdb.f).jet_version == MDB_VER_JET3 as u32
 }
 
 /// Direction + on-disk encoding for one iconv descriptor.
@@ -340,7 +340,7 @@ unsafe fn decompress_unicode(
     dst: *mut c_char,
     dlen: usize,
 ) -> usize {
-    let mut compress: c_int = 1;
+    let mut compress: i32 = 1;
     let mut tlen: usize = 0;
     while slen > 0 && tlen < dlen {
         if *src == 0 {
@@ -413,7 +413,7 @@ pub unsafe fn mdb_unicode2ascii(
     slen: usize,
     dest: *mut c_char,
     dlen: usize,
-) -> c_int {
+) -> i32 {
     if src.is_null() || dest.is_null() || dlen == 0 {
         return 0;
     }
@@ -442,7 +442,7 @@ pub unsafe fn mdb_unicode2ascii(
         in_ptr = src;
     }
 
-    decompressed_to_utf8(mdb, in_ptr, len_in, dest, dlen) as c_int
+    decompressed_to_utf8(mdb, in_ptr, len_in, dest, dlen) as i32
 }
 
 /// UTF-8 -> UCS-2LE encoding. Returns the number of bytes written to `dest`
@@ -526,7 +526,7 @@ pub unsafe fn mdb_ascii2unicode(
     slen: usize,
     dest: *mut c_char,
     mut dlen: usize,
-) -> c_int {
+) -> i32 {
     if src.is_null() || dest.is_null() || dlen == 0 {
         return 0;
     }
@@ -562,7 +562,7 @@ pub unsafe fn mdb_ascii2unicode(
         let mut tmp: Vec<u8> = vec![0u8; dlen];
         let mut tptr: usize = 0;
         let mut dptr: usize = 0;
-        let mut comp: c_int = 1;
+        let mut comp: i32 = 1;
 
         tmp[tptr] = 0xff;
         tptr += 1;
@@ -602,7 +602,7 @@ pub unsafe fn mdb_ascii2unicode(
         }
     }
 
-    dlen as c_int
+    dlen as i32
 }
 
 /// const char* mdb_target_charset(MdbHandle *mdb)
@@ -629,7 +629,7 @@ pub unsafe fn mdb_target_charset(_mdb: *mut MdbHandle) -> *const c_char {
 /// `mdb_iconv_init`); for other tabulated single-byte code pages we fall back
 /// to a pass-through "bytewise" mapping. Multi-byte CJK code pages would
 /// require additional tables — not exercised by the current test suite.
-fn encoding_for_code_page(code_page: c_int) -> Encoding {
+fn encoding_for_code_page(code_page: i32) -> Encoding {
     match code_page {
         1252 => Encoding::Cp1252,
         // Codepages we recognize by number but for which we have no full table
@@ -659,7 +659,7 @@ pub unsafe fn mdb_iconv_init(mdb: *mut MdbHandle) {
         if let Ok(name) = std::env::var("MDB_JET3_CHARSET") {
             encoding_from_iconv_name(&name)
         } else {
-            encoding_for_code_page((*mdb_ref.f).code_page as c_int)
+            encoding_for_code_page((*mdb_ref.f).code_page as i32)
         }
     };
 

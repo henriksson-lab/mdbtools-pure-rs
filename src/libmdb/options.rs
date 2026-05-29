@@ -1,13 +1,12 @@
 //! Translation of `src/libmdb/options.c`
 
 use crate::mdbtools::*;
-use std::os::raw::{c_int, c_ulong};
 
 /// static TLS unsigned long opts;
-static mut opts: c_ulong = 0; // TLS in C
+static mut opts: u64 = 0; // TLS in C
 
 /// static TLS int optset;
-static mut optset: c_int = 0; // TLS in C
+static mut optset: i32 = 0; // TLS in C
 
 /// Rust-format-string replacement for the C `mdb_debug(klass, fmt, ...)`
 /// helper. Emits the formatted message to stderr (with an added trailing
@@ -21,7 +20,7 @@ static mut optset: c_int = 0; // TLS in C
 #[macro_export]
 macro_rules! mdb_debug {
     ($klass:expr, $($arg:tt)*) => {
-        if $crate::libmdb::options::mdb_get_option($klass as std::os::raw::c_ulong) != 0 {
+        if $crate::libmdb::options::mdb_get_option($klass as u64) != 0 {
             eprintln!($($arg)*);
         }
     };
@@ -42,19 +41,19 @@ unsafe fn load_options() {
                 "no_memo" => {
                     eprint!("The 'no_memo' argument was supplied to MDBOPTS environment variable. This argument is deprecated, and has no effect.\n\nTo suppress this warning, run the program again after removing the 'no_memo' argument from the MDBOPTS environment variable.\n");
                 }
-                "debug_like" => opts |= MDB_DEBUG_LIKE as c_ulong,
-                "debug_write" => opts |= MDB_DEBUG_WRITE as c_ulong,
-                "debug_usage" => opts |= MDB_DEBUG_USAGE as c_ulong,
-                "debug_ole" => opts |= MDB_DEBUG_OLE as c_ulong,
-                "debug_row" => opts |= MDB_DEBUG_ROW as c_ulong,
-                "debug_props" => opts |= MDB_DEBUG_PROPS as c_ulong,
+                "debug_like" => opts |= MDB_DEBUG_LIKE as u64,
+                "debug_write" => opts |= MDB_DEBUG_WRITE as u64,
+                "debug_usage" => opts |= MDB_DEBUG_USAGE as u64,
+                "debug_ole" => opts |= MDB_DEBUG_OLE as u64,
+                "debug_row" => opts |= MDB_DEBUG_ROW as u64,
+                "debug_props" => opts |= MDB_DEBUG_PROPS as u64,
                 "debug_all" => {
-                    opts |= MDB_DEBUG_LIKE as c_ulong;
-                    opts |= MDB_DEBUG_WRITE as c_ulong;
-                    opts |= MDB_DEBUG_USAGE as c_ulong;
-                    opts |= MDB_DEBUG_OLE as c_ulong;
-                    opts |= MDB_DEBUG_ROW as c_ulong;
-                    opts |= MDB_DEBUG_PROPS as c_ulong;
+                    opts |= MDB_DEBUG_LIKE as u64;
+                    opts |= MDB_DEBUG_WRITE as u64;
+                    opts |= MDB_DEBUG_USAGE as u64;
+                    opts |= MDB_DEBUG_OLE as u64;
+                    opts |= MDB_DEBUG_ROW as u64;
+                    opts |= MDB_DEBUG_PROPS as u64;
                 }
                 _ => {}
             }
@@ -64,9 +63,9 @@ unsafe fn load_options() {
 }
 
 /// int mdb_get_option(unsigned long optnum)
-pub unsafe fn mdb_get_option(optnum: c_ulong) -> c_int {
+pub unsafe fn mdb_get_option(optnum: u64) -> i32 {
     if optset == 0 {
         load_options();
     }
-    ((opts & optnum) > 0) as c_int
+    ((opts & optnum) > 0) as i32
 }

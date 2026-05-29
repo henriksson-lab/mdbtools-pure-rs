@@ -111,13 +111,13 @@ pub unsafe fn mdb_temp_table_add_col(table: *mut MdbTableDef, col: *mut MdbColum
 /// Should be called after setting up all temp table columns
 pub unsafe fn mdb_temp_columns_end(table: *mut MdbTableDef) {
     let table = &mut *table;
-    let mut start: guint32 = 0;
+    let mut start: u32 = 0;
 
     for i in 0..table.num_cols {
         let col = &mut *g_ptr_array_item::<MdbColumn>(table.columns, i as usize);
         if col.is_fixed != 0 {
             col.fixed_offset = start as i32;
-            start += col.col_size as guint32;
+            start += col.col_size as u32;
         }
     }
 }
