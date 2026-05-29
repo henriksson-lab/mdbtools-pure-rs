@@ -62,7 +62,9 @@ unsafe fn put_bytes(mdb: *mut MdbHandle, start: usize, bytes: &[u8]) {
 #[test]
 fn test_money_known_values() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null());
 
         // (scaled-by-10000 i64 value, expected exact string)
@@ -124,7 +126,9 @@ fn numeric_layout(magnitude: u128, neg: bool) -> [u8; 17] {
 #[test]
 fn test_numeric_known_values() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null());
 
         // (magnitude, neg, scale (unused by impl), prec, expected)
@@ -168,7 +172,9 @@ fn test_numeric_known_values() {
 unsafe fn open_table(mdb: *mut MdbHandle, name: &str) -> *mut MdbTableDef {
     let _ = mdb_read_catalog(mdb, MDB_TABLE);
     let tname = CString::new(name).unwrap();
-    let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE);
+    let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
+        .expect("table not found")
+        .as_ptr();
     assert!(!table.is_null(), "table `{name}` not found");
     assert!(mdb_read_columns(table), "columns for `{name}` not read");
     table
@@ -302,7 +308,9 @@ unsafe fn check_money_column(
 #[test]
 fn test_real_currency_products_unitprice() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null());
         // Northwind Products row 1 (Chai) has UnitPrice 18.0000.
         check_money_column(mdb, "Products", "UnitPrice", Some("18.0000"));
@@ -313,7 +321,9 @@ fn test_real_currency_products_unitprice() {
 #[test]
 fn test_real_currency_orders_freight() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null());
         // Don't pin the exact first Freight value; just enforce format + round-trip.
         check_money_column(mdb, "Orders", "Freight", None);

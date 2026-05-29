@@ -10,6 +10,7 @@ use crate::mdbtools::*;
 use std::io::Write;
 use std::os::raw::{c_char, c_void};
 use std::ptr;
+use std::ptr::NonNull;
 
 /* ------------------------------------------------------------------ */
 /* local glib-ish helpers (now built on top of fakeglib / std)         */
@@ -123,7 +124,7 @@ pub unsafe fn mdb_catalog_entry(cat: &[*mut MdbCatalogEntry], i: usize) -> *mut 
 
 /// Read catalog entries for `objtype` into `mdb.catalog`.
 pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: i32) -> bool {
-    let mut table: *mut MdbTableDef = ptr::null_mut();
+    let mut table: Option<NonNull<MdbTableDef>> = None;
     let mut msysobj = MdbCatalogEntry::default();
     let mut kkd_size_ole: i32 = 0;
 
@@ -166,14 +167,15 @@ pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: i32) -> bool {
 
     'cleanup: loop {
         table = mdb_read_table(ptr::addr_of_mut!(msysobj));
-        if table.is_null() {
+        let Some(table_ptr) = table else {
             let n = msysobj.name_str();
             eprintln!("Unable to read table {}", n);
             mdb_free_catalog(mdb);
             break 'cleanup;
-        }
+        };
+        let table_raw = table_ptr.as_ptr();
 
-        if !mdb_read_columns(table) {
+        if !mdb_read_columns(table_raw) {
             let n = msysobj.name_str();
             eprintln!("Unable to read columns of table {}", n);
             mdb_free_catalog(mdb);
@@ -181,25 +183,25 @@ pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: i32) -> bool {
         }
 
         if mdb_bind_column_by_name(
-            table,
+            table_raw,
             c"Id".as_ptr() as *mut c_char,
             obj_id.as_mut_ptr().cast::<c_void>(),
             ptr::null_mut(),
         ) == -1
             || mdb_bind_column_by_name(
-                table,
+                table_raw,
                 c"Name".as_ptr() as *mut c_char,
                 obj_name.as_mut_ptr().cast::<c_void>(),
                 ptr::null_mut(),
             ) == -1
             || mdb_bind_column_by_name(
-                table,
+                table_raw,
                 c"Type".as_ptr() as *mut c_char,
                 obj_type.as_mut_ptr().cast::<c_void>(),
                 ptr::null_mut(),
             ) == -1
             || mdb_bind_column_by_name(
-                table,
+                table_raw,
                 c"Flags".as_ptr() as *mut c_char,
                 obj_flags.as_mut_ptr().cast::<c_void>(),
                 ptr::null_mut(),
@@ -209,13 +211,13 @@ pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: i32) -> bool {
             eprintln!(
                 "Unable to bind columns from table {} ({} columns found)",
                 n,
-                (*table).num_cols
+                (*table_raw).num_cols
             );
             mdb_free_catalog(mdb);
             break 'cleanup;
         }
         let i = mdb_bind_column_by_name(
-            table,
+            table_raw,
             c"LvProp".as_ptr() as *mut c_char,
             obj_props.as_mut_ptr().cast::<c_void>(),
             ptr::addr_of_mut!(kkd_size_ole),
@@ -226,11 +228,11 @@ pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: i32) -> bool {
             mdb_free_catalog(mdb);
             break 'cleanup;
         }
-        let col_props = mdb_column(&(*table).columns, (i - 1) as usize);
+        let col_props = mdb_column(&(*table_raw).columns, (i - 1) as usize);
 
-        mdb_rewind_table(table);
+        mdb_rewind_table(table_raw);
 
-        while mdb_fetch_row(table) != 0 {
+        while mdb_fetch_row(table_raw) != 0 {
             let type_ = c_atoi_bytes(nul_terminated_bytes(&obj_type));
             if objtype == MDB_ANY || type_ == objtype {
                 //fprintf(stderr, "obj_id: %10ld objtype: %-3d (0x%04x) obj_name: %s\n",
@@ -267,26 +269,26 @@ pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: i32) -> bool {
     }
 
     // cleanup:
-    if !table.is_null() {
-        mdb_free_tabledef(table);
+    if let Some(table) = table {
+        mdb_free_tabledef(table.as_ptr());
     }
 
     true
 }
 
-/// MdbCatalogEntry *mdb_get_catalogentry_by_name(MdbHandle *mdb, const c_char* name)
+/// Find a catalog entry by name.
 pub unsafe fn mdb_get_catalogentry_by_name(
     mdb: *mut MdbHandle,
     name: *const c_char,
-) -> *mut MdbCatalogEntry {
+) -> Option<NonNull<MdbCatalogEntry>> {
     let mdb_ref = &*mdb;
     for i in 0..mdb_ref.num_catalog {
         let entry = mdb_catalog_entry(&mdb_ref.catalog, i as usize);
         if ascii_str_eq_ignore_case((*entry).name().to_bytes(), c_str_bytes(name)) {
-            return entry;
+            return NonNull::new(entry);
         }
     }
-    ptr::null_mut()
+    None
 }
 
 /// void mdb_dump_catalog(MdbHandle *mdb, FILE *outfile, int obj_type)

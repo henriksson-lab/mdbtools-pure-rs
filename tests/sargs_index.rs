@@ -248,12 +248,16 @@ unsafe fn find_col(table: *mut MdbTableDef, name: &str) -> *mut MdbColumn {
 #[test]
 fn test_sarg_filter_country_germany() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null());
         let _ = mdb_read_catalog(mdb, MDB_TABLE);
 
         let tname = CString::new("Customers").unwrap();
-        let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE);
+        let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
+            .expect("table not found")
+            .as_ptr();
         assert!(!table.is_null());
         let _ = mdb_read_columns(table);
         let ncols = (*table).num_cols as usize;
@@ -344,12 +348,16 @@ fn test_sarg_filter_country_germany() {
 #[test]
 fn test_money_unitprice_stringifies() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null());
         let _ = mdb_read_catalog(mdb, MDB_TABLE);
 
         let tname = CString::new("Products").unwrap();
-        let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE);
+        let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
+            .expect("table not found")
+            .as_ptr();
         assert!(!table.is_null());
         let _ = mdb_read_columns(table);
         let ncols = (*table).num_cols as usize;

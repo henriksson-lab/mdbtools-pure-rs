@@ -61,8 +61,9 @@ unsafe fn open_table(
     for i in 0..catalog.len() {
         let entry = catalog[i];
         if (*entry).name_str() == name {
-            let table = mdb_read_table(entry);
-            assert!(!table.is_null(), "read_table failed for `{name}`");
+            let table = mdb_read_table(entry)
+                .unwrap_or_else(|| panic!("read_table failed for `{name}`"))
+                .as_ptr();
             assert!(mdb_read_columns(table), "read_columns failed for `{name}`");
             return table;
         }
@@ -86,7 +87,9 @@ unsafe fn typestr(col: *mut MdbColumn) -> String {
 #[test]
 fn test_per_backend_type_mapping() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null());
         assert!(mdb_read_catalog(mdb, MDB_TABLE));
         let catalog = &(*mdb).catalog;
@@ -362,7 +365,9 @@ fn test_print_col_text_quoting() {
 #[test]
 fn test_normalise_and_replace() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null());
         let _ = mdb_read_catalog(mdb, MDB_TABLE);
 

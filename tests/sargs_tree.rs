@@ -253,11 +253,15 @@ impl TextField {
 #[test]
 fn test_sargs_and_or_not_trees() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null());
         let _ = mdb_read_catalog(mdb, MDB_TABLE);
         let tname = CString::new("Customers").unwrap();
-        let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE);
+        let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
+            .expect("table not found")
+            .as_ptr();
         assert!(!table.is_null());
         let _ = mdb_read_columns(table);
 
@@ -357,11 +361,15 @@ fn test_end_to_end_and_filter() {
     unsafe {
         // Build the tree wired to a freshly opened table (its columns must be the
         // ones the fetch sees), then fetch through that same table inline.
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null());
         let _ = mdb_read_catalog(mdb, MDB_TABLE);
         let tname = CString::new("Customers").unwrap();
-        let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE);
+        let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
+            .expect("table not found")
+            .as_ptr();
         assert!(!table.is_null());
         let _ = mdb_read_columns(table);
         let ncols = (*table).num_cols as usize;
@@ -428,10 +436,14 @@ fn test_end_to_end_or_filter_is_union() {
         // Count Germany-only and France-only via two single-leaf trees, then the
         // OR tree, and assert |OR| == |Germany| + |France| (disjoint countries).
         let count_country = |want: &str| -> usize {
-            let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+            let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+                .expect("mdb_open failed")
+                .as_ptr();
             let _ = mdb_read_catalog(mdb, MDB_TABLE);
             let tname = CString::new("Customers").unwrap();
-            let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE);
+            let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
+                .expect("table not found")
+                .as_ptr();
             let _ = mdb_read_columns(table);
             let country = find_col(table, "Country");
             let mut leaf = mk_str(MDB_EQUAL, want);
@@ -448,10 +460,14 @@ fn test_end_to_end_or_filter_is_union() {
         assert!(germany > 0 && france > 0);
 
         // OR tree fetched against its own table.
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         let _ = mdb_read_catalog(mdb, MDB_TABLE);
         let tname = CString::new("Customers").unwrap();
-        let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE);
+        let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
+            .expect("table not found")
+            .as_ptr();
         let _ = mdb_read_columns(table);
         let ncols = (*table).num_cols as usize;
         let country = find_col(table, "Country");
@@ -605,11 +621,15 @@ fn test_walk_tree_visits_all_nodes() {
 #[test]
 fn test_find_indexable_sargs_adds_to_indexed_column() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null());
         let _ = mdb_read_catalog(mdb, MDB_TABLE);
         let tname = CString::new("Customers").unwrap();
-        let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE);
+        let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
+            .expect("table not found")
+            .as_ptr();
         assert!(!table.is_null());
         let _ = mdb_read_columns(table);
 

@@ -231,8 +231,9 @@ fn test_open_buffer_reads_catalog() {
             data.as_mut_ptr() as *mut c_void,
             len,
             MdbFileFlags::MDB_NOFLAGS,
-        );
-        assert!(!mdb.is_null(), "mdb_open_buffer returned NULL");
+        )
+        .expect("mdb_open_buffer returned NULL")
+        .as_ptr();
         assert!(!(*mdb).f.is_null());
         assert_eq!((*(*mdb).f).jet_version, MDB_VER_JET3 as guint32);
 
@@ -256,7 +257,9 @@ fn test_open_buffer_reads_catalog() {
 #[test]
 fn test_clone_handle_independent_and_shared_state() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null());
         // populate the original's catalog so the clone copies entries.
         let names_orig = catalog_table_names(mdb);
@@ -336,7 +339,9 @@ fn test_clone_handle_independent_and_shared_state() {
 #[test]
 fn test_swap_pgbuf_exchanges_buffers() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null());
 
         // Find two pages with different content. Page 0 (db header) differs from

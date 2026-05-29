@@ -50,7 +50,7 @@ unsafe fn run_query(sql: *mut MdbSQL, query: &str) -> (Vec<String>, Vec<Vec<Stri
     let q = CString::new(query).unwrap();
     let res = mdb_sql_run_query(sql, q.as_ptr());
     assert!(
-        !res.is_null(),
+        res.is_some(),
         "query failed: `{query}` err=`{}`",
         cstr(mdb_sql_last_error(sql))
     );
@@ -63,7 +63,8 @@ unsafe fn run_query(sql: *mut MdbSQL, query: &str) -> (Vec<String>, Vec<Vec<Stri
     }
 
     let mut rows = Vec::new();
-    while mdb_sql_fetch_row(sql, (*sql).cur_table) != 0 {
+    let cur_table = (*sql).cur_table.expect("cur_table").as_ptr();
+    while mdb_sql_fetch_row(sql, cur_table) != 0 {
         let mut row = Vec::new();
         for j in 0..ncols {
             let buf = (&(*sql).bound_values)[j as usize];
@@ -83,7 +84,7 @@ unsafe fn assert_query_fails(sql: *mut MdbSQL, query: &str) {
     let q = CString::new(query).unwrap();
     let res = mdb_sql_run_query(sql, q.as_ptr());
     assert!(
-        res.is_null(),
+        res.is_none(),
         "query should have failed but did not: `{query}`"
     );
     assert_ne!(
@@ -97,7 +98,9 @@ unsafe fn assert_query_fails(sql: *mut MdbSQL, query: &str) {
 unsafe fn open() -> *mut MdbSQL {
     let sql = mdb_sql_init();
     assert!(!sql.is_null());
-    let h = mdb_sql_open(sql, db_path_c().as_ptr() as *mut c_char);
+    let h = mdb_sql_open(sql, db_path_c().as_ptr() as *mut c_char)
+        .expect("mdb_sql_open failed")
+        .as_ptr();
     assert!(!h.is_null(), "mdb_sql_open failed");
     sql
 }
@@ -632,7 +635,7 @@ fn test_malformed_queries_fail() {
         // unknown column should fail at mdb_sql_select
         let q = CString::new("select NoSuchColumn from Customers").unwrap();
         let res = mdb_sql_run_query(sql, q.as_ptr());
-        assert!(res.is_null(), "selecting a nonexistent column should fail");
+        assert!(res.is_none(), "selecting a nonexistent column should fail");
         assert_ne!(mdb_sql_has_error(sql), 0);
         mdb_sql_reset(sql);
         mdb_sql_exit(sql);

@@ -97,7 +97,9 @@ fn type_name(t: c_int) -> &'static str {
 #[test]
 fn test_accdb_all_user_tables() {
     unsafe {
-        let mdb = mdb_open(accdb_path_c().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(accdb_path_c().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null(), "failed to open .accdb");
 
         assert!(
@@ -114,8 +116,9 @@ fn test_accdb_all_user_tables() {
                 continue;
             }
             let name = (*entry).name_str().into_owned();
-            let table = mdb_read_table(entry);
-            assert!(!table.is_null(), "read_table failed for `{name}`");
+            let table = mdb_read_table(entry)
+                .unwrap_or_else(|| panic!("read_table failed for `{name}`"))
+                .as_ptr();
             assert!(mdb_read_columns(table), "read_columns failed for `{name}`");
             let ncols = (*table).num_cols;
             assert!(ncols > 0, "user table `{name}` has zero columns");
@@ -149,13 +152,17 @@ fn test_accdb_all_user_tables() {
 #[test]
 fn test_accdb_asset_items_table() {
     unsafe {
-        let mdb = mdb_open(accdb_path_c().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(accdb_path_c().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null());
         // Populate catalog (mdb_read_table_by_name relies on it).
         let _ = mdb_read_catalog(mdb, MDB_TABLE);
 
         let tname = CString::new("Asset Items").unwrap();
-        let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE);
+        let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
+            .expect("table not found")
+            .as_ptr();
         assert!(!table.is_null(), "mdb_read_table_by_name(Asset Items) NULL");
 
         assert!(mdb_read_columns(table), "mdb_read_columns returned NULL");
@@ -225,11 +232,15 @@ fn test_accdb_asset_items_table() {
 fn test_accdb_sql() {
     unsafe {
         // First, gather the ground truth via the direct-read path.
-        let mdb = mdb_open(accdb_path_c().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(accdb_path_c().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null());
         let _ = mdb_read_catalog(mdb, MDB_TABLE);
         let tname = CString::new("Asset Items").unwrap();
-        let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE);
+        let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
+            .expect("table not found")
+            .as_ptr();
         assert!(!table.is_null());
         assert!(mdb_read_columns(table));
         let cols = &(*table).columns;
@@ -245,7 +256,9 @@ fn test_accdb_sql() {
         // Now drive the SQL engine.
         let sql = mdb_sql_init();
         assert!(!sql.is_null());
-        let h = mdb_sql_open(sql, accdb_path_c().as_ptr() as *mut c_char);
+        let h = mdb_sql_open(sql, accdb_path_c().as_ptr() as *mut c_char)
+            .expect("mdb_sql_open failed")
+            .as_ptr();
         assert!(!h.is_null(), "mdb_sql_open failed on .accdb");
 
         // select * from [Asset Items] -- bracketed name with a space.
@@ -313,7 +326,9 @@ fn test_accdb_sql() {
 #[test]
 fn test_accdb_version_and_unicode() {
     unsafe {
-        let mdb = mdb_open(accdb_path_c().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(accdb_path_c().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null());
         assert!(!(*mdb).f.is_null(), "MdbFile is NULL");
         let ver = (*(*mdb).f).jet_version;
@@ -354,7 +369,7 @@ unsafe fn run_query(sql: *mut MdbSQL, query: &str) -> (Vec<String>, Vec<Vec<Stri
     let q = CString::new(query).unwrap();
     let res = mdb_sql_run_query(sql, q.as_ptr());
     assert!(
-        !res.is_null(),
+        res.is_some(),
         "query failed: `{query}` err=`{}`",
         cstr(mdb_sql_last_error(sql))
     );
@@ -367,7 +382,8 @@ unsafe fn run_query(sql: *mut MdbSQL, query: &str) -> (Vec<String>, Vec<Vec<Stri
     }
 
     let mut rows = Vec::new();
-    while mdb_fetch_row((*sql).cur_table) != 0 {
+    let cur_table = (*sql).cur_table.expect("cur_table").as_ptr();
+    while mdb_fetch_row(cur_table) != 0 {
         let mut row = Vec::new();
         for j in 0..ncols {
             let buf = (&(*sql).bound_values)[j as usize];

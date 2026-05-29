@@ -87,7 +87,9 @@ fn test_objtype_strings() {
 #[test]
 fn test_read_catalog_any_vs_tables() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null(), "mdb_open returned NULL");
 
         // --- MDB_ANY: all objects ---
@@ -206,7 +208,9 @@ fn test_read_catalog_any_vs_tables() {
 #[test]
 fn test_get_catalogentry_by_name() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null());
         // Populate with tables only. mdb_get_catalogentry_by_name returns the
         // first by-name match regardless of type (matching the C), and Northwind
@@ -216,8 +220,9 @@ fn test_get_catalogentry_by_name() {
         assert!(mdb_read_catalog(mdb, MDB_TABLE));
 
         let cust = CString::new("Customers").unwrap();
-        let entry = mdb_get_catalogentry_by_name(mdb, cust.as_ptr() as *const c_char);
-        assert!(!entry.is_null(), "Customers not found by name");
+        let entry = mdb_get_catalogentry_by_name(mdb, cust.as_ptr() as *const c_char)
+            .expect("Customers not found by name")
+            .as_ptr();
         assert_eq!(
             (*entry).name_str(),
             "Customers",
@@ -232,7 +237,7 @@ fn test_get_catalogentry_by_name() {
         // case-insensitive lookup (g_ascii_strcasecmp).
         let lower = CString::new("customers").unwrap();
         let entry_lc = mdb_get_catalogentry_by_name(mdb, lower.as_ptr() as *const c_char);
-        assert!(!entry_lc.is_null(), "case-insensitive lookup failed");
+        let entry_lc = entry_lc.expect("case-insensitive lookup failed").as_ptr();
         assert_eq!(
             entry_lc, entry,
             "case-insensitive lookup returned a different entry"
@@ -241,7 +246,7 @@ fn test_get_catalogentry_by_name() {
         // bogus name -> NULL.
         let bogus = CString::new("ThisTableDoesNotExist_xyzzy").unwrap();
         let none = mdb_get_catalogentry_by_name(mdb, bogus.as_ptr() as *const c_char);
-        assert!(none.is_null(), "bogus name should return NULL");
+        assert!(none.is_none(), "bogus name should return NULL");
 
         mdb_close(mdb);
     }

@@ -66,11 +66,15 @@ fn db_path() -> CString {
 
 /// Open nwind, read the named table (after populating the catalog) and its columns.
 unsafe fn open_table(name: &str) -> (*mut MdbHandle, *mut MdbTableDef) {
-    let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+    let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        .expect("mdb_open failed")
+        .as_ptr();
     assert!(!mdb.is_null(), "mdb_open returned NULL");
     let _ = mdb_read_catalog(mdb, MDB_TABLE);
     let tname = CString::new(name).unwrap();
-    let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE);
+    let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
+        .expect("table not found")
+        .as_ptr();
     assert!(
         !table.is_null(),
         "mdb_read_table_by_name({name}) returned NULL"
@@ -186,7 +190,9 @@ fn test_stats_counts_page_reads() {
 fn test_dump_stats_without_collection_is_noop() {
     let _io = io_guard();
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null());
         assert!(
             (*mdb).stats.is_null(),

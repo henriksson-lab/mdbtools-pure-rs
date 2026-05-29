@@ -40,11 +40,15 @@ unsafe fn cstr(p: *const c_char) -> String {
 
 /// Open db, read catalog, read a table by name with its columns + indices.
 unsafe fn open_table(name: &str) -> (*mut MdbHandle, *mut MdbTableDef) {
-    let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+    let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        .expect("mdb_open failed")
+        .as_ptr();
     assert!(!mdb.is_null(), "mdb_open failed");
     let _ = mdb_read_catalog(mdb, MDB_TABLE);
     let tname = CString::new(name).unwrap();
-    let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE);
+    let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
+        .expect("table not found")
+        .as_ptr();
     assert!(!table.is_null(), "table {name} not found");
     let _ = mdb_read_columns(table);
     mdb_read_indices(table);

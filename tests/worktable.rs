@@ -35,7 +35,9 @@ unsafe fn cstr(p: *const c_char) -> String {
 
 unsafe fn open_handle() -> *mut MdbHandle {
     let path = db_path_c();
-    let mdb = mdb_open(path.as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+    let mdb = mdb_open(path.as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        .expect("mdb_open failed")
+        .as_ptr();
     assert!(!mdb.is_null(), "mdb_open returned NULL");
     mdb
 }
@@ -239,13 +241,15 @@ fn test_sql_list_tables() {
     unsafe {
         let sql = mdb_sql_init();
         assert!(!sql.is_null());
-        let h = mdb_sql_open(sql, db_path_c().as_ptr() as *mut c_char);
+        let h = mdb_sql_open(sql, db_path_c().as_ptr() as *mut c_char)
+            .expect("mdb_sql_open failed")
+            .as_ptr();
         assert!(!h.is_null(), "mdb_sql_open failed");
 
         let q = CString::new("list tables").unwrap();
         let res = mdb_sql_run_query(sql, q.as_ptr());
         assert!(
-            !res.is_null(),
+            res.is_some(),
             "list tables failed: {}",
             cstr(mdb_sql_last_error(sql))
         );
@@ -260,7 +264,8 @@ fn test_sql_list_tables() {
         );
 
         let mut names = Vec::new();
-        while mdb_fetch_row((*sql).cur_table) != 0 {
+        let cur_table = (*sql).cur_table.expect("cur_table").as_ptr();
+        while mdb_fetch_row(cur_table) != 0 {
             let buf = (&(*sql).bound_values)[0];
             names.push(cstr(buf));
             if names.len() >= 1000 {
@@ -286,13 +291,15 @@ fn test_sql_describe_table() {
     unsafe {
         let sql = mdb_sql_init();
         assert!(!sql.is_null());
-        let h = mdb_sql_open(sql, db_path_c().as_ptr() as *mut c_char);
+        let h = mdb_sql_open(sql, db_path_c().as_ptr() as *mut c_char)
+            .expect("mdb_sql_open failed")
+            .as_ptr();
         assert!(!h.is_null(), "mdb_sql_open failed");
 
         let q = CString::new("describe table Customers").unwrap();
         let res = mdb_sql_run_query(sql, q.as_ptr());
         assert!(
-            !res.is_null(),
+            res.is_some(),
             "describe table failed: {}",
             cstr(mdb_sql_last_error(sql))
         );
@@ -308,7 +315,8 @@ fn test_sql_describe_table() {
         assert_eq!(colnames, vec!["Column Name", "Type", "Size"]);
 
         let mut rows = Vec::new();
-        while mdb_fetch_row((*sql).cur_table) != 0 {
+        let cur_table = (*sql).cur_table.expect("cur_table").as_ptr();
+        while mdb_fetch_row(cur_table) != 0 {
             let mut row = Vec::new();
             for j in 0..(*sql).num_columns {
                 let buf = (&(*sql).bound_values)[j as usize];

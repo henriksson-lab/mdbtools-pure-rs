@@ -15,6 +15,7 @@ use crate::odbc::mdbodbc::*;
 use crate::sql::mdbsql::*;
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_void};
+use std::ptr::NonNull;
 
 pub const NUM_TYPE_INFO_COLS: usize = 19;
 pub const MAX_TYPE_INFO: usize = 11;
@@ -32,6 +33,14 @@ fn r_strcpy_bytes(dst: &mut [u8], src: &CStr) {
     if n > 0 {
         dst[..n].copy_from_slice(&src_bytes[..n]);
     }
+}
+
+unsafe fn sql_mdb_ptr(sql: *mut MdbSQL) -> Option<*mut MdbHandle> {
+    (*sql).mdb.map(NonNull::as_ptr)
+}
+
+unsafe fn sql_cur_table_ptr(sql: *mut MdbSQL) -> Option<*mut MdbTableDef> {
+    (*sql).cur_table.map(NonNull::as_ptr)
 }
 
 /// FFI-boundary shim: invoke `r_strcpy_bytes` with raw pointers, treating the
@@ -443,8 +452,8 @@ unsafe fn do_connect(hdbc: SQLHDBC, database: *mut c_char) -> SQLRETURN {
     let dbc: &_hdbc = &*(hdbc as *mut _hdbc);
     let sqlconn = dbc.sqlconn;
 
-    if !mdb_sql_open(sqlconn, database).is_null() {
-        let mdb = (*sqlconn).mdb;
+    if let Some(mdb) = mdb_sql_open(sqlconn, database) {
+        let mdb = mdb.as_ptr();
         // ODBC requires ISO format dates, see
         // https://docs.microsoft.com/en-us/sql/relational-databases/native-client-odbc-date-time/datetime-data-type-conversions-odbc?view=sql-server-ver15
         mdb_set_date_fmt(mdb, c"%F %H:%M:%S".as_ptr());
@@ -642,7 +651,10 @@ pub unsafe fn SQLExtendedFetch(
         *rgfRowStatus = SQL_SUCCESS as SQLUSMALLINT; /* what is the row status value? */
     }
 
-    if mdb_fetch_row((*(*stmt).sql).cur_table) != 0 {
+    let Some(cur_table) = sql_cur_table_ptr((*stmt).sql) else {
+        return SQL_NO_DATA_FOUND;
+    };
+    if mdb_fetch_row(cur_table) != 0 {
         let mut final_retval: SQLRETURN = SQL_SUCCESS;
         while !cur.is_null()
             && (final_retval == SQL_SUCCESS || final_retval == SQL_SUCCESS_WITH_INFO)
@@ -888,7 +900,8 @@ pub unsafe fn SQLAllocStmt(hdbc: SQLHDBC, phstmt: *mut SQLHSTMT) -> SQLRETURN {
         s.hdbc = dbc;
         (*dbc).statements.push(stmt);
         s.sql = mdb_sql_init();
-        (*s.sql).mdb = mdb_clone_handle((*(*dbc).sqlconn).mdb);
+        (*s.sql).mdb =
+            sql_mdb_ptr((*dbc).sqlconn).and_then(|mdb| NonNull::new(mdb_clone_handle(mdb)));
     }
 
     *phstmt = stmt as SQLHSTMT;
@@ -1031,7 +1044,9 @@ pub unsafe fn SQLDescribeCol(
         return SQL_ERROR;
     }
     let sqlcol: &MdbSQLColumn = &*sql_ref.columns[(icol - 1) as usize];
-    let table: *mut MdbTableDef = sql_ref.cur_table;
+    let Some(table) = sql_ref.cur_table.map(NonNull::as_ptr) else {
+        return SQL_ERROR;
+    };
     let table_ref: &MdbTableDef = &*table;
     let mut col: *mut MdbColumn = std::ptr::null_mut();
     let mut i: i32 = 0;
@@ -1116,7 +1131,9 @@ pub unsafe fn SQLColAttributes(
 
     /* find the column */
     let sqlcol: &MdbSQLColumn = &*sql_ref.columns[(icol - 1) as usize];
-    let table: *mut MdbTableDef = sql_ref.cur_table;
+    let Some(table) = sql_ref.cur_table.map(NonNull::as_ptr) else {
+        return SQL_ERROR;
+    };
     let table_ref: &MdbTableDef = &*table;
     let mut col: *mut MdbColumn = std::ptr::null_mut();
     let mut i: i32 = 0;
@@ -1305,7 +1322,10 @@ pub unsafe fn SQLFetch(hstmt: SQLHSTMT) -> SQLRETURN {
     if (*sql).limit >= 0 && (*stmt).rows_affected == (*sql).limit {
         return SQL_NO_DATA_FOUND;
     }
-    if mdb_fetch_row((*sql).cur_table) != 0 {
+    let Some(cur_table) = sql_cur_table_ptr(sql) else {
+        return SQL_NO_DATA_FOUND;
+    };
+    if mdb_fetch_row(cur_table) != 0 {
         let mut final_retval: SQLRETURN = SQL_SUCCESS;
         while !cur.is_null()
             && (final_retval == SQL_SUCCESS || final_retval == SQL_SUCCESS_WITH_INFO)
@@ -1533,7 +1553,9 @@ pub unsafe fn SQLColumns(
 ) -> SQLRETURN {
     let stmt = hstmt as *mut _hstmt;
     let sql: *mut MdbSQL = (*stmt).sql;
-    let mdb: *mut MdbHandle = (*sql).mdb;
+    let Some(mdb) = sql_mdb_ptr(sql) else {
+        return SQL_ERROR;
+    };
     let ttable: *mut MdbTableDef;
     let mut fields: [MdbField; 18] = std::array::from_fn(|_| MdbField::default());
     let mut row_buffer: [u8; MDB_PGSIZE] = [0; MDB_PGSIZE];
@@ -1734,12 +1756,12 @@ pub unsafe fn SQLColumns(
                 continue;
             }
         }
-        table = mdb_read_table(entry);
-        if table.is_null() {
+        let Some(table_ptr) = mdb_read_table(entry) else {
             let s = CStr::from_ptr(szTableName as *const c_char).to_string_lossy();
             log_statement_error(stmt, &format!("Could not read table '{}'", s));
             return SQL_ERROR;
-        }
+        };
+        table = table_ptr.as_ptr();
         if !mdb_read_columns(table) {
             let s = CStr::from_ptr(szTableName as *const c_char).to_string_lossy();
             log_statement_error(stmt, &format!("Could not read columns of table '{}'", s));
@@ -1813,7 +1835,7 @@ pub unsafe fn SQLColumns(
         }
         mdb_free_tabledef(table);
     }
-    (*sql).cur_table = ttable;
+    (*sql).cur_table = NonNull::new(ttable);
 
     SQL_SUCCESS
 }
@@ -1840,7 +1862,9 @@ pub unsafe fn SQLGetData(
     TRACE!("SQLGetData");
     let stmt: *mut _hstmt = hstmt as *mut _hstmt;
     let sql: *mut MdbSQL = (*stmt).sql;
-    let mdb: *mut MdbHandle = (*sql).mdb;
+    let Some(mdb) = sql_mdb_ptr(sql) else {
+        return SQL_ERROR;
+    };
     let intValue: i32;
     let mut fCType = fCType;
 
@@ -1851,7 +1875,9 @@ pub unsafe fn SQLGetData(
     }
 
     let sqlcol: &MdbSQLColumn = &*sql_ref.columns[(icol - 1) as usize];
-    let table: *mut MdbTableDef = sql_ref.cur_table;
+    let Some(table) = sql_ref.cur_table.map(NonNull::as_ptr) else {
+        return SQL_ERROR;
+    };
     let table_ref: &MdbTableDef = &*table;
     let mut col: *mut MdbColumn = std::ptr::null_mut();
     let mut i: i32 = 0;
@@ -2581,7 +2607,9 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
     let stmt = hstmt as *mut _hstmt;
     let ttable: *mut MdbTableDef;
     let sql: *mut MdbSQL = (*stmt).sql;
-    let mdb: *mut MdbHandle = (*sql).mdb;
+    let Some(mdb) = sql_mdb_ptr(sql) else {
+        return SQL_ERROR;
+    };
     let mut row_size: i32;
     let mut row_buffer: [u8; MDB_PGSIZE] = [0; MDB_PGSIZE];
     let mut ts0: u32;
@@ -2887,7 +2915,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         mdb_add_row_to_pg(ttable, row_buffer.as_mut_ptr(), row_size);
         (*ttable).num_rows += 1;
     }
-    (*sql).cur_table = ttable;
+    (*sql).cur_table = NonNull::new(ttable);
 
     /* return SQLExecute(hstmt); */
     SQL_SUCCESS
@@ -2972,7 +3000,9 @@ pub unsafe fn SQLTables(
 ) -> SQLRETURN {
     let stmt = hstmt as *mut _hstmt;
     let sql: *mut MdbSQL = (*stmt).sql;
-    let mdb: *mut MdbHandle = (*sql).mdb;
+    let Some(mdb) = sql_mdb_ptr(sql) else {
+        return SQL_ERROR;
+    };
     let ttable: *mut MdbTableDef;
     let mut fields: [MdbField; 5] = std::array::from_fn(|_| MdbField::default());
     let mut entry: *mut MdbCatalogEntry;
@@ -3085,7 +3115,7 @@ pub unsafe fn SQLTables(
         mdb_add_row_to_pg(ttable, row_buffer.as_mut_ptr(), row_size as i32);
         (*ttable).num_rows += 1;
     }
-    (*sql).cur_table = ttable;
+    (*sql).cur_table = NonNull::new(ttable);
 
     SQL_SUCCESS
 }

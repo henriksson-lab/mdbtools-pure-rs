@@ -15,6 +15,7 @@ use crate::mdbtools::*;
 use std::io::Write;
 use std::os::raw::{c_char, c_void};
 use std::ptr;
+use std::ptr::NonNull;
 
 /* ------------------------------------------------------------------ */
 /* local helpers (built on top of fakeglib / std)                     */
@@ -112,8 +113,8 @@ pub unsafe fn mdb_free_tabledef(table: *mut MdbTableDef) {
     drop(Box::from_raw(table));
 }
 
-/// MdbTableDef *mdb_read_table(MdbCatalogEntry *entry)
-pub unsafe fn mdb_read_table(entry: *mut MdbCatalogEntry) -> *mut MdbTableDef {
+/// Read a table definition from a catalog entry.
+pub unsafe fn mdb_read_table(entry: *mut MdbCatalogEntry) -> Option<NonNull<MdbTableDef>> {
     let table: *mut MdbTableDef;
     let entry_ref = &*entry;
     let mdb: *mut MdbHandle = entry_ref.mdb;
@@ -125,7 +126,7 @@ pub unsafe fn mdb_read_table(entry: *mut MdbCatalogEntry) -> *mut MdbTableDef {
 
     if mdb_read_pg(mdb, entry_ref.table_pg) == 0 {
         eprintln!("mdb_read_table: Unable to read page {}", entry_ref.table_pg);
-        return ptr::null_mut();
+        return None;
     }
     if mdb_get_byte(pg_buf, 0) != 0x02u8 {
         eprintln!(
@@ -134,7 +135,7 @@ pub unsafe fn mdb_read_table(entry: *mut MdbCatalogEntry) -> *mut MdbTableDef {
             (*fmt).pg_size as i32,
             mdb_get_byte(pg_buf, 0) as i32,
         );
-        return ptr::null_mut();
+        return None;
     }
     table = mdb_alloc_tabledef(entry);
 
@@ -163,13 +164,13 @@ pub unsafe fn mdb_read_table(entry: *mut MdbCatalogEntry) -> *mut MdbTableDef {
     {
         eprintln!("mdb_read_table: Unable to find page row {}", pg_row);
         mdb_free_tabledef(table);
-        return ptr::null_mut();
+        return None;
     }
     /* First byte of usage_map is the map-type and must always be present */
     if (*table).map_sz < 1 {
         eprintln!("mdb_read_table: invalid map-size: {}", (*table).map_sz);
         mdb_free_tabledef(table);
-        return ptr::null_mut();
+        return None;
     }
     {
         let t = &mut *table;
@@ -204,7 +205,7 @@ pub unsafe fn mdb_read_table(entry: *mut MdbCatalogEntry) -> *mut MdbTableDef {
     {
         eprintln!("mdb_read_table: Unable to find page row {}", pg_row);
         mdb_free_tabledef(table);
-        return ptr::null_mut();
+        return None;
     }
     {
         let t = &mut *table;
@@ -232,15 +233,15 @@ pub unsafe fn mdb_read_table(entry: *mut MdbCatalogEntry) -> *mut MdbTableDef {
         }
     }
 
-    table
+    Some(NonNull::new_unchecked(table))
 }
 
-/// MdbTableDef *mdb_read_table_by_name(MdbHandle *mdb, c_char *table_name, int obj_type)
+/// Read a table definition by table name.
 pub unsafe fn mdb_read_table_by_name(
     mdb: *mut MdbHandle,
     table_name: *mut c_char,
     obj_type: i32,
-) -> *mut MdbTableDef {
+) -> Option<NonNull<MdbTableDef>> {
     mdb_read_catalog(mdb, obj_type);
 
     let mdb_ref = &*mdb;
@@ -251,7 +252,7 @@ pub unsafe fn mdb_read_table_by_name(
         }
     }
 
-    ptr::null_mut()
+    None
 }
 
 /// u32 read_pg_if_32(MdbHandle *mdb, int *cur_pos)
@@ -283,22 +284,22 @@ pub unsafe fn read_pg_if_8(mdb: *mut MdbHandle, cur_pos: *mut i32) -> u8 {
  * page cursor as needed.  In the case that buf in NULL, pages
  * are still advanced and the page cursor is still updated.
  */
-/// void *read_pg_if_n(MdbHandle *mdb, void *buf, int *cur_pos, size_t len)
+/// Read data into `buf`, advancing through chained pages as needed.
 pub unsafe fn read_pg_if_n(
     mdb: *mut MdbHandle,
     buf: *mut c_void,
     cur_pos: *mut i32,
     mut len: usize,
-) -> *mut c_void {
+) -> bool {
     let mut _buf = buf as *mut c_char;
-    let _end = if !buf.is_null() {
-        (buf as *mut c_char).add(len)
+    let end = if !buf.is_null() {
+        Some((buf as *mut c_char).add(len))
     } else {
-        ptr::null_mut()
+        None
     };
 
     if *cur_pos < 0 {
-        return ptr::null_mut();
+        return false;
     }
 
     /* Advance to page which contains the first byte */
@@ -308,7 +309,7 @@ pub unsafe fn read_pg_if_n(
             mdb_get_int32((*mdb).pg_buf.as_mut_ptr() as *mut c_void, 4) as u64,
         ) == 0
         {
-            return ptr::null_mut();
+            return false;
         }
         *cur_pos -= ((*(*mdb).fmt).pg_size - 8) as i32;
     }
@@ -316,8 +317,10 @@ pub unsafe fn read_pg_if_n(
     while *cur_pos as usize + len >= (*(*mdb).fmt).pg_size as usize {
         let piece_len = (*(*mdb).fmt).pg_size as usize - *cur_pos as usize;
         if !_buf.is_null() {
-            if _buf.add(piece_len) > _end {
-                return ptr::null_mut();
+            if let Some(end) = end {
+                if _buf.add(piece_len) > end {
+                    return false;
+                }
             }
             std::ptr::copy_nonoverlapping(
                 (*mdb).pg_buf.as_ptr().add(*cur_pos as usize),
@@ -332,14 +335,16 @@ pub unsafe fn read_pg_if_n(
             mdb_get_int32((*mdb).pg_buf.as_mut_ptr() as *mut c_void, 4) as u64,
         ) == 0
         {
-            return ptr::null_mut();
+            return false;
         }
         *cur_pos = 8;
     }
     /* Copy into buffer from final page */
     if len != 0 && !_buf.is_null() {
-        if _buf.add(len) > _end {
-            return ptr::null_mut();
+        if let Some(end) = end {
+            if _buf.add(len) > end {
+                return false;
+            }
         }
         std::ptr::copy_nonoverlapping(
             (*mdb).pg_buf.as_ptr().add(*cur_pos as usize),
@@ -348,7 +353,7 @@ pub unsafe fn read_pg_if_n(
         );
     }
     *cur_pos += len as i32;
-    _buf as *mut c_void
+    true
 }
 
 /// Index a column list, returning the raw `*mut MdbColumn` element.
@@ -398,14 +403,12 @@ pub unsafe fn mdb_read_columns(table: *mut MdbTableDef) -> bool {
      ** column attributes
      */
     for _i in 0..(*table).num_cols {
-        if read_pg_if_n(
+        if !read_pg_if_n(
             mdb,
             col as *mut c_void,
             ptr::addr_of_mut!(cur_pos),
             fmt.tab_col_entry_size as usize,
-        )
-        .is_null()
-        {
+        ) {
             g_free(col as *mut c_void);
             mdb_free_columns(&mut (*table).columns);
             return false;
@@ -475,14 +478,12 @@ pub unsafe fn mdb_read_columns(table: *mut MdbTableDef) -> bool {
             name_sz = read_pg_if_16(mdb, ptr::addr_of_mut!(cur_pos)) as usize;
         }
         let tmp_buf = g_malloc(name_sz) as *mut c_char;
-        if !read_pg_if_n(
+        if read_pg_if_n(
             mdb,
             tmp_buf as *mut c_void,
             ptr::addr_of_mut!(cur_pos),
             name_sz,
-        )
-        .is_null()
-        {
+        ) {
             let pc = &mut *pcol;
             mdb_unicode2ascii(
                 mdb,
@@ -525,16 +526,15 @@ pub unsafe fn mdb_read_columns(table: *mut MdbTableDef) -> bool {
 /// (The original C wrote unconditionally to `stdout`; the Rust port takes any
 ///  `std::io::Write` for testability.)
 pub unsafe fn mdb_table_dump(entry: *mut MdbCatalogEntry, outfile: &mut dyn Write) {
-    let table: *mut MdbTableDef;
     let mut col: *mut MdbColumn;
     let mut coln: i32;
     let mut idx: *mut MdbIndex;
     let mut pgnum: u32;
 
-    table = mdb_read_table(entry);
-    if table.is_null() {
+    let Some(table) = mdb_read_table(entry) else {
         return;
-    }
+    };
+    let table = table.as_ptr();
 
     let entry_ref = &*entry;
     let _ = writeln!(outfile, "definition page     = {}", entry_ref.table_pg);

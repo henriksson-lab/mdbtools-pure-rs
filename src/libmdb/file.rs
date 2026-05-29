@@ -13,6 +13,7 @@ use crate::mdbtools::*;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::raw::{c_char, c_void};
 use std::ptr;
+use std::ptr::NonNull;
 
 /* ------------------------------------------------------------------ */
 /* local glib-ish helpers not present in fakeglib                      */
@@ -75,8 +76,8 @@ pub static MdbJet3Constants: MdbFormatConstants = MdbFormatConstants {
     tab_row_col_num_offset: 5,
 };
 
-/// static char *mdb_find_file(const char *file_name)
-unsafe fn mdb_find_file(file_name: *const c_char) -> *mut c_char {
+/// Find a database file and return an owned C string path.
+unsafe fn mdb_find_file(file_name: *const c_char) -> Option<NonNull<c_char>> {
     /* Convert the incoming C string to a Path. On unix, paths can be
      * arbitrary bytes (not necessarily UTF-8), so route through OsStr.
      * On non-unix we accept whatever to_str() gives us. */
@@ -94,7 +95,7 @@ unsafe fn mdb_find_file(file_name: *const c_char) -> *mut c_char {
     }
 
     if file_name.is_null() {
-        return ptr::null_mut();
+        return None;
     }
     let candidate = cstr_to_pathbuf(c_str_bytes(file_name));
 
@@ -104,13 +105,13 @@ unsafe fn mdb_find_file(file_name: *const c_char) -> *mut c_char {
         if result.is_null() {
             eprintln!("Can't alloc filename");
         }
-        return result;
+        return NonNull::new(result);
     }
 
     /* Now pull apart $MDBPATH and try those */
     let mdbpath = match std::env::var("MDBPATH") {
         Ok(s) if !s.is_empty() => s,
-        _ => return ptr::null_mut(),
+        _ => return None,
     };
 
     let file_bytes = c_str_bytes(file_name);
@@ -141,14 +142,17 @@ unsafe fn mdb_find_file(file_name: *const c_char) -> *mut c_char {
             let n = combined.len();
             let out = g_malloc0(n + 1) as *mut c_char;
             std::ptr::copy_nonoverlapping(combined.as_ptr(), out as *mut u8, n);
-            return out;
+            return NonNull::new(out);
         }
     }
-    ptr::null_mut()
+    None
 }
 
-/// static MdbHandle *mdb_handle_from_stream(FILE *stream, MdbFileFlags flags)
-unsafe fn mdb_handle_from_stream(stream: *mut MdbStream, flags: MdbFileFlags) -> *mut MdbHandle {
+/// Build an MDB handle from an already-open stream.
+unsafe fn mdb_handle_from_stream(
+    stream: *mut MdbStream,
+    flags: MdbFileFlags,
+) -> Option<NonNull<MdbHandle>> {
     let mdb = Box::into_raw(Box::new(MdbHandle::default()));
     mdb_set_default_backend(mdb, c"access".as_ptr());
     mdb_set_date_fmt(mdb, c"%x %X".as_ptr());
@@ -173,11 +177,11 @@ unsafe fn mdb_handle_from_stream(stream: *mut MdbStream, flags: MdbFileFlags) ->
     if mdb_read_pg(mdb, 0) == 0 {
         // fprintf(stderr,"Couldn't read first page.\n");
         mdb_close(mdb);
-        return ptr::null_mut();
+        return None;
     }
     if (*mdb).pg_buf[0] != 0 {
         mdb_close(mdb);
-        return ptr::null_mut();
+        return None;
     }
     (*(*mdb).f).jet_version = mdb_get_byte((*mdb).pg_buf.as_mut_ptr() as *mut c_void, 0x14) as u32;
     match (*(*mdb).f).jet_version as i32 {
@@ -191,7 +195,7 @@ unsafe fn mdb_handle_from_stream(stream: *mut MdbStream, flags: MdbFileFlags) ->
         _ => {
             eprintln!("Unknown Jet version: {:x}", (*(*mdb).f).jet_version);
             mdb_close(mdb);
-            return ptr::null_mut();
+            return None;
         }
     }
 
@@ -226,7 +230,7 @@ unsafe fn mdb_handle_from_stream(stream: *mut MdbStream, flags: MdbFileFlags) ->
 
     mdb_iconv_init(mdb);
 
-    mdb
+    NonNull::new(mdb)
 }
 
 /// MdbHandle *mdb_open_buffer(void *buffer, size_t len, MdbFileFlags flags)
@@ -239,10 +243,10 @@ pub unsafe fn mdb_open_buffer(
     buffer: *mut c_void,
     len: usize,
     flags: MdbFileFlags,
-) -> *mut MdbHandle {
+) -> Option<NonNull<MdbHandle>> {
     if buffer.is_null() {
         eprintln!("Couldn't open memory buffer");
-        return ptr::null_mut();
+        return None;
     }
     let slice = std::slice::from_raw_parts(buffer as *const u8, len);
     let owned: Box<[u8]> = slice.to_vec().into_boxed_slice();
@@ -250,13 +254,13 @@ pub unsafe fn mdb_open_buffer(
     mdb_handle_from_stream(Box::into_raw(stream), flags)
 }
 
-/// MdbHandle *mdb_open(const char *filename, MdbFileFlags flags)
-pub unsafe fn mdb_open(filename: *const c_char, flags: MdbFileFlags) -> *mut MdbHandle {
-    let filepath = mdb_find_file(filename);
-    if filepath.is_null() {
+/// Open an MDB file from disk.
+pub unsafe fn mdb_open(filename: *const c_char, flags: MdbFileFlags) -> Option<NonNull<MdbHandle>> {
+    let Some(filepath) = mdb_find_file(filename) else {
         eprintln!("File not found");
-        return ptr::null_mut();
-    }
+        return None;
+    };
+    let filepath = filepath.as_ptr();
 
     let path_str = match std::str::from_utf8(c_str_bytes(filepath)) {
         Ok(s) => s.to_owned(),
@@ -268,7 +272,7 @@ pub unsafe fn mdb_open(filename: *const c_char, flags: MdbFileFlags) -> *mut Mdb
                 String::from_utf8_lossy(c_str_bytes(filepath))
             );
             g_free(filepath as *mut c_void);
-            return ptr::null_mut();
+            return None;
         }
     };
 
@@ -287,7 +291,7 @@ pub unsafe fn mdb_open(filename: *const c_char, flags: MdbFileFlags) -> *mut Mdb
         Err(_) => {
             eprintln!("Couldn't open file {}", path_str);
             g_free(filepath as *mut c_void);
-            return ptr::null_mut();
+            return None;
         }
     };
 

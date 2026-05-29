@@ -40,11 +40,15 @@ unsafe fn cstr(p: *const c_char) -> String {
 /// Open Customers (catalog populated as a side effect) and read its columns.
 /// Returns (mdb, table). Caller must `mdb_close(mdb)`.
 unsafe fn open_customers() -> (*mut MdbHandle, *mut MdbTableDef) {
-    let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+    let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        .expect("mdb_open failed")
+        .as_ptr();
     assert!(!mdb.is_null(), "mdb_open(nwind.mdb) returned NULL");
     let _ = mdb_read_catalog(mdb, MDB_TABLE);
     let tname = CString::new("Customers").unwrap();
-    let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE);
+    let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
+        .expect("table not found")
+        .as_ptr();
     assert!(!table.is_null(), "mdb_read_table_by_name(Customers) NULL");
     assert!(mdb_read_columns(table), "mdb_read_columns(Customers) NULL");
     (mdb, table)
@@ -64,9 +68,7 @@ fn test_open_nonexistent_path() {
     unsafe {
         let p = CString::new("/no/such/file/definitely_missing_xyzzy.mdb").unwrap();
         let mdb = mdb_open(p.as_ptr(), MdbFileFlags::MDB_NOFLAGS);
-        assert!(mdb.is_null(), "open of missing file should return NULL");
-        // Closing NULL must also be safe (mdb_close guards against NULL).
-        mdb_close(mdb);
+        assert!(mdb.is_none(), "open of missing file should return NULL");
     }
 }
 
@@ -89,8 +91,7 @@ fn test_open_garbage_and_short_files() {
         // NOTE: With random bytes, pg_buf[0] is almost certainly non-zero, so
         // file.c rejects it at the `pg_buf[0] != 0` check and returns NULL.
         // Observed behavior: returns NULL (no crash).
-        assert!(mdb_g.is_null(), "garbage file should be rejected (NULL)");
-        mdb_close(mdb_g);
+        assert!(mdb_g.is_none(), "garbage file should be rejected (NULL)");
 
         // (b) A too-short file (a few bytes). page 0 read still "succeeds"
         //     because _mdb_read_pg zero-pads short reads; the first byte here
@@ -98,8 +99,7 @@ fn test_open_garbage_and_short_files() {
         let short = vec![0xFFu8, 0x01, 0x02];
         let spath = write_temp("short.bin", &short);
         let mdb_s = mdb_open(spath.as_ptr(), MdbFileFlags::MDB_NOFLAGS);
-        assert!(mdb_s.is_null(), "too-short file should be rejected (NULL)");
-        mdb_close(mdb_s);
+        assert!(mdb_s.is_none(), "too-short file should be rejected (NULL)");
 
         // (c) A file whose first byte IS 0 (passes pg_buf[0] check) but whose
         //     Jet-version byte at 0x14 is bogus -> rejected at the version
@@ -111,10 +111,9 @@ fn test_open_garbage_and_short_files() {
         // NOTE: pg_buf[0]==0 passes the first gate, but version 0x7F is unknown
         // so the version switch returns NULL. Observed: NULL (no crash).
         assert!(
-            mdb_z.is_null(),
+            mdb_z.is_none(),
             "zero file with bogus jet version should be rejected (NULL)"
         );
-        mdb_close(mdb_z);
 
         // cleanup
         for p in [&gpath, &spath, &zpath] {
@@ -136,8 +135,7 @@ fn test_open_buffer_garbage() {
         );
         // NOTE: fmemopen succeeds on a 1-byte buffer; page-0 read is zero-padded
         // to pg_size, but pg_buf[0]=0xAA != 0 -> NULL. Observed: NULL.
-        assert!(mdb_t.is_null(), "1-byte garbage buffer should yield NULL");
-        mdb_close(mdb_t);
+        assert!(mdb_t.is_none(), "1-byte garbage buffer should yield NULL");
 
         // (b) zero-length buffer.
         let mut empty: Vec<u8> = vec![0u8; 1]; // valid (non-dangling) ptr, len 0
@@ -154,17 +152,18 @@ fn test_open_buffer_garbage() {
         // non-NULL) handle rather than NULL. This matches file.c exactly: an
         // all-zeros buffer is indistinguishable from an empty Jet3 header. The
         // robustness guarantee that holds is "no crash, and clean close".
-        if mdb_e.is_null() {
-            eprintln!("zero-len buffer -> NULL (platform fmemopen rejected len 0)");
-        } else {
+        if let Some(mdb_e) = mdb_e {
+            let mdb_e = mdb_e.as_ptr();
             eprintln!("zero-len buffer -> non-NULL handle (all-zero page == empty Jet3)");
             assert_eq!(
                 (*(*mdb_e).f).jet_version,
                 MDB_VER_JET3 as guint32,
                 "zero buffer should be interpreted as Jet3"
             );
+            mdb_close(mdb_e);
+        } else {
+            eprintln!("zero-len buffer -> NULL (platform fmemopen rejected len 0)");
         }
-        mdb_close(mdb_e); // must be clean whether NULL or a handle
 
         // (c) larger garbage buffer
         let mut state: u32 = 0x0BAD_F00D;
@@ -183,12 +182,13 @@ fn test_open_buffer_garbage() {
         // this fixed LCG seed the first byte is non-zero, so file.c rejects it
         // at the `pg_buf[0]!=0` gate and returns NULL. The hard guarantee is
         // no crash + clean close regardless of which validation gate fires.
-        if mdb_g.is_null() {
-            eprintln!("4K garbage buffer -> NULL (rejected, as expected)");
-        } else {
+        if let Some(mdb_g) = mdb_g {
+            let mdb_g = mdb_g.as_ptr();
             eprintln!("4K garbage buffer -> non-NULL handle (passed header gates)");
+            mdb_close(mdb_g);
+        } else {
+            eprintln!("4K garbage buffer -> NULL (rejected, as expected)");
         }
-        mdb_close(mdb_g);
     }
 }
 
@@ -196,13 +196,15 @@ fn test_open_buffer_garbage() {
 #[test]
 fn test_read_table_by_name_bogus() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null());
         let _ = mdb_read_catalog(mdb, MDB_TABLE);
 
         let bogus = CString::new("NoSuchTable_zzz_42").unwrap();
         let t = mdb_read_table_by_name(mdb, bogus.as_ptr() as *mut c_char, MDB_TABLE);
-        assert!(t.is_null(), "bogus table name should return NULL");
+        assert!(t.is_none(), "bogus table name should return NULL");
 
         mdb_close(mdb);
     }
@@ -214,7 +216,9 @@ fn test_read_table_by_name_bogus() {
 #[test]
 fn test_read_table_wrong_objtype() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null());
 
         // "Orders" exists as a table but is requested as a form.
@@ -227,7 +231,7 @@ fn test_read_table_wrong_objtype() {
         // type-mismatch protection is "by filtered catalog", not by per-entry
         // type re-check.) Observed for "Orders": NULL, no crash.
         assert!(
-            t.is_null(),
+            t.is_none(),
             "real table requested as MDB_FORM should not resolve to the table"
         );
 
@@ -410,7 +414,9 @@ fn test_rewind_idempotent() {
 #[test]
 fn test_single_open_close_clean() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null(), "fresh open should succeed");
         assert!(!(*mdb).f.is_null(), "MdbFile should be allocated");
         mdb_close(mdb);

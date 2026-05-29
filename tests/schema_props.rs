@@ -54,7 +54,9 @@ unsafe fn capture_schema(
 #[test]
 fn test_schema_whole_db_default_backend() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null());
         let _ = mdb_read_catalog(mdb, MDB_TABLE);
 
@@ -86,7 +88,9 @@ fn test_schema_whole_db_default_backend() {
 #[test]
 fn test_schema_single_table() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null());
         let _ = mdb_read_catalog(mdb, MDB_TABLE);
 
@@ -118,7 +122,9 @@ fn test_schema_single_table() {
 fn test_schema_backends_differ() {
     unsafe {
         // access (default)
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null());
         let _ = mdb_read_catalog(mdb, MDB_TABLE);
         let tab = CString::new("Customers").unwrap();
@@ -154,7 +160,9 @@ fn test_schema_backends_differ() {
         mdb_close(mdb);
 
         // Bogus backend name must be rejected.
-        let mdb2 = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb2 = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert_eq!(
             mdb_set_default_backend(mdb2, c"nonexistent".as_ptr() as *mut c_char),
             0,
@@ -169,12 +177,16 @@ fn test_schema_backends_differ() {
 #[test]
 fn test_ole_and_memo() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null());
         let _ = mdb_read_catalog(mdb, MDB_TABLE);
 
         let tname = CString::new("Employees").unwrap();
-        let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE);
+        let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
+            .expect("table not found")
+            .as_ptr();
         assert!(!table.is_null(), "Employees table not found");
         assert!(mdb_read_columns(table), "mdb_read_columns failed");
         let cols = &(*table).columns;
@@ -253,12 +265,16 @@ fn test_ole_and_memo() {
 #[test]
 fn test_table_props_lenient() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null());
         let _ = mdb_read_catalog(mdb, MDB_TABLE);
 
         let tname = CString::new("Employees").unwrap();
-        let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE);
+        let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
+            .expect("table not found")
+            .as_ptr();
         assert!(!table.is_null());
         let _ = mdb_read_columns(table);
 

@@ -34,7 +34,9 @@ fn jet4_path() -> CString {
 }
 
 unsafe fn open(path: &CString) -> *mut MdbHandle {
-    let mdb = mdb_open(path.as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+    let mdb = mdb_open(path.as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        .expect("mdb_open failed")
+        .as_ptr();
     assert!(!mdb.is_null(), "mdb_open returned NULL for {:?}", path);
     mdb
 }

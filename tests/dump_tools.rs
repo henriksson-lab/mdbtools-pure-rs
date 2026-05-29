@@ -108,7 +108,9 @@ unsafe fn capture_dump<F: FnOnce(&mut Vec<u8>)>(_tag: &str, f: F) -> String {
 fn test_dump_catalog_table() {
     let _io = io_guard();
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null(), "mdb_open returned NULL");
 
         let out = capture_dump("cat_table", |w| mdb_dump_catalog(mdb, w, MDB_TABLE));
@@ -171,7 +173,9 @@ fn test_dump_catalog_table() {
 fn test_dump_catalog_any() {
     let _io = io_guard();
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null());
 
         let table_out = capture_dump("cat_t", |w| mdb_dump_catalog(mdb, w, MDB_TABLE));
@@ -228,14 +232,17 @@ fn test_dump_catalog_any() {
 fn test_table_dump_customers() {
     let _io = io_guard();
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null());
 
         // Populate the catalog and locate the Customers entry.
         let _ = mdb_read_catalog(mdb, MDB_TABLE);
         let name = CString::new("Customers").unwrap();
-        let entry = mdb_get_catalogentry_by_name(mdb, name.as_ptr());
-        assert!(!entry.is_null(), "Customers catalog entry not found");
+        let entry = mdb_get_catalogentry_by_name(mdb, name.as_ptr())
+            .expect("Customers catalog entry not found")
+            .as_ptr();
 
         let out = capture_dump("tbl_cust", |w| mdb_table_dump(entry, w));
         eprintln!("--- mdb_table_dump(Customers) ---\n{out}");

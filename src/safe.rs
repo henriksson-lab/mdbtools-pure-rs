@@ -224,15 +224,9 @@ impl Db {
         let cpath = CString::new(s)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL byte"))?;
         let raw = unsafe { mdb_open(cpath.as_ptr(), flags) };
-        if raw.is_null() {
-            return Err(io::Error::other(format!(
-                "mdb_open failed for `{}`",
-                p.display()
-            )));
-        }
-        Ok(Db {
-            raw: NonNull::new(raw).expect("mdb_open returned non-null"),
-        })
+        let raw =
+            raw.ok_or_else(|| io::Error::other(format!("mdb_open failed for `{}`", p.display())))?;
+        Ok(Db { raw })
     }
 
     /// Wrap an already-opened raw handle.
@@ -330,7 +324,7 @@ impl Db {
         })?;
         let raw =
             unsafe { mdb_read_table_by_name(self.raw_ptr(), cname.as_ptr().cast_mut(), MDB_TABLE) };
-        let raw = NonNull::new(raw).ok_or_else(|| {
+        let raw = raw.ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotFound, format!("table `{name}` not found"))
         })?;
         if unsafe { !mdb_read_columns(raw.as_ptr()) } {
@@ -956,7 +950,7 @@ impl Sql {
             return Err(io::Error::other("mdb_sql_init returned NULL"));
         }
         let h = unsafe { mdb_sql_open(raw, cpath.as_ptr().cast_mut()) };
-        if h.is_null() {
+        if h.is_none() {
             unsafe { mdb_sql_exit(raw) };
             return Err(io::Error::other(format!(
                 "mdb_sql_open failed for `{}`",
@@ -990,13 +984,13 @@ impl Sql {
             io::Error::new(io::ErrorKind::InvalidInput, "SQL text contains NUL byte")
         })?;
         let res = unsafe { mdb_sql_run_query(self.raw_ptr(), q.as_ptr().cast()) };
-        if res.is_null() {
+        if res.is_none() {
             return Err(io::Error::other("mdb_sql_run_query returned NULL"));
         }
         // After a successful query, sql.cur_table is the result-set table
         // and sql.columns + sql.bound_values describe the bound output
         // buffers.
-        if self.sql().cur_table.is_null() {
+        if self.sql().cur_table.is_none() {
             return Err(io::Error::other("query did not produce a result table"));
         }
         Ok(SqlRows {
@@ -1065,11 +1059,11 @@ impl<'a> SqlRows<'a> {
             return None;
         }
         let cur = self.sql().cur_table;
-        if cur.is_null() {
+        let Some(cur) = cur else {
             self.exhausted = true;
             return None;
-        }
-        let rc = unsafe { mdb_sql_fetch_row(self.sql.as_ptr(), cur) };
+        };
+        let rc = unsafe { mdb_sql_fetch_row(self.sql.as_ptr(), cur.as_ptr()) };
         if rc == 0 {
             self.exhausted = true;
             None

@@ -40,7 +40,9 @@ unsafe fn cstr(p: *const c_char) -> String {
 unsafe fn open_table(mdb: *mut MdbHandle, name: &str) -> *mut MdbTableDef {
     let _ = mdb_read_catalog(mdb, MDB_TABLE);
     let tname = CString::new(name).unwrap();
-    let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE);
+    let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
+        .expect("table not found")
+        .as_ptr();
     assert!(!table.is_null(), "table `{name}` not found");
     assert!(mdb_read_columns(table), "columns for `{name}` not read");
     table
@@ -125,7 +127,9 @@ fn test_col_size_helpers() {
         }
 
         // Cross-check against real Orders columns where we know the type.
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null());
         let table = open_table(mdb, "Orders");
         let ncols = (*table).num_cols as usize;
@@ -168,7 +172,9 @@ fn test_col_size_helpers() {
 fn test_datetime_custom_format() {
     unsafe {
         // --- default format pass ---
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null());
         let table = open_table(mdb, "Orders");
         let od = col_index(table, "OrderDate").expect("OrderDate column");
@@ -196,7 +202,9 @@ fn test_datetime_custom_format() {
         mdb_close(mdb);
 
         // --- custom %Y-%m-%d pass on a fresh handle ---
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null());
         mdb_set_date_fmt(mdb, c"%Y-%m-%d".as_ptr());
         let table = open_table(mdb, "Orders");
@@ -254,7 +262,9 @@ fn test_datetime_custom_format() {
 fn test_boolean_format() {
     unsafe {
         // Collect WORD renderings.
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null());
         mdb_set_boolean_fmt_words(mdb);
         let table = open_table(mdb, "Products");
@@ -289,7 +299,9 @@ fn test_boolean_format() {
         }
 
         // Collect NUMBER renderings on a fresh handle.
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null());
         mdb_set_boolean_fmt_numbers(mdb);
         let table = open_table(mdb, "Products");
@@ -340,7 +352,9 @@ fn test_boolean_format() {
 fn test_ole_chunked_equals_full() {
     unsafe {
         // ---- full read ----
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null());
         let table = open_table(mdb, "Employees");
         let pi = col_index(table, "Photo").expect("Photo column");
@@ -365,7 +379,9 @@ fn test_ole_chunked_equals_full() {
         mdb_close(mdb);
 
         // ---- chunked read on a fresh handle / fresh fetch ----
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null());
         let table = open_table(mdb, "Employees");
         let pi = col_index(table, "Photo").unwrap();
@@ -425,7 +441,9 @@ fn test_ole_chunked_equals_full() {
 #[test]
 fn test_find_pg_row_in_page() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null());
         let table = open_table(mdb, "Employees");
         let pi = col_index(table, "Photo").unwrap();

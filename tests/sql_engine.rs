@@ -46,7 +46,9 @@ unsafe fn cstr(p: *const c_char) -> String {
 unsafe fn open() -> *mut MdbSQL {
     let sql = mdb_sql_init();
     assert!(!sql.is_null());
-    let h = mdb_sql_open(sql, db_path_c().as_ptr() as *mut c_char);
+    let h = mdb_sql_open(sql, db_path_c().as_ptr() as *mut c_char)
+        .expect("mdb_sql_open failed")
+        .as_ptr();
     assert!(!h.is_null(), "mdb_sql_open failed");
     sql
 }
@@ -69,7 +71,9 @@ unsafe fn eval(sql: *mut MdbSQL, a: &str, op: i32, b: &str) -> i32 {
         rc, 0,
         "mdb_sql_eval_expr({a:?},{op},{b:?}) returned error rc={rc}"
     );
-    let node = mdb_sql_pop_node(sql);
+    let node = mdb_sql_pop_node(sql)
+        .expect("eval_expr pushed no node")
+        .as_ptr();
     assert!(
         !node.is_null(),
         "eval_expr pushed no node for ({a:?},{op},{b:?})"
@@ -299,14 +303,15 @@ fn test_limit_caps_fetch() {
         // (the path that enforces LIMIT).
         let q = CString::new("select CustomerID from Customers").unwrap();
         let res = mdb_sql_run_query(sql, q.as_ptr());
-        assert!(!res.is_null());
+        assert!(res.is_some());
 
         let five = CString::new("5").unwrap();
         assert_eq!(mdb_sql_add_limit(sql, five.as_ptr() as *mut c_char, 0), 0);
         assert_eq!(mdb_sql_get_limit(sql), 5);
 
         let mut n = 0;
-        while mdb_sql_fetch_row(sql, (*sql).cur_table) != 0 {
+        let cur_table = (*sql).cur_table.expect("cur_table").as_ptr();
+        while mdb_sql_fetch_row(sql, cur_table) != 0 {
             n += 1;
             if n > 100 {
                 break;
@@ -317,9 +322,10 @@ fn test_limit_caps_fetch() {
 
         // Without a limit, the same query yields all 91 rows via the raw path.
         let res = mdb_sql_run_query(sql, q.as_ptr());
-        assert!(!res.is_null());
+        assert!(res.is_some());
         let mut all = 0;
-        while mdb_fetch_row((*sql).cur_table) != 0 {
+        let cur_table = (*sql).cur_table.expect("cur_table").as_ptr();
+        while mdb_fetch_row(cur_table) != 0 {
             all += 1;
             if all > 1000 {
                 break;
@@ -350,7 +356,7 @@ fn test_programmatic_build_all_columns() {
             "select should not error: {}",
             cstr(mdb_sql_last_error(sql))
         );
-        assert!(!(*sql).cur_table.is_null(), "cur_table should be set");
+        assert!((*sql).cur_table.is_some(), "cur_table should be set");
 
         // Customers has 11 columns; all_columns should populate them.
         assert_eq!(
@@ -362,7 +368,8 @@ fn test_programmatic_build_all_columns() {
         // Bind and fetch -> 91 rows, matching the run_query path.
         assert_ne!(mdb_sql_bind_all(sql), -1, "bind_all should succeed");
         let mut n = 0;
-        while mdb_fetch_row((*sql).cur_table) != 0 {
+        let cur_table = (*sql).cur_table.expect("cur_table").as_ptr();
+        while mdb_fetch_row(cur_table) != 0 {
             n += 1;
             if n > 1000 {
                 break;
@@ -398,8 +405,8 @@ fn test_programmatic_build_specific_columns() {
         assert_eq!((*sql).num_columns, 2);
 
         // Bind the two columns explicitly and read the first row.
-        let mut buf1 = vec![0u8; (*(*sql).mdb).bind_size as usize];
-        let mut buf2 = vec![0u8; (*(*sql).mdb).bind_size as usize];
+        let mut buf1 = vec![0u8; (*(*sql).mdb.expect("mdb").as_ptr()).bind_size as usize];
+        let mut buf2 = vec![0u8; (*(*sql).mdb.expect("mdb").as_ptr()).bind_size as usize];
         assert_ne!(
             mdb_sql_bind_column(
                 sql,
@@ -422,7 +429,8 @@ fn test_programmatic_build_specific_columns() {
         let mut n = 0;
         let mut first_id = String::new();
         let mut first_city = String::new();
-        while mdb_fetch_row((*sql).cur_table) != 0 {
+        let cur_table = (*sql).cur_table.expect("cur_table").as_ptr();
+        while mdb_fetch_row(cur_table) != 0 {
             if n == 0 {
                 first_id = cstr(buf1.as_ptr() as *const c_char);
                 first_city = cstr(buf2.as_ptr() as *const c_char);
@@ -448,9 +456,10 @@ fn test_programmatic_matches_run_query() {
         let sql = open();
         let q = CString::new("select * from Customers").unwrap();
         let res = mdb_sql_run_query(sql, q.as_ptr());
-        assert!(!res.is_null());
+        assert!(res.is_some());
         let mut rq = 0;
-        while mdb_fetch_row((*sql).cur_table) != 0 {
+        let cur_table = (*sql).cur_table.expect("cur_table").as_ptr();
+        while mdb_fetch_row(cur_table) != 0 {
             rq += 1;
             if rq > 1000 {
                 break;
@@ -467,7 +476,8 @@ fn test_programmatic_matches_run_query() {
         mdb_sql_select(sql);
         mdb_sql_bind_all(sql);
         let mut pb = 0;
-        while mdb_fetch_row((*sql).cur_table) != 0 {
+        let cur_table = (*sql).cur_table.expect("cur_table").as_ptr();
+        while mdb_fetch_row(cur_table) != 0 {
             pb += 1;
             if pb > 1000 {
                 break;
@@ -523,7 +533,7 @@ fn test_error_state_nonexistent_column() {
 
         let q = CString::new("select CustomerID from Customers").unwrap();
         let res = mdb_sql_run_query(sql, q.as_ptr());
-        assert!(!res.is_null(), "valid query after error should succeed");
+        assert!(res.is_some(), "valid query after error should succeed");
         assert_eq!(
             mdb_sql_has_error(sql),
             0,

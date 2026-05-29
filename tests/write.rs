@@ -75,11 +75,15 @@ unsafe fn open_table(
     flags: MdbFileFlags,
     tname: &str,
 ) -> (*mut MdbHandle, *mut MdbTableDef) {
-    let mdb = mdb_open(cstr_path(path).as_ptr(), flags);
+    let mdb = mdb_open(cstr_path(path).as_ptr(), flags)
+        .expect("mdb_open failed")
+        .as_ptr();
     assert!(!mdb.is_null(), "mdb_open({:?}) returned NULL", path);
     let _ = mdb_read_catalog(mdb, MDB_TABLE);
     let tn = cstr(tname);
-    let table = mdb_read_table_by_name(mdb, tn.as_ptr() as *mut c_char, MDB_TABLE);
+    let table = mdb_read_table_by_name(mdb, tn.as_ptr() as *mut c_char, MDB_TABLE)
+        .expect("table not found")
+        .as_ptr();
     assert!(!table.is_null(), "mdb_read_table_by_name({tname}) NULL");
     let _ = mdb_read_columns(table);
     let _ = mdb_read_indices(table);

@@ -15,6 +15,7 @@ use crate::libmdb::write::*;
 use crate::mdbtools::*;
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_void};
+use std::ptr::NonNull;
 
 /* ------------------------------------------------------------------ */
 /* local glib-ish helpers not present in fakeglib                      */
@@ -143,18 +144,18 @@ fn mdb_is_relational_op(x: i32) -> bool {
 /// typedef struct MdbSQL { ... } MdbSQL;
 #[repr(C)]
 pub struct MdbSQL {
-    pub mdb: *mut MdbHandle,
+    pub mdb: Option<NonNull<MdbHandle>>,
     pub all_columns: i32,
     pub sel_count: i32,
     pub num_columns: u32,
     pub columns: Vec<*mut MdbSQLColumn>,
     pub num_tables: u32,
     pub tables: Vec<*mut MdbSQLTable>,
-    pub cur_table: *mut MdbTableDef,
-    pub sarg_tree: *mut MdbSargNode,
+    pub cur_table: Option<NonNull<MdbTableDef>>,
+    pub sarg_tree: Option<NonNull<MdbSargNode>>,
     pub sarg_stack: Vec<*mut MdbSargNode>,
     pub bound_values: Vec<*mut c_char>,
-    pub kludge_ttable_pg: *mut u8,
+    pub kludge_ttable_pg: Option<NonNull<u8>>,
     pub max_rows: i64,
     pub error_msg: [u8; 1024],
     pub limit: i32,
@@ -274,18 +275,18 @@ pub(crate) unsafe fn mdb_sql_set_error(sql: *mut MdbSQL, msg: &str) {
 /// MdbSQL *mdb_sql_init()
 pub unsafe fn mdb_sql_init() -> *mut MdbSQL {
     let sql = Box::into_raw(Box::new(MdbSQL {
-        mdb: std::ptr::null_mut(),
+        mdb: None,
         all_columns: 0,
         sel_count: 0,
         num_columns: 0,
         columns: Vec::new(),
         num_tables: 0,
         tables: Vec::new(),
-        cur_table: std::ptr::null_mut(),
-        sarg_tree: std::ptr::null_mut(),
+        cur_table: None,
+        sarg_tree: None,
         sarg_stack: Vec::new(),
         bound_values: Vec::new(),
-        kludge_ttable_pg: std::ptr::null_mut(),
+        kludge_ttable_pg: None,
         max_rows: -1,
         error_msg: [0; 1024],
         limit: -1,
@@ -294,7 +295,7 @@ pub unsafe fn mdb_sql_init() -> *mut MdbSQL {
     }));
     {
         let s: &mut MdbSQL = &mut *sql;
-        s.sarg_tree = std::ptr::null_mut();
+        s.sarg_tree = None;
         s.max_rows = -1;
         s.limit = -1;
         s.limit_percent = 0;
@@ -303,13 +304,16 @@ pub unsafe fn mdb_sql_init() -> *mut MdbSQL {
     sql
 }
 
-/// MdbSQL* mdb_sql_run_query (MdbSQL* sql, const c_char* querystr)
-pub unsafe fn mdb_sql_run_query(sql: *mut MdbSQL, querystr: *const c_char) -> *mut MdbSQL {
+/// Parse and run a SQL query, returning the SQL handle on success.
+pub unsafe fn mdb_sql_run_query(
+    sql: *mut MdbSQL,
+    querystr: *const c_char,
+) -> Option<NonNull<MdbSQL>> {
     if sql.is_null() {
-        return std::ptr::null_mut();
+        return None;
     }
     if querystr.is_null() {
-        return std::ptr::null_mut();
+        return None;
     }
 
     {
@@ -327,10 +331,10 @@ pub unsafe fn mdb_sql_run_query(sql: *mut MdbSQL, querystr: *const c_char) -> *m
             ),
         );
         mdb_sql_reset(sql);
-        return std::ptr::null_mut();
+        return None;
     }
 
-    if (*sql).cur_table.is_null() {
+    if (*sql).cur_table.is_none() {
         /* Invalid column name? (should get caught by mdb_sql_select,
          * but it appeared to happen anyway with 0.5) */
         mdb_sql_set_error(
@@ -340,7 +344,7 @@ pub unsafe fn mdb_sql_run_query(sql: *mut MdbSQL, querystr: *const c_char) -> *m
                 String::from_utf8_lossy(c_str_bytes(querystr))
             ),
         );
-        return std::ptr::null_mut();
+        return None;
     }
 
     if mdb_sql_bind_all(sql) == -1 {
@@ -351,10 +355,10 @@ pub unsafe fn mdb_sql_run_query(sql: *mut MdbSQL, querystr: *const c_char) -> *m
                 String::from_utf8_lossy(c_str_bytes(querystr))
             ),
         );
-        return std::ptr::null_mut();
+        return None;
     }
 
-    sql
+    NonNull::new(sql)
 }
 
 /// void mdb_sql_set_maxrow(MdbSQL *sql, int maxrow)
@@ -380,10 +384,9 @@ unsafe fn mdb_sql_free_tables(tables: &mut Vec<*mut MdbSQLTable>) {
 /// static void mdb_sql_free(MdbSQL *sql)
 unsafe fn mdb_sql_free(sql: *mut MdbSQL) {
     /* Free MdbTableDef structures	*/
-    if !(*sql).cur_table.is_null() {
-        mdb_index_scan_free((*sql).cur_table);
-        mdb_free_tabledef((*sql).cur_table);
-        (*sql).cur_table = std::ptr::null_mut();
+    if let Some(cur_table) = (*sql).cur_table.take() {
+        mdb_index_scan_free(cur_table.as_ptr());
+        mdb_free_tabledef(cur_table.as_ptr());
     }
 
     /* Free MdbSQLColumns and MdbSQLTables */
@@ -391,9 +394,8 @@ unsafe fn mdb_sql_free(sql: *mut MdbSQL) {
     mdb_sql_free_tables(&mut (*sql).tables);
 
     /* Free sargs */
-    if !(*sql).sarg_tree.is_null() {
-        mdb_sql_free_tree((*sql).sarg_tree);
-        (*sql).sarg_tree = std::ptr::null_mut();
+    if let Some(sarg_tree) = (*sql).sarg_tree.take() {
+        mdb_sql_free_tree(sarg_tree.as_ptr());
     }
 
     (*sql).sarg_stack.clear();
@@ -407,24 +409,23 @@ unsafe fn mdb_sql_free(sql: *mut MdbSQL) {
 
 /// void mdb_sql_close(MdbSQL *sql)
 pub unsafe fn mdb_sql_close(sql: *mut MdbSQL) {
-    if !(*sql).mdb.is_null() {
-        mdb_close((*sql).mdb);
-        (*sql).mdb = std::ptr::null_mut();
+    if let Some(mdb) = (*sql).mdb.take() {
+        mdb_close(mdb.as_ptr());
     } else {
         mdb_sql_set_error(sql, "Not connected.");
     }
 }
 
-/// MdbHandle *mdb_sql_open(MdbSQL *sql, char *db_name)
-pub unsafe fn mdb_sql_open(sql: *mut MdbSQL, db_name: *mut c_char) -> *mut MdbHandle {
+/// Open a database for a SQL session.
+pub unsafe fn mdb_sql_open(sql: *mut MdbSQL, db_name: *mut c_char) -> Option<NonNull<MdbHandle>> {
     (*sql).mdb = mdb_open(db_name, MdbFileFlags::MDB_NOFLAGS);
     let has_mdb_suffix = c_str_bytes(db_name).windows(4).any(|w| w == b".mdb");
-    if (*sql).mdb.is_null() && !has_mdb_suffix {
+    if (*sql).mdb.is_none() && !has_mdb_suffix {
         let tmpstr = g_strconcat(db_name, &[c".mdb".as_ptr(), std::ptr::null()]);
         (*sql).mdb = mdb_open(tmpstr, MdbFileFlags::MDB_NOFLAGS);
         g_free(tmpstr as *mut c_void);
     }
-    if (*sql).mdb.is_null() {
+    if (*sql).mdb.is_none() {
         mdb_sql_set_error(
             sql,
             &format!(
@@ -463,27 +464,27 @@ pub unsafe fn mdb_sql_push_node(sql: *mut MdbSQL, node: *mut MdbSargNode) {
      * Tree builds from bottom to top, so we should be left with
      * the correct tree root when done
      */
-    s.sarg_tree = node;
+    s.sarg_tree = NonNull::new(node);
 }
 
-/// MdbSargNode *mdb_sql_pop_node(MdbSQL *sql)
-pub unsafe fn mdb_sql_pop_node(sql: *mut MdbSQL) -> *mut MdbSargNode {
+/// Pop the oldest pending sarg node from the parser stack.
+pub unsafe fn mdb_sql_pop_node(sql: *mut MdbSQL) -> Option<NonNull<MdbSargNode>> {
     let s: &mut MdbSQL = &mut *sql;
     if s.sarg_stack.is_empty() {
-        std::ptr::null_mut()
+        None
     } else {
-        s.sarg_stack.remove(0)
+        NonNull::new(s.sarg_stack.remove(0))
     }
 }
 
 /// void mdb_sql_add_not(MdbSQL *sql)
 pub unsafe fn mdb_sql_add_not(sql: *mut MdbSQL) {
-    let left: *mut MdbSargNode = mdb_sql_pop_node(sql);
-    if left.is_null() {
+    let Some(left) = mdb_sql_pop_node(sql) else {
         mdb_sql_set_error(sql, "parse error near 'NOT'");
         mdb_sql_reset(sql);
         return;
-    }
+    };
+    let left = left.as_ptr();
     let node = mdb_sql_alloc_node();
     {
         let n: &mut MdbSargNode = &mut *node;
@@ -495,13 +496,13 @@ pub unsafe fn mdb_sql_add_not(sql: *mut MdbSQL) {
 
 /// void mdb_sql_add_or(MdbSQL *sql)
 pub unsafe fn mdb_sql_add_or(sql: *mut MdbSQL) {
-    let left: *mut MdbSargNode = mdb_sql_pop_node(sql);
-    let right: *mut MdbSargNode = mdb_sql_pop_node(sql);
-    if left.is_null() || right.is_null() {
+    let (Some(left), Some(right)) = (mdb_sql_pop_node(sql), mdb_sql_pop_node(sql)) else {
         mdb_sql_set_error(sql, "parse error near 'OR'");
         mdb_sql_reset(sql);
         return;
-    }
+    };
+    let left = left.as_ptr();
+    let right = right.as_ptr();
     let node = mdb_sql_alloc_node();
     {
         let n: &mut MdbSargNode = &mut *node;
@@ -514,13 +515,13 @@ pub unsafe fn mdb_sql_add_or(sql: *mut MdbSQL) {
 
 /// void mdb_sql_add_and(MdbSQL *sql)
 pub unsafe fn mdb_sql_add_and(sql: *mut MdbSQL) {
-    let left: *mut MdbSargNode = mdb_sql_pop_node(sql);
-    let right: *mut MdbSargNode = mdb_sql_pop_node(sql);
-    if left.is_null() || right.is_null() {
+    let (Some(left), Some(right)) = (mdb_sql_pop_node(sql), mdb_sql_pop_node(sql)) else {
         mdb_sql_set_error(sql, "parse error near 'AND'");
         mdb_sql_reset(sql);
         return;
-    }
+    };
+    let left = left.as_ptr();
+    let right = right.as_ptr();
     let node = mdb_sql_alloc_node();
     {
         let n: &mut MdbSargNode = &mut *node;
@@ -1079,8 +1080,8 @@ pub unsafe fn mdb_sql_dump(sql: *mut MdbSQL) {
 /// void mdb_sql_exit(MdbSQL *sql)
 pub unsafe fn mdb_sql_exit(sql: *mut MdbSQL) {
     mdb_sql_free(sql);
-    if !(*sql).mdb.is_null() {
-        mdb_close((*sql).mdb);
+    if let Some(mdb) = (*sql).mdb.take() {
+        mdb_close(mdb.as_ptr());
     }
 
     /* Cleanup the SQL engine object */
@@ -1151,15 +1152,15 @@ fn print_value_bytes(v: &[u8], sz: i32, first: i32) {
 
 /// void mdb_sql_listtables(MdbSQL *sql)
 pub unsafe fn mdb_sql_listtables(sql: *mut MdbSQL) {
-    let mdb: *mut MdbHandle = (*sql).mdb;
+    let Some(mdb) = (*sql).mdb else {
+        mdb_sql_set_error(sql, "You must connect to a database first");
+        return;
+    };
+    let mdb = mdb.as_ptr();
     let mut fields: [MdbField; 1] = std::array::from_fn(|_| MdbField::default());
     let mut row_buffer: [u8; MDB_PGSIZE] = [0; MDB_PGSIZE];
     let mut tmpstr: [u8; 100] = [0; 100];
 
-    if mdb.is_null() {
-        mdb_sql_set_error(sql, "You must connect to a database first");
-        return;
-    }
     mdb_read_catalog(mdb, MDB_TABLE);
 
     let ttable: *mut MdbTableDef =
@@ -1201,7 +1202,7 @@ pub unsafe fn mdb_sql_listtables(sql: *mut MdbSQL) {
             (*ttable).num_rows += 1;
         }
     }
-    (*sql).cur_table = ttable;
+    (*sql).cur_table = NonNull::new(ttable);
 }
 
 /// int mdb_sql_add_temp_col(MdbSQL *sql, MdbTableDef *ttable, int col_num, char *name, int col_type, int col_size, int is_fixed)
@@ -1227,7 +1228,11 @@ pub unsafe fn mdb_sql_add_temp_col(
 
 /// void mdb_sql_describe_table(MdbSQL *sql)
 pub unsafe fn mdb_sql_describe_table(sql: *mut MdbSQL) {
-    let mdb: *mut MdbHandle = (*sql).mdb;
+    let Some(mdb) = (*sql).mdb else {
+        mdb_sql_set_error(sql, "You must connect to a database first");
+        return;
+    };
+    let mdb = mdb.as_ptr();
     let mut fields: [MdbField; 3] = std::array::from_fn(|_| MdbField::default());
     let mut tmpstr: [u8; 256] = [0; 256];
     let mut row_buffer: [u8; MDB_PGSIZE] = [0; MDB_PGSIZE];
@@ -1235,17 +1240,11 @@ pub unsafe fn mdb_sql_describe_table(sql: *mut MdbSQL) {
     let mut col_type: [u8; 100] = [0; 100];
     let mut col_size: [u8; 100] = [0; 100];
 
-    if mdb.is_null() {
-        mdb_sql_set_error(sql, "You must connect to a database first");
-        return;
-    }
-
     let sql_tab: &MdbSQLTable = &*(&(*sql).tables)[0];
 
-    let table: *mut MdbTableDef = with_nul_mut(sql_tab.name_bytes(), |name| {
+    let Some(table) = with_nul_mut(sql_tab.name_bytes(), |name| {
         mdb_read_table_by_name(mdb, name, MDB_TABLE)
-    });
-    if table.is_null() {
+    }) else {
         mdb_sql_set_error(
             sql,
             &format!("{} is not a table in this database", sql_tab.name_string()),
@@ -1253,7 +1252,8 @@ pub unsafe fn mdb_sql_describe_table(sql: *mut MdbSQL) {
         /* the column and table names are no good now */
         mdb_sql_reset(sql);
         return;
-    }
+    };
+    let table = table.as_ptr();
 
     if !mdb_read_columns(table) {
         mdb_sql_set_error(
@@ -1373,23 +1373,29 @@ pub unsafe fn mdb_sql_describe_table(sql: *mut MdbSQL) {
 
     /* the column and table names are no good now */
     //mdb_sql_reset(sql);
-    (*sql).cur_table = ttable;
+    (*sql).cur_table = NonNull::new(ttable);
 }
 
-/// MdbColumn *mdb_sql_find_colbyname(MdbTableDef *table, char *name)
-pub unsafe fn mdb_sql_find_colbyname(table: *mut MdbTableDef, name: *mut c_char) -> *mut MdbColumn {
+/// Find a column in `table` by case-insensitive name.
+pub unsafe fn mdb_sql_find_colbyname(
+    table: *mut MdbTableDef,
+    name: *mut c_char,
+) -> Option<NonNull<MdbColumn>> {
     mdb_sql_find_colbyname_bytes(table, cstr_bytes(name))
 }
 
-unsafe fn mdb_sql_find_colbyname_bytes(table: *mut MdbTableDef, name: &[u8]) -> *mut MdbColumn {
+unsafe fn mdb_sql_find_colbyname_bytes(
+    table: *mut MdbTableDef,
+    name: &[u8],
+) -> Option<NonNull<MdbColumn>> {
     let t: &MdbTableDef = &*table;
     for i in 0..t.num_cols {
         let col = mdb_column(&t.columns, i as usize);
         if (*col).name().to_bytes().eq_ignore_ascii_case(name) {
-            return col;
+            return NonNull::new(col);
         }
     }
-    std::ptr::null_mut()
+    None
 }
 
 /// Resolve a sarg node's parent name to a table column.
@@ -1408,8 +1414,8 @@ pub unsafe fn mdb_sql_find_sargcol(node: *mut MdbSargNode, data: *mut c_void) ->
         return 0;
     };
 
-    let col: *mut MdbColumn = mdb_sql_find_colbyname_bytes(table, parent);
-    if !col.is_null() {
+    if let Some(col) = mdb_sql_find_colbyname_bytes(table, parent) {
+        let col = col.as_ptr();
         n.col = col;
         /* Do conversion to required target value type.
          * Plain integers are UNIX timestamps for backwards compatibility of parser
@@ -1439,27 +1445,25 @@ unsafe extern "C" fn mdb_find_indexable_sargs_cb(node: *mut MdbSargNode, data: *
 
 /// void mdb_sql_select(MdbSQL *sql)
 pub unsafe fn mdb_sql_select(sql: *mut MdbSQL) {
-    let mdb: *mut MdbHandle = (*sql).mdb;
+    let Some(mdb) = (*sql).mdb else {
+        mdb_sql_set_error(sql, "You must connect to a database first");
+        return;
+    };
+    let mdb = mdb.as_ptr();
     let table: *mut MdbTableDef;
     let sql_tab: *mut MdbSQLTable;
     let mut col: *mut MdbColumn;
     let mut sqlcol: *mut MdbSQLColumn;
     let mut found: i32 = 0;
 
-    if mdb.is_null() {
-        mdb_sql_set_error(sql, "You must connect to a database first");
-        return;
-    }
-
     if (*sql).num_tables == 0 {
         return;
     }
     sql_tab = (&(*sql).tables)[0];
 
-    table = with_nul_mut((*sql_tab).name_bytes(), |name| {
+    let Some(table_ptr) = with_nul_mut((*sql_tab).name_bytes(), |name| {
         mdb_read_table_by_name(mdb, name, MDB_TABLE)
-    });
-    if table.is_null() {
+    }) else {
         mdb_sql_set_error(
             sql,
             &format!(
@@ -1470,7 +1474,8 @@ pub unsafe fn mdb_sql_select(sql: *mut MdbSQL) {
         /* the column and table names are no good now */
         mdb_sql_reset(sql);
         return;
-    }
+    };
+    table = table_ptr.as_ptr();
     if !mdb_read_columns(table) {
         mdb_sql_set_error(
             sql,
@@ -1484,7 +1489,7 @@ pub unsafe fn mdb_sql_select(sql: *mut MdbSQL) {
         return;
     }
 
-    if (*sql).sel_count != 0 && (*sql).sarg_tree.is_null() {
+    if (*sql).sel_count != 0 && (*sql).sarg_tree.is_none() {
         let ttable: *mut MdbTableDef =
             mdb_create_temp_table(mdb, c"#count".as_ptr() as *mut c_char);
         let mut tmpstr: [u8; 32] = [0; 32];
@@ -1528,7 +1533,7 @@ pub unsafe fn mdb_sql_select(sql: *mut MdbSQL) {
         row_size = mdb_pack_row(ttable, row_buffer.as_mut_ptr(), 1, fields.as_mut_ptr()) as i32;
         mdb_add_row_to_pg(ttable, row_buffer.as_mut_ptr(), row_size);
         (*ttable).num_rows += 1;
-        (*sql).cur_table = ttable;
+        (*sql).cur_table = NonNull::new(ttable);
         mdb_free_tabledef(table);
         return;
     }
@@ -1572,14 +1577,15 @@ pub unsafe fn mdb_sql_select(sql: *mut MdbSQL) {
     /*
      * resolve column names to MdbColumn structs
      */
-    if !(*sql).sarg_tree.is_null() {
+    if let Some(sarg_tree) = (*sql).sarg_tree {
+        let sarg_tree = sarg_tree.as_ptr();
         mdb_sql_walk_tree(
-            (*sql).sarg_tree,
+            sarg_tree,
             Some(mdb_sql_find_sargcol_cb),
             table as *mut c_void,
         );
         mdb_sql_walk_tree(
-            (*sql).sarg_tree,
+            sarg_tree,
             Some(mdb_find_indexable_sargs_cb),
             std::ptr::null_mut(),
         );
@@ -1588,10 +1594,12 @@ pub unsafe fn mdb_sql_select(sql: *mut MdbSQL) {
      * move the sarg_tree.
      * XXX - this won't work when we implement joins
      */
-    (*table).sarg_tree = (*sql).sarg_tree;
-    (*sql).sarg_tree = std::ptr::null_mut();
+    (*table).sarg_tree = (*sql)
+        .sarg_tree
+        .take()
+        .map_or(std::ptr::null_mut(), |s| s.as_ptr());
 
-    (*sql).cur_table = table;
+    (*sql).cur_table = NonNull::new(table);
     mdb_index_scan_init(mdb, table);
 
     /* We know how many rows there are, so convert limit percentage
@@ -1618,15 +1626,21 @@ pub unsafe fn mdb_sql_bind_column(
 
     /* sql columns are traditionally 1 based, so decrement colnum */
     let sqlcol = &*s.columns[(colnum - 1) as usize];
+    let Some(cur_table) = s.cur_table else {
+        return -1;
+    };
     with_nul_mut(sqlcol.name_bytes(), |name| {
-        mdb_bind_column_by_name(s.cur_table, name, varaddr, len_ptr)
+        mdb_bind_column_by_name(cur_table.as_ptr(), name, varaddr, len_ptr)
     })
 }
 
 /// int mdb_sql_bind_all(MdbSQL *sql)
 pub unsafe fn mdb_sql_bind_all(sql: *mut MdbSQL) -> i32 {
+    let Some(mdb) = (*sql).mdb else {
+        return -1;
+    };
     for i in 0..(*sql).num_columns {
-        let bound_value = g_malloc0((*(*sql).mdb).bind_size);
+        let bound_value = g_malloc0((*mdb.as_ptr()).bind_size);
         (*sql).bound_values.push(bound_value as *mut c_char);
         if mdb_sql_bind_column(sql, (i + 1) as i32, bound_value, std::ptr::null_mut()) == -1 {
             mdb_sql_unbind_all(sql);
@@ -1664,7 +1678,10 @@ pub unsafe fn mdb_sql_fetch_row(sql: *mut MdbSQL, table: *mut MdbTableDef) -> i3
 pub unsafe fn mdb_sql_dump_results(sql: *mut MdbSQL) {
     let num_columns = (*sql).num_columns;
     let columns = &(*sql).columns;
-    let cur_table = (*sql).cur_table;
+    let Some(cur_table) = (*sql).cur_table else {
+        return;
+    };
+    let cur_table = cur_table.as_ptr();
     let bound_values = &(*sql).bound_values;
 
     /* print header */

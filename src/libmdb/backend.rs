@@ -1628,8 +1628,14 @@ unsafe fn mdb_get_relationships(
     }
 
     if (*mdb).relationships_table.is_null() {
-        (*mdb).relationships_table =
-            mdb_read_table_by_name(mdb, c"MSysRelationships".as_ptr() as *mut c_char, MDB_TABLE);
+        (*mdb).relationships_table = match mdb_read_table_by_name(
+            mdb,
+            c"MSysRelationships".as_ptr() as *mut c_char,
+            MDB_TABLE,
+        ) {
+            Some(table) => table.as_ptr(),
+            None => ptr::null_mut(),
+        };
         if (*mdb).relationships_table.is_null() || (*(*mdb).relationships_table).num_rows == 0 {
             eprintln!("No MSysRelationships");
             return ptr::null_mut();
@@ -1943,12 +1949,12 @@ unsafe fn generate_table_schema(
     );
     let _ = write!(outfile, " (\n");
 
-    let table = mdb_read_table(entry);
-    if table.is_null() {
+    let Some(table) = mdb_read_table(entry) else {
         let name_s = entry_ref.name_str();
         eprintln!("Error: Table {} does not exist", name_s);
         return;
-    }
+    };
+    let table = table.as_ptr();
 
     /* get the columns */
     mdb_read_columns(table);

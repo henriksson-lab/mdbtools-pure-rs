@@ -64,7 +64,9 @@ unsafe fn read_all_rows(table: *mut MdbTableDef, cap: usize) -> Vec<Vec<String>>
 #[test]
 fn test_all_user_tables_parse() {
     unsafe {
-        let mdb = mdb_open(path_c("nwind.mdb").as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(path_c("nwind.mdb").as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null());
         assert!(mdb_read_catalog(mdb, MDB_TABLE));
         let catalog = &(*mdb).catalog;
@@ -76,8 +78,9 @@ fn test_all_user_tables_parse() {
                 continue;
             }
             let name = (*entry).name_str().into_owned();
-            let table = mdb_read_table(entry);
-            assert!(!table.is_null(), "read_table failed for `{name}`");
+            let table = mdb_read_table(entry)
+                .unwrap_or_else(|| panic!("read_table failed for `{name}`"))
+                .as_ptr();
             assert!(mdb_read_columns(table), "read_columns failed for `{name}`");
             let ncols = (*table).num_cols;
             assert!(ncols > 0, "table `{name}` has no columns");
@@ -102,12 +105,16 @@ fn test_all_user_tables_parse() {
 #[test]
 fn test_read_indices() {
     unsafe {
-        let mdb = mdb_open(path_c("nwind.mdb").as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(path_c("nwind.mdb").as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null());
         let _ = mdb_read_catalog(mdb, MDB_TABLE);
 
         let tname = CString::new("Customers").unwrap();
-        let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE);
+        let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
+            .expect("table not found")
+            .as_ptr();
         assert!(!table.is_null());
         let _ = mdb_read_columns(table);
 
@@ -134,12 +141,16 @@ fn test_read_indices() {
 #[test]
 fn test_datatype_conversion() {
     unsafe {
-        let mdb = mdb_open(path_c("nwind.mdb").as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(path_c("nwind.mdb").as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed")
+            .as_ptr();
         assert!(!mdb.is_null());
         let _ = mdb_read_catalog(mdb, MDB_TABLE);
 
         let tname = CString::new("Orders").unwrap();
-        let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE);
+        let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
+            .expect("table not found")
+            .as_ptr();
         assert!(!table.is_null());
         let _ = mdb_read_columns(table);
         let cols = &(*table).columns;
@@ -177,7 +188,9 @@ fn test_accdb_format() {
         let mdb = mdb_open(
             path_c("ASampleDatabase.accdb").as_ptr(),
             MdbFileFlags::MDB_NOFLAGS,
-        );
+        )
+        .expect("mdb_open failed")
+        .as_ptr();
         assert!(!mdb.is_null(), "failed to open .accdb");
         let ver = (*(*mdb).f).jet_version;
         eprintln!("accdb jet_version = {ver}");
@@ -196,8 +209,9 @@ fn test_accdb_format() {
                 continue;
             }
             let name = (*entry).name_str().into_owned();
-            let table = mdb_read_table(entry);
-            assert!(!table.is_null(), "read_table failed for accdb `{name}`");
+            let table = mdb_read_table(entry)
+                .unwrap_or_else(|| panic!("read_table failed for accdb `{name}`"))
+                .as_ptr();
             assert!(mdb_read_columns(table));
             eprintln!("accdb table `{name}`: {} cols", (*table).num_cols);
             let _ = read_all_rows(table, 3);

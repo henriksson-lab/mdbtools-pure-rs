@@ -168,7 +168,10 @@ unsafe fn do_set_cmd(sql: *mut MdbSQL, s: &[u8], options: &mut SqlOutputOptions)
             println!("Usage: set stats [on|off]");
             return;
         };
-        let sql_mdb = (*sql).mdb;
+        let Some(sql_mdb) = (*sql).mdb.map(std::ptr::NonNull::as_ptr) else {
+            println!("No database connected");
+            return;
+        };
         if level2 == b"on" {
             mdb_stats_on(sql_mdb);
         } else if level2 == b"off" {
@@ -232,7 +235,10 @@ unsafe fn run_query(
     mdb_sql_run_query(sql, query.as_ptr().cast::<c_char>());
     if mdb_sql_has_error(sql) == 0 {
         if options.showplan {
-            table = (*sql).cur_table;
+            let Some(cur_table) = (*sql).cur_table.map(std::ptr::NonNull::as_ptr) else {
+                return;
+            };
+            table = cur_table;
             let table_ref: &MdbTableDef = &*table;
             if !table_ref.sarg_tree.is_null() {
                 mdb_sql_dump_node(table_ref.sarg_tree, 0);
@@ -326,7 +332,9 @@ unsafe fn dump_results(
         b"\t".to_vec()
     };
     let columns = sql_columns(sql);
-    let cur_table = (*sql).cur_table;
+    let Some(cur_table) = (*sql).cur_table.map(std::ptr::NonNull::as_ptr) else {
+        return;
+    };
 
     if options.headers {
         for (idx, &sqlcol) in columns.iter().enumerate() {
@@ -355,7 +363,9 @@ unsafe fn dump_results(
 
 /// void dump_results_pp(FILE *out, MdbSQL *sql)
 unsafe fn dump_results_pp(out: &mut dyn Write, sql: *mut MdbSQL, options: &SqlOutputOptions) {
-    let cur_table = (*sql).cur_table;
+    let Some(cur_table) = (*sql).cur_table.map(std::ptr::NonNull::as_ptr) else {
+        return;
+    };
     let columns = sql_columns(sql);
 
     /* print header */
