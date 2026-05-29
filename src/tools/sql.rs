@@ -3,7 +3,7 @@
 //! Interactive SQL shell / batch SQL runner. Reads SQL from stdin (or a file
 //! via `-i`), executing on a line equal to `go` or on a `;` terminator.
 
-use std::ffi::{CStr, CString};
+use std::ffi::CString;
 use std::fs::File;
 use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
 use std::os::raw::{c_char, c_ulong, c_void};
@@ -12,7 +12,7 @@ use crate::libmdb::fakeglib::*;
 use crate::libmdb::stats::*;
 use crate::mdbtools::*;
 use crate::sql::mdbsql::*;
-use crate::tools::util::{cstr_bytes, cstr_len, cstring_ptr_or_null, GPtrArrayIter, StrtokState};
+use crate::tools::util::{cstr_bytes, cstr_len, cstring_ptr_or_null, GPtrArrayIter};
 
 /// MDB_FULL_VERSION "@PACKAGE@ v@VERSION@"
 const MDB_FULL_VERSION: &str = "mdbtools v1.0.1";
@@ -72,30 +72,10 @@ pub struct Args {
     file: Option<String>,
 }
 
-/// strncmp(a,b,n) == 0 — compare up to n bytes, stopping early on NUL in a.
-/// Returns false if a or b is shorter than n bytes.
-fn cstr_eq_n(a: &[u8], b: &[u8], n: usize) -> bool {
-    if a.len() < n || b.len() < n {
-        return false;
-    }
-    for i in 0..n {
-        let ca = a[i];
-        let cb = b[i];
-        if ca != cb {
-            return false;
-        }
-        if ca == 0 {
-            return true;
-        }
-    }
-    true
-}
-
 /// Find the offset of the trailing `;` (after trimming trailing whitespace)
 /// in a NUL-terminated buffer. Returns None if absent.
 fn find_sql_terminator(s: &[u8]) -> Option<usize> {
-    // length up to NUL
-    let len = s.iter().position(|&b| b == 0).unwrap_or(s.len());
+    let len = s.len();
     if len == 0 {
         return None;
     }
@@ -116,38 +96,29 @@ struct StatementBuffer {
 
 impl StatementBuffer {
     fn new(capacity: usize) -> Self {
-        let mut bytes = Vec::with_capacity(capacity);
-        bytes.push(0);
+        let bytes = Vec::with_capacity(capacity);
         Self { bytes }
     }
 
-    fn as_mut_c_char(&mut self) -> *mut c_char {
-        self.bytes.as_mut_ptr().cast::<c_char>()
+    fn bytes(&self) -> &[u8] {
+        &self.bytes
     }
 
     fn clear(&mut self) {
         self.bytes.clear();
-        self.bytes.push(0);
     }
 
     fn is_empty(&self) -> bool {
-        self.bytes.first().copied().unwrap_or(0) == 0
+        self.bytes.is_empty()
     }
 
     fn append_line(&mut self, line: &[u8]) {
-        self.bytes.pop();
         self.bytes.extend_from_slice(line);
         self.bytes.push(b'\n');
-        self.bytes.push(0);
-    }
-
-    fn bytes_with_nul(&self) -> &[u8] {
-        &self.bytes
     }
 
     fn terminate_at(&mut self, offset: usize) {
-        self.bytes[offset] = 0;
-        self.bytes.truncate(offset + 1);
+        self.bytes.truncate(offset);
     }
 }
 
@@ -186,64 +157,60 @@ unsafe fn strlen_utf(mut s: *const c_char) -> i32 {
 }
 
 /// void do_set_cmd(MdbSQL *sql, char *s)
-unsafe fn do_set_cmd(sql: *mut MdbSQL, s: *mut c_char, options: &mut SqlOutputOptions) {
-    let mut tok = StrtokState::new();
-    let level1 = tok.next(Some(s), b" \t\n");
-    if level1.is_null() {
+unsafe fn do_set_cmd(sql: *mut MdbSQL, s: &[u8], options: &mut SqlOutputOptions) {
+    let mut parts = s.split(|b| matches!(*b, b' ' | b'\t' | b'\n'));
+    let Some(level1) = parts.find(|p| !p.is_empty()) else {
         println!("Usage: set [stats|showplan|noexec] [on|off]");
         return;
-    }
-    if CStr::from_ptr(level1) == c"stats" {
-        let level2 = tok.next(None, b" \t");
-        if level2.is_null() {
+    };
+    if level1 == b"stats" {
+        let Some(level2) = parts.find(|p| !p.is_empty()) else {
             println!("Usage: set stats [on|off]");
             return;
-        }
+        };
         let sql_mdb = (*sql).mdb;
-        if CStr::from_ptr(level2) == c"on" {
+        if level2 == b"on" {
             mdb_stats_on(sql_mdb);
-        } else if CStr::from_ptr(level2) == c"off" {
+        } else if level2 == b"off" {
             mdb_stats_off(sql_mdb);
             let stdout = std::io::stdout();
             let mut lock = stdout.lock();
             mdb_dump_stats(sql_mdb, &mut lock);
         } else {
-            let l2 = CStr::from_ptr(level2).to_string_lossy();
+            let l2 = String::from_utf8_lossy(level2);
             println!("Unknown stats option {}", l2);
             println!("Usage: set stats [on|off]");
         }
-    } else if CStr::from_ptr(level1) == c"showplan" {
-        let level2 = tok.next(None, b" \t");
-        if level2.is_null() {
+    } else if level1 == b"showplan" {
+        let Some(level2) = parts.find(|p| !p.is_empty()) else {
             println!("Usage: set showplan [on|off]");
             return;
-        }
-        if CStr::from_ptr(level2) == c"on" {
+        };
+        if level2 == b"on" {
             options.showplan = true;
-        } else if CStr::from_ptr(level2) == c"off" {
+        } else if level2 == b"off" {
             options.showplan = false;
         } else {
-            let l2 = CStr::from_ptr(level2).to_string_lossy();
+            let l2 = String::from_utf8_lossy(level2);
             println!("Unknown showplan option {}", l2);
             println!("Usage: set showplan [on|off]");
         }
-    } else if CStr::from_ptr(level1) == c"noexec" {
-        let level2 = tok.next(None, b" \t");
-        if level2.is_null() {
+    } else if level1 == b"noexec" {
+        let Some(level2) = parts.find(|p| !p.is_empty()) else {
             println!("Usage: set noexec [on|off]");
             return;
-        }
-        if CStr::from_ptr(level2) == c"on" {
+        };
+        if level2 == b"on" {
             options.noexec = true;
-        } else if CStr::from_ptr(level2) == c"off" {
+        } else if level2 == b"off" {
             options.noexec = false;
         } else {
-            let l2 = CStr::from_ptr(level2).to_string_lossy();
+            let l2 = String::from_utf8_lossy(level2);
             println!("Unknown noexec option {}", l2);
             println!("Usage: set noexec [on|off]");
         }
     } else {
-        let l1 = CStr::from_ptr(level1).to_string_lossy();
+        let l1 = String::from_utf8_lossy(level1);
         println!("Unknown set command {}", l1);
         println!("Usage: set [stats|showplan|noexec] [on|off]");
     }
@@ -253,13 +220,16 @@ unsafe fn do_set_cmd(sql: *mut MdbSQL, s: *mut c_char, options: &mut SqlOutputOp
 unsafe fn run_query(
     out: &mut dyn Write,
     sql: *mut MdbSQL,
-    mybuf: *mut c_char,
+    mybuf: &[u8],
     delimiter: *mut c_char,
     options: &SqlOutputOptions,
 ) {
     let table: *mut MdbTableDef;
 
-    mdb_sql_run_query(sql, mybuf);
+    let mut query = Vec::with_capacity(mybuf.len() + 1);
+    query.extend_from_slice(mybuf);
+    query.push(0);
+    mdb_sql_run_query(sql, query.as_ptr().cast::<c_char>());
     if mdb_sql_has_error(sql) == 0 {
         if options.showplan {
             table = (*sql).cur_table;
@@ -654,45 +624,33 @@ pub fn run(args: Args) -> i32 {
                 }
             }
 
-            // Ensure NUL termination for legacy C-string consumers (sql engine).
-            s_buf.push(0);
-            let s = s_buf.as_mut_ptr().cast::<c_char>();
-
-            let s_cstr = CStr::from_ptr(s);
-            if s_cstr == c"exit" || s_cstr == c"quit" || s_cstr == c"bye" {
+            if matches!(s_buf.as_slice(), b"exit" | b"quit" | b"bye") {
                 break 'outer;
             }
 
-            // For cstr_eq_n we need byte slices including NUL terminator.
-            let s_bytes_nul = &s_buf[..]; // includes the trailing NUL
-            if line == 1 && (cstr_eq_n(s_bytes_nul, b"set \0", 4) || s_cstr == c"set") {
-                // do_set_cmd is destructive on its buffer (strtok); call on
-                // s+3 (pointing at the space after "set", or the trailing NUL
-                // if exactly "set").
-                do_set_cmd(sql, s.add(3), &mut options);
+            if line == 1 && (s_buf == b"set" || s_buf.starts_with(b"set ")) {
+                let args = s_buf.get(3..).unwrap_or_default();
+                do_set_cmd(sql, args, &mut options);
                 line = 0;
-            } else if s_cstr == c"go" {
+            } else if s_buf == b"go" {
                 line = 0;
                 run_query(
                     out_sink.as_writer(),
                     sql,
-                    mybuf.as_mut_c_char(),
+                    mybuf.bytes(),
                     delimiter,
                     &options,
                 );
                 mybuf.clear();
-            } else if s_cstr == c"reset" {
+            } else if s_buf == b"reset" {
                 line = 0;
                 mybuf.clear();
-            } else if cstr_eq_n(s_bytes_nul, b":r\0", 2) {
-                let mut fname = s.add(2);
+            } else if s_buf.starts_with(b":r") {
                 if in_lines.is_some() {
                     eprintln!("Can not handle nested opens");
                 } else {
-                    while *fname != 0 && (*fname as u8).is_ascii_whitespace() {
-                        fname = fname.add(1);
-                    }
-                    let fname_str = CStr::from_ptr(fname).to_string_lossy().into_owned();
+                    let fname = s_buf[2..].trim_ascii_start();
+                    let fname_str = String::from_utf8_lossy(fname).into_owned();
                     match File::open(&fname_str) {
                         Ok(f) => {
                             in_lines = Some(Box::new(FileLines(BufReader::new(f))));
@@ -705,17 +663,15 @@ pub fn run(args: Args) -> i32 {
                     }
                 }
             } else {
-                let s_bytes = cstr_bytes(s).to_vec();
-                mybuf.append_line(&s_bytes);
+                mybuf.append_line(&s_buf);
 
-                // find_sql_terminator on the buffer (NUL-terminated).
-                if let Some(off) = find_sql_terminator(mybuf.bytes_with_nul()) {
+                if let Some(off) = find_sql_terminator(mybuf.bytes()) {
                     mybuf.terminate_at(off);
                     line = 0;
                     run_query(
                         out_sink.as_writer(),
                         sql,
-                        mybuf.as_mut_c_char(),
+                        mybuf.bytes(),
                         delimiter,
                         &options,
                     );

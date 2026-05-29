@@ -21,10 +21,7 @@ fn ascii_str_eq_ignore_case(s1: &CStr, s2: &CStr) -> bool {
     s1.to_bytes().eq_ignore_ascii_case(s2.to_bytes())
 }
 
-/// `atol`-style lenient parse: skip whitespace, optional sign, digits.
-/// Returns 0 on garbage (matching libc `atol`).
-fn c_atol(s: &CStr) -> i64 {
-    let bytes = s.to_bytes();
+fn c_atol_bytes(bytes: &[u8]) -> i64 {
     let mut i = 0;
     while i < bytes.len() && (bytes[i] as char).is_ascii_whitespace() {
         i += 1;
@@ -53,26 +50,29 @@ fn c_atol(s: &CStr) -> i64 {
 }
 
 #[inline]
-fn c_atoi(s: &CStr) -> c_int {
-    c_atol(s) as c_int
+fn c_atoi_bytes(bytes: &[u8]) -> c_int {
+    c_atol_bytes(bytes) as c_int
 }
 
-/// Copy bytes from a C string into a fixed-size byte buffer with NUL termination,
+fn nul_terminated_bytes(buf: &[u8]) -> &[u8] {
+    let end = buf.iter().position(|&byte| byte == 0).unwrap_or(buf.len());
+    &buf[..end]
+}
+
+/// Copy bytes into a fixed-size byte buffer with NUL termination,
 /// equivalent to `snprintf(dst, dst_len, "%s", src)`.
-fn copy_cstr_into(dst: &mut [u8], src: Option<&CStr>) {
+fn copy_bytes_into(dst: &mut [u8], src: &[u8]) {
     if dst.is_empty() {
         return;
     }
-    let n = if let Some(src) = src {
-        let bytes = src.to_bytes();
-        let cap = dst.len() - 1;
-        let n = bytes.len().min(cap);
-        dst[..n].copy_from_slice(&bytes[..n]);
-        n
-    } else {
-        0
-    };
+    let cap = dst.len() - 1;
+    let n = src.len().min(cap);
+    dst[..n].copy_from_slice(&src[..n]);
     dst[n] = 0;
+}
+
+fn copy_cstr_into(dst: &mut [u8], src: &CStr) {
+    copy_bytes_into(dst, src.to_bytes());
 }
 
 /// const char *mdb_get_objtype_string(int obj_type)
@@ -128,11 +128,6 @@ pub unsafe fn mdb_free_catalog(mdb: *mut MdbHandle) {
 pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: c_int) -> *mut GPtrArray {
     let mut table: *mut MdbTableDef = ptr::null_mut();
     let mut msysobj = MdbCatalogEntry::default();
-    let obj_id: *mut c_char;
-    let obj_name: *mut c_char;
-    let obj_type: *mut c_char;
-    let obj_flags: *mut c_char;
-    let obj_props: *mut c_char;
     let mut kkd_size_ole: c_int = 0;
 
     if mdb.is_null() {
@@ -149,11 +144,11 @@ pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: c_int) -> *mut GPtr
         bind_size = m.bind_size;
     }
 
-    obj_id = g_malloc(bind_size) as *mut c_char;
-    obj_name = g_malloc(bind_size) as *mut c_char;
-    obj_type = g_malloc(bind_size) as *mut c_char;
-    obj_flags = g_malloc(bind_size) as *mut c_char;
-    obj_props = g_malloc(bind_size) as *mut c_char;
+    let mut obj_id = vec![0u8; bind_size];
+    let mut obj_name = vec![0u8; bind_size];
+    let mut obj_type = vec![0u8; bind_size];
+    let mut obj_flags = vec![0u8; bind_size];
+    let mut obj_props = vec![0u8; bind_size];
 
     /* dummy up a catalog entry so we may read the table def */
     std::ptr::write_bytes(
@@ -170,7 +165,7 @@ pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: c_int) -> *mut GPtr
             m.object_name.as_mut_ptr() as *mut u8,
             m.object_name.len(),
         );
-        copy_cstr_into(dst, Some(c"MSysObjects"));
+        copy_cstr_into(dst, c"MSysObjects");
     }
 
     /* mdb_table_dump(&msysobj); */
@@ -194,25 +189,25 @@ pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: c_int) -> *mut GPtr
         if mdb_bind_column_by_name(
             table,
             c"Id".as_ptr() as *mut c_char,
-            obj_id as *mut c_void,
+            obj_id.as_mut_ptr().cast::<c_void>(),
             ptr::null_mut(),
         ) == -1
             || mdb_bind_column_by_name(
                 table,
                 c"Name".as_ptr() as *mut c_char,
-                obj_name as *mut c_void,
+                obj_name.as_mut_ptr().cast::<c_void>(),
                 ptr::null_mut(),
             ) == -1
             || mdb_bind_column_by_name(
                 table,
                 c"Type".as_ptr() as *mut c_char,
-                obj_type as *mut c_void,
+                obj_type.as_mut_ptr().cast::<c_void>(),
                 ptr::null_mut(),
             ) == -1
             || mdb_bind_column_by_name(
                 table,
                 c"Flags".as_ptr() as *mut c_char,
-                obj_flags as *mut c_void,
+                obj_flags.as_mut_ptr().cast::<c_void>(),
                 ptr::null_mut(),
             ) == -1
         {
@@ -228,7 +223,7 @@ pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: c_int) -> *mut GPtr
         let i = mdb_bind_column_by_name(
             table,
             c"LvProp".as_ptr() as *mut c_char,
-            obj_props as *mut c_void,
+            obj_props.as_mut_ptr().cast::<c_void>(),
             ptr::addr_of_mut!(kkd_size_ole),
         );
         if i == -1 {
@@ -242,7 +237,7 @@ pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: c_int) -> *mut GPtr
         mdb_rewind_table(table);
 
         while mdb_fetch_row(table) != 0 {
-            let type_ = c_atoi(CStr::from_ptr(obj_type));
+            let type_ = c_atoi_bytes(nul_terminated_bytes(&obj_type));
             if objtype == MDB_ANY || type_ == objtype {
                 //fprintf(stderr, "obj_id: %10ld objtype: %-3d (0x%04x) obj_name: %s\n",
                 //	(atol(obj_id) & 0x00FFFFFF), type, type, obj_name);
@@ -254,11 +249,11 @@ pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: c_int) -> *mut GPtr
                         e.object_name.as_mut_ptr() as *mut u8,
                         e.object_name.len(),
                     );
-                    copy_cstr_into(dst, Some(CStr::from_ptr(obj_name)));
+                    copy_bytes_into(dst, nul_terminated_bytes(&obj_name));
                     e.object_type = type_ & 0x7F;
-                    e.table_pg =
-                        (c_atol(CStr::from_ptr(obj_id)) & 0x00FFFFFF) as std::os::raw::c_ulong;
-                    e.flags = c_atol(CStr::from_ptr(obj_flags)) as c_int;
+                    e.table_pg = (c_atol_bytes(nul_terminated_bytes(&obj_id)) & 0x00FFFFFF)
+                        as std::os::raw::c_ulong;
+                    e.flags = c_atol_bytes(nul_terminated_bytes(&obj_flags)) as c_int;
                 }
                 {
                     let m = &mut *mdb;
@@ -285,12 +280,6 @@ pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: c_int) -> *mut GPtr
     if !table.is_null() {
         mdb_free_tabledef(table);
     }
-
-    g_free(obj_id as *mut c_void);
-    g_free(obj_name as *mut c_void);
-    g_free(obj_type as *mut c_void);
-    g_free(obj_flags as *mut c_void);
-    g_free(obj_props as *mut c_void);
 
     (*mdb).catalog
 }

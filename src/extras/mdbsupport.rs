@@ -4,15 +4,15 @@
 use crate::libmdb::fakeglib::*;
 use crate::mdbtools::*;
 use std::ffi::CStr;
-use std::os::raw::{c_char, c_int, c_long};
+use std::os::raw::c_char;
 
 /// void dump_int (int i)
-pub unsafe fn dump_int(i: c_int) {
+pub unsafe fn dump_int(i: i32) {
     println!(">>{}<<", i);
 }
 
 /// void dump_long (long l)
-pub unsafe fn dump_long(l: c_long) {
+pub unsafe fn dump_long(l: i64) {
     println!(">>{}<<", l);
 }
 

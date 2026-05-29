@@ -10,7 +10,7 @@ use crate::libmdb::sargs::{mdb_test_sarg, mdb_test_string};
 use crate::libmdb::table::{read_pg_if_16, read_pg_if_32, read_pg_if_8, read_pg_if_n};
 use crate::mdbtools::*;
 use std::ffi::CStr;
-use std::os::raw::{c_char, c_int, c_uchar};
+use std::os::raw::{c_char, c_int};
 
 /// `IS_JET3(mdb)` macro: `mdb->f->jet_version==MDB_VER_JET3`
 ///
@@ -107,7 +107,7 @@ pub unsafe fn mdb_read_indices(table: *mut MdbTableDef) -> *mut GPtrArray {
     let mdb: *mut MdbHandle = (*entry).mdb;
     let fmt: *const MdbFormatConstants = (*mdb).fmt;
     let mut pidx: *mut MdbIndex = std::ptr::null_mut();
-    let mut j: std::os::raw::c_uint;
+    let mut j: guint32;
     let mut key_num;
     let mut col_num: c_int;
     let mut cleaned_col_num: c_int;
@@ -135,9 +135,9 @@ pub unsafe fn mdb_read_indices(table: *mut MdbTableDef) -> *mut GPtrArray {
      * It's not always the case. Happens on Northwind Orders table.
      */
 
-    let mut num_idxs_type_other_than_2: std::os::raw::c_uint = 0;
+    let mut num_idxs_type_other_than_2: guint32 = 0;
     let mut tmpbuf = g_malloc(idx2_sz as usize) as *mut c_char;
-    let mut i: std::os::raw::c_uint = 0;
+    let mut i: guint32 = 0;
     while i < (*table).num_idxs {
         if read_pg_if_n(
             mdb,
@@ -155,7 +155,7 @@ pub unsafe fn mdb_read_indices(table: *mut MdbTableDef) -> *mut GPtrArray {
         pidx = g_new0::<MdbIndex>();
         (*pidx).table = table;
         (*pidx).index_num = mdb_get_int16(tmpbuf as *mut std::os::raw::c_void, 4);
-        (*pidx).index_type = *tmpbuf.add(type_offset as usize) as c_uchar;
+        (*pidx).index_type = *tmpbuf.add(type_offset as usize) as u8;
         g_ptr_array_add((*table).indices, pidx as *mut std::os::raw::c_void);
         if (*pidx).index_type != 2 {
             num_idxs_type_other_than_2 += 1;
@@ -215,7 +215,7 @@ pub unsafe fn mdb_read_indices(table: *mut MdbTableDef) -> *mut GPtrArray {
         j = 0;
         while j < (*table).num_idxs {
             pidx = g_ptr_array_item::<MdbIndex>((*table).indices, j as usize);
-            if (*pidx).index_type != 2 && (*pidx).index_num as std::os::raw::c_uint == i {
+            if (*pidx).index_type != 2 && (*pidx).index_num as guint32 == i {
                 break;
             }
             j += 1;
@@ -244,7 +244,7 @@ pub unsafe fn mdb_read_indices(table: *mut MdbTableDef) -> *mut GPtrArray {
                 /* here we have the internal column number that does not
                  * always match the table columns because of deletions */
                 cleaned_col_num = -1;
-                let mut k: std::os::raw::c_uint = 0;
+                let mut k: guint32 = 0;
                 while k < (*table).num_cols {
                     let col = g_ptr_array_item::<MdbColumn>((*table).columns, k as usize);
                     if (*col).col_num == col_num {
@@ -265,15 +265,15 @@ pub unsafe fn mdb_read_indices(table: *mut MdbTableDef) -> *mut GPtrArray {
                 /* set column number to a 1 based column number and store */
                 (*pidx).key_col_num[kn] = (cleaned_col_num + 1) as std::os::raw::c_short;
                 (*pidx).key_col_order[kn] = if read_pg_if_8(mdb, &mut cur_pos) != 0 {
-                    MDB_ASC as c_uchar
+                    MDB_ASC as u8
                 } else {
-                    MDB_DESC as c_uchar
+                    MDB_DESC as u8
                 };
                 kn += 1;
             }
             kn
         };
-        (*pidx).num_keys = key_num as std::os::raw::c_uint;
+        (*pidx).num_keys = key_num as guint32;
 
         cur_pos += 4; // Skip Usage map information
         (*pidx).first_pg = read_pg_if_32(mdb, &mut cur_pos);
@@ -320,7 +320,7 @@ pub unsafe fn mdb_index_hash_text(mdb: *mut MdbHandle, text: *const u8, hash: *m
  * reverse the order of the column for hashing
  */
 /// void mdb_index_swap_n(unsigned char *src, int sz, unsigned char *dest)
-pub unsafe fn mdb_index_swap_n(src: *mut c_uchar, sz: c_int, dest: *mut c_uchar) {
+pub unsafe fn mdb_index_swap_n(src: *mut u8, sz: c_int, dest: *mut u8) {
     let mut j: c_int = 0;
     let mut i: c_int = sz - 1;
     while i >= 0 {
@@ -339,7 +339,7 @@ pub unsafe fn mdb_index_cache_sarg(
     // Bind-once: `col` is read-only; `idx_sarg` is the write target.
     let col: &MdbColumn = &*col;
     let idx_sarg: &mut MdbSarg = &mut *idx_sarg;
-    let c: *mut c_uchar;
+    let c: *mut u8;
 
     match col.col_type {
         x if x == MDB_TEXT => {
@@ -352,7 +352,7 @@ pub unsafe fn mdb_index_cache_sarg(
 
         x if x == MDB_LONGINT => {
             idx_sarg.value.i = ((*sarg).value.i as u32).swap_bytes() as c_int;
-            c = std::ptr::addr_of_mut!(idx_sarg.value.i) as *mut c_uchar;
+            c = std::ptr::addr_of_mut!(idx_sarg.value.i) as *mut u8;
             *c.add(0) |= 0x80;
         }
 
@@ -377,7 +377,7 @@ pub unsafe fn mdb_index_test_sargs(
     let mut node = MdbSargNode::default();
     let mut c_len: c_int;
 
-    let mut i: std::os::raw::c_uint = 0;
+    let mut i: guint32 = 0;
     while i < (*idx).num_keys {
         col = g_ptr_array_item::<MdbColumn>(
             (*table).columns,
@@ -397,7 +397,7 @@ pub unsafe fn mdb_index_test_sargs(
          */
         if (*col).num_sargs != 0 && (*col).idx_sarg_cache.is_null() {
             (*col).idx_sarg_cache = g_ptr_array_new();
-            let mut j: std::os::raw::c_uint = 0;
+            let mut j: guint32 = 0;
             while j < (*col).num_sargs {
                 sarg = g_ptr_array_item::<MdbSarg>((*col).sargs, j as usize);
                 idx_sarg = g_memdup(
@@ -410,7 +410,7 @@ pub unsafe fn mdb_index_test_sargs(
             }
         }
 
-        let mut j: std::os::raw::c_uint = 0;
+        let mut j: guint32 = 0;
         while j < (*col).num_sargs {
             sarg = g_ptr_array_item::<MdbSarg>((*col).idx_sarg_cache, j as usize);
             /* XXX - kludge */
@@ -418,7 +418,7 @@ pub unsafe fn mdb_index_test_sargs(
             node.value = (*sarg).value;
             field.value = buf as *mut std::os::raw::c_void;
             field.siz = c_len;
-            field.is_null = FALSE as c_uchar;
+            field.is_null = FALSE as u8;
             /* In Jet 4 Index text hashes don't need to be converted from Unicode */
             if !IS_JET3(&*mdb) && (*col).col_type == MDB_TEXT {
                 if mdb_test_string(&mut node, buf) == 0 {
@@ -463,7 +463,7 @@ pub unsafe fn mdb_index_pack_bitmap(mdb: *mut MdbHandle, ipg: *mut MdbIndexPage)
             mask_bit += 1;
             if mask_bit == 8 {
                 mask_bit = 0;
-                mdb.pg_buf[mask_pos as usize] = mask_byte as c_uchar;
+                mdb.pg_buf[mask_pos as usize] = mask_byte as u8;
                 mask_pos += 1;
                 mask_byte = 0;
             }
@@ -475,7 +475,7 @@ pub unsafe fn mdb_index_pack_bitmap(mdb: *mut MdbHandle, ipg: *mut MdbIndexPage)
         elem += 1;
     }
     /* flush the last byte if any */
-    mdb.pg_buf[mask_pos as usize] = mask_byte as c_uchar;
+    mdb.pg_buf[mask_pos as usize] = mask_byte as u8;
     mask_pos += 1;
     /* remember to zero the rest of the bitmap */
     i = mask_pos;
@@ -952,7 +952,7 @@ pub unsafe fn mdb_index_dump(table: *mut MdbTableDef, idx: *mut MdbIndex) {
     if idx_ref.index_type == 1 {
         println!("index is a primary key");
     }
-    let mut i: std::os::raw::c_uint = 0;
+    let mut i: guint32 = 0;
     while i < idx_ref.num_keys {
         let col = g_ptr_array_item::<MdbColumn>(
             table_ref.columns,
@@ -999,7 +999,7 @@ pub unsafe fn mdb_index_compute_cost(table: *mut MdbTableDef, idx: *mut MdbIndex
         return 0;
     }
     if idx.num_keys > 1 {
-        let mut i: std::os::raw::c_uint = 0;
+        let mut i: guint32 = 0;
         while i < idx.num_keys {
             col = g_ptr_array_item::<MdbColumn>(
                 table.columns,
@@ -1099,7 +1099,7 @@ pub unsafe fn mdb_choose_index(table: *mut MdbTableDef, choice: *mut c_int) -> M
     let mut least: c_int = 99;
 
     *choice = -1;
-    let mut i: std::os::raw::c_uint = 0;
+    let mut i: guint32 = 0;
     while i < num_idxs {
         idx = g_ptr_array_item::<MdbIndex>(indices, i as usize);
         cost = mdb_index_compute_cost(table, idx);

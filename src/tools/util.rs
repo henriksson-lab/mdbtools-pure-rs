@@ -224,6 +224,16 @@ impl RawBuffer {
         self.bind_by_name(table, name.as_ptr().cast_mut(), len)
     }
 
+    pub(super) unsafe fn bind_by_bytes(
+        &mut self,
+        table: *mut MdbTableDef,
+        name: &[u8],
+        len: Option<&mut i32>,
+    ) -> i32 {
+        let name = CString::new(name).unwrap();
+        self.bind_by_name(table, name.as_ptr().cast_mut(), len)
+    }
+
     pub(super) fn as_c_void(&self) -> *const c_void {
         self.data.as_ptr().cast::<c_void>()
     }
@@ -234,23 +244,6 @@ impl RawBuffer {
 
     pub(super) fn is_empty_cstr(&self) -> bool {
         self.data.first().copied().unwrap_or(0) == 0
-    }
-}
-
-pub(super) struct MutCString {
-    bytes: Vec<u8>,
-}
-
-impl MutCString {
-    pub(super) fn new(s: &str) -> Self {
-        let mut bytes = Vec::with_capacity(s.len() + 1);
-        bytes.extend_from_slice(s.as_bytes());
-        bytes.push(0);
-        Self { bytes }
-    }
-
-    pub(super) fn as_mut_c_char(&mut self) -> *mut c_char {
-        self.bytes.as_mut_ptr().cast::<c_char>()
     }
 }
 
@@ -331,36 +324,6 @@ pub(super) unsafe fn write_cstr(w: &mut dyn Write, p: *const c_char) {
         return;
     }
     let _ = w.write_all(std::ffi::CStr::from_ptr(p).to_bytes());
-}
-
-/// Destructive single-byte tokenizer for C-string buffers.
-///
-/// Scans `*state` for `delim`, replaces it with NUL, advances `*state`, and
-/// returns the token start. This mirrors the subset of libc `strtok` behavior
-/// used by the translated CLI tools while keeping the cursor explicit.
-pub(super) unsafe fn strtok_byte(state: &mut *mut c_char, delim: u8) -> *mut c_char {
-    let mut p = *state;
-    if p.is_null() {
-        return std::ptr::null_mut();
-    }
-    while *p as u8 == delim {
-        p = p.add(1);
-    }
-    if *p == 0 {
-        *state = std::ptr::null_mut();
-        return std::ptr::null_mut();
-    }
-    let start = p;
-    while *p != 0 && *p as u8 != delim {
-        p = p.add(1);
-    }
-    if *p == 0 {
-        *state = std::ptr::null_mut();
-    } else {
-        *p = 0;
-        *state = p.add(1);
-    }
-    start
 }
 
 pub(super) struct StrtokState {

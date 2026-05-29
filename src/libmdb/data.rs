@@ -14,7 +14,7 @@ use crate::libmdb::write::*;
 use crate::mdb_debug;
 use crate::mdbtools::*;
 use std::ffi::CStr;
-use std::os::raw::{c_char, c_int, c_uchar, c_uint, c_void};
+use std::os::raw::{c_char, c_int, c_void};
 
 // #define OFFSET_MASK 0x1fff
 const OFFSET_MASK: c_int = 0x1fff;
@@ -74,6 +74,11 @@ fn copy_cstr_into(dst: &mut [u8], src: Option<&CStr>) {
         0
     };
     dst[n] = 0;
+}
+
+fn nul_terminated_bytes(buf: &[u8]) -> &[u8] {
+    let end = buf.iter().position(|&byte| byte == 0).unwrap_or(buf.len());
+    &buf[..end]
 }
 
 /// void mdb_set_bind_size(MdbHandle *mdb, size_t bind_size)
@@ -215,8 +220,8 @@ pub unsafe fn mdb_find_pg_row(
     off: *mut c_int,
     len: *mut usize,
 ) -> c_int {
-    let pg: c_uint = (pg_row >> 8) as c_uint;
-    let row: c_uint = (pg_row & 0xff) as c_uint;
+    let pg: guint32 = (pg_row >> 8) as guint32;
+    let row: guint32 = (pg_row & 0xff) as guint32;
 
     if mdb_read_alt_pg(mdb, pg as std::os::raw::c_ulong) != (*(*mdb).fmt).pg_size {
         return -1;
@@ -287,7 +292,7 @@ pub unsafe fn mdb_find_end_of_row(mdb: *mut MdbHandle, row: c_int) -> c_int {
 }
 
 /// int mdb_is_null(unsigned char *null_mask, int col_num)
-pub unsafe fn mdb_is_null(null_mask: *mut c_uchar, col_num: c_int) -> c_int {
+pub unsafe fn mdb_is_null(null_mask: *mut u8, col_num: c_int) -> c_int {
     let byte_num: c_int = (col_num - 1) / 8;
     let bit_num: c_int = (col_num - 1) % 8;
 
@@ -409,7 +414,7 @@ unsafe fn mdb_xfer_bound_data(
 }
 
 /// int mdb_read_row(MdbTableDef *table, unsigned int row)
-pub unsafe fn mdb_read_row(table: *mut MdbTableDef, row: c_uint) -> c_int {
+pub unsafe fn mdb_read_row(table: *mut MdbTableDef, row: guint32) -> c_int {
     let mdb: *mut MdbHandle = (*(*table).entry).mdb;
     let mut col: *mut MdbColumn;
     let mut row_start: c_int = 0;
@@ -479,7 +484,7 @@ pub unsafe fn mdb_read_row(table: *mut MdbTableDef, row: c_uint) -> c_int {
 unsafe fn _mdb_attempt_bind(
     mdb: *mut MdbHandle,
     col: *mut MdbColumn,
-    isnull: c_uchar,
+    isnull: u8,
     offset: c_int,
     len: c_int,
 ) -> c_int {
@@ -508,7 +513,7 @@ pub unsafe fn mdb_read_next_dpg(table: *mut MdbTableDef) -> c_int {
         next_pg = mdb_map_find_next(
             mdb,
             (*table).usage_map,
-            (*table).map_sz as c_uint,
+            (*table).map_sz as guint32,
             (*table).cur_phys_pg,
         );
         if next_pg < 0 {
@@ -529,7 +534,7 @@ pub unsafe fn mdb_read_next_dpg(table: *mut MdbTableDef) -> c_int {
         (*table).cur_phys_pg = next_pg as guint32;
         let pg_buf = (*mdb).pg_buf.as_mut_ptr() as *mut c_void;
         if (*mdb).pg_buf[0] as c_int == MDB_PAGE_DATA
-            && mdb_get_int32(pg_buf, 4) == (*entry).table_pg as std::os::raw::c_long
+            && mdb_get_int32(pg_buf, 4) == (*entry).table_pg as i64
         {
             return (*table).cur_phys_pg as c_int;
         }
@@ -541,7 +546,7 @@ pub unsafe fn mdb_read_next_dpg(table: *mut MdbTableDef) -> c_int {
             next_pg,
             (*mdb).pg_buf[0] as c_int,
             mdb_get_int32(pg_buf, 4),
-            (*entry).table_pg as std::os::raw::c_long,
+            (*entry).table_pg as i64,
         );
     }
     eprintln!("Warning: defaulting to brute force read");
@@ -555,7 +560,7 @@ pub unsafe fn mdb_read_next_dpg(table: *mut MdbTableDef) -> c_int {
         }
         let pg_buf = (*mdb).pg_buf.as_mut_ptr() as *mut c_void;
         if (*mdb).pg_buf[0] as c_int == MDB_PAGE_DATA
-            && mdb_get_int32(pg_buf, 4) == (*entry).table_pg as std::os::raw::c_long
+            && mdb_get_int32(pg_buf, 4) == (*entry).table_pg as i64
         {
             break;
         }
@@ -577,7 +582,7 @@ pub unsafe fn mdb_rewind_table(table: *mut MdbTableDef) -> c_int {
 pub unsafe fn mdb_fetch_row(table: *mut MdbTableDef) -> c_int {
     let mdb: *mut MdbHandle = (*(*table).entry).mdb;
     let fmt: *const MdbFormatConstants = (*mdb).fmt;
-    let mut rows: c_uint;
+    let mut rows: guint32;
     let mut rc: c_int;
     let mut pg: guint32 = 0;
 
@@ -601,11 +606,11 @@ pub unsafe fn mdb_fetch_row(table: *mut MdbTableDef) -> c_int {
             rows = mdb_get_int16(
                 g_ptr_array_item::<c_void>(pages, ((*table).cur_pg_num - 1) as usize),
                 (*fmt).row_count_offset as c_int,
-            ) as c_uint;
+            ) as guint32;
             if (*table).cur_row >= rows {
                 (*table).cur_row = 0;
                 (*table).cur_pg_num += 1;
-                if (*table).cur_pg_num > (*pages).len as c_uint {
+                if (*table).cur_pg_num > (*pages).len as guint32 {
                     return 0;
                 }
             }
@@ -620,7 +625,7 @@ pub unsafe fn mdb_fetch_row(table: *mut MdbTableDef) -> c_int {
                 (*table).scan_idx,
                 (*table).chain,
                 &mut pg,
-                &mut (*table).cur_row as *mut c_uint as *mut guint16,
+                &mut (*table).cur_row as *mut guint32 as *mut guint16,
             ) == 0
             {
                 mdb_index_scan_free(table);
@@ -631,7 +636,7 @@ pub unsafe fn mdb_fetch_row(table: *mut MdbTableDef) -> c_int {
             rows = mdb_get_int16(
                 (*mdb).pg_buf.as_mut_ptr() as *mut c_void,
                 (*fmt).row_count_offset as c_int,
-            ) as c_uint;
+            ) as guint32;
 
             /* if at end of page, find a new data page */
             if (*table).cur_row >= rows {
@@ -656,36 +661,30 @@ pub unsafe fn mdb_fetch_row(table: *mut MdbTableDef) -> c_int {
 /// void mdb_data_dump(MdbTableDef *table)
 pub unsafe fn mdb_data_dump(table: *mut MdbTableDef) {
     let num_cols = (*table).num_cols;
-    let bound_values: *mut *mut c_char =
-        g_malloc0(num_cols as usize * std::mem::size_of::<*mut c_char>()) as *mut *mut c_char;
+    let mut bound_values = vec![Some(vec![0u8; MDB_BIND_SIZE]); num_cols as usize];
 
     for i in 0..num_cols {
-        *bound_values.add(i as usize) = g_malloc(MDB_BIND_SIZE) as *mut c_char;
+        let bound_value = bound_values[i as usize].as_mut().unwrap();
         let ret = mdb_bind_column(
             table,
             (i + 1) as c_int,
-            *bound_values.add(i as usize) as *mut c_void,
+            bound_value.as_mut_ptr().cast::<c_void>(),
             std::ptr::null_mut(),
         );
         if ret == -1 {
             eprintln!("error binding column {}", (i + 1) as c_int);
-            g_free(*bound_values.add(i as usize) as *mut c_void);
-            *bound_values.add(i as usize) = std::ptr::null_mut();
+            bound_values[i as usize] = None;
         }
     }
     mdb_rewind_table(table);
     while mdb_fetch_row(table) != 0 {
         for i in 0..num_cols {
-            if !(*bound_values.add(i as usize)).is_null() {
-                let s = std::ffi::CStr::from_ptr(*bound_values.add(i as usize)).to_string_lossy();
+            if let Some(bound_value) = &bound_values[i as usize] {
+                let s = String::from_utf8_lossy(nul_terminated_bytes(bound_value));
                 println!("column {} is {}", (i + 1) as c_int, s);
             }
         }
     }
-    for i in 0..num_cols {
-        g_free(*bound_values.add(i as usize) as *mut c_void);
-    }
-    g_free(bound_values as *mut c_void);
 }
 
 /// int mdb_is_fixed_col(MdbColumn *col)
@@ -1130,15 +1129,13 @@ pub unsafe fn mdb_tm_to_date(t: *mut Tm, td: *mut f64) {
     let leap: c_char =
         (((yr & 3) == 0) && ((yr as c_int % 100) != 0 || (yr as c_int % 400) == 0)) as c_char;
     let cal: &[c_int; 13] = if leap != 0 { &leap_cal } else { &noleap_cal };
-    let time: std::os::raw::c_long = ((yr as c_int * 365 + (yr as c_int / 4) - (yr as c_int / 100)
+    let time: i64 = ((yr as c_int * 365 + (yr as c_int / 4) - (yr as c_int / 100)
         + (yr as c_int / 400)
         + cal[(*t).tm_mon as usize]
         + (*t).tm_mday)
-        - 693959) as std::os::raw::c_long;
+        - 693959) as i64;
 
-    *td = (((*t).tm_hour as std::os::raw::c_long * 3600)
-        + ((*t).tm_min as std::os::raw::c_long * 60)
-        + ((*t).tm_sec as std::os::raw::c_long)) as f64
+    *td = (((*t).tm_hour as i64 * 3600) + ((*t).tm_min as i64 * 60) + ((*t).tm_sec as i64)) as f64
         / 86400.0;
     if time >= 0 {
         *td += time as f64;
@@ -1149,10 +1146,10 @@ pub unsafe fn mdb_tm_to_date(t: *mut Tm, td: *mut f64) {
 
 /// void mdb_date_to_tm(double td, struct tm *t)
 pub unsafe fn mdb_date_to_tm(td: f64, t: *mut Tm) {
-    let mut day: std::os::raw::c_long;
-    let time: std::os::raw::c_long;
-    let mut yr: std::os::raw::c_long;
-    let mut q: std::os::raw::c_long;
+    let mut day: i64;
+    let time: i64;
+    let mut yr: i64;
+    let mut q: i64;
     let cal: &[c_int; 13];
 
     if td < 0.0 || td > 1e6 {
@@ -1161,8 +1158,8 @@ pub unsafe fn mdb_date_to_tm(td: f64, t: *mut Tm) {
     }
 
     yr = 1;
-    day = td as std::os::raw::c_long;
-    time = ((td - day as f64) * 86400.0 + 0.5) as std::os::raw::c_long;
+    day = td as i64;
+    time = ((td - day as f64) * 86400.0 + 0.5) as i64;
     (*t).tm_hour = (time / 3600) as c_int;
     (*t).tm_min = ((time / 60) % 60) as c_int;
     (*t).tm_sec = (time % 60) as c_int;
@@ -1205,7 +1202,7 @@ pub unsafe fn mdb_date_to_tm(td: f64, t: *mut Tm) {
         (*t).tm_mon += 1;
     }
     (*t).tm_year = (yr - 1900) as c_int;
-    (*t).tm_mday = (day - cal[(*t).tm_mon as usize] as std::os::raw::c_long + 1) as c_int;
+    (*t).tm_mday = (day - cal[(*t).tm_mon as usize] as i64 + 1) as c_int;
     (*t).tm_yday = day as c_int;
     (*t).tm_isdst = -1;
 }
@@ -1342,7 +1339,7 @@ pub unsafe fn mdb_uuid_to_string_fmt(
     pos: c_int,
     format: MdbUuidFormat,
 ) -> *mut c_char {
-    let kkd: *const c_uchar = buf as *const c_uchar;
+    let kkd = buf as *const u8;
     let p = pos as usize;
     // The byte order matches the original C source: the first three groups
     // are byte-swapped (little-endian), the rest taken in order (big-endian).
@@ -1395,8 +1392,8 @@ pub unsafe fn mdb_col_to_string(
 
     match datatype {
         x if x == MDB_BYTE => {
-            // C's "%hhu" of a c_uchar — just decimal print the u8.
-            text = rust_string_to_c(&format!("{}", mdb_get_byte(buf, start) as c_uchar));
+            // C's "%hhu" formatting: decimal print the byte value.
+            text = rust_string_to_c(&format!("{}", mdb_get_byte(buf, start)));
         }
         x if x == MDB_INT => {
             // C's "%hd" of a signed short — sign-extend the 16-bit read.

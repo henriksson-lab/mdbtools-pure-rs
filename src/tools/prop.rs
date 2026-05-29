@@ -132,7 +132,7 @@ unsafe fn dump_kkd(mdb: *mut MdbHandle, kkd: *mut c_void, len: usize) {
     let stdout = std::io::stdout();
     let mut lock = stdout.lock();
     for props in props_array(aprops) {
-        mdb_dump_props(props, &mut lock, 1);
+        mdb_dump_props(props, &mut lock, true);
     }
 }
 

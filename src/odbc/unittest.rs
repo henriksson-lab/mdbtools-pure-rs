@@ -9,7 +9,7 @@ use crate::odbc::odbc::{
     SQLError, SQLExecute, SQLFetch, SQLFreeStmt, SQLNumResultCols, SQLPrepare, SQLSetConnectOption,
 };
 use std::ffi::CStr;
-use std::os::raw::{c_char, c_int, c_long};
+use std::os::raw::{c_char, c_int};
 
 pub const SALES_PERSON_LEN: usize = 2;
 pub const STATUS_LEN: usize = 6;
@@ -187,7 +187,7 @@ pub unsafe fn unittest_main(_argc: c_int, _argv: *mut *mut c_char) -> c_int {
     );
 
     if retcode == SQL_SUCCESS || retcode == SQL_SUCCESS_WITH_INFO {
-        let mut id_value: c_long = 0;
+        let mut id_value: SQLINTEGER = 0;
         let mut szCol1: [UCHAR; 60] = [0; 60];
         let mut length: SQLLEN = 0;
 
@@ -206,7 +206,7 @@ pub unsafe fn unittest_main(_argc: c_int, _argv: *mut *mut c_char) -> c_int {
             hstmt,
             1,
             SQL_C_LONG,
-            &mut id_value as *mut c_long as SQLPOINTER,
+            &mut id_value as *mut SQLINTEGER as SQLPOINTER,
             std::mem::size_of_val(&id_value) as SQLLEN,
             std::ptr::null_mut(),
         );
@@ -304,7 +304,7 @@ pub unsafe fn unittest_main(_argc: c_int, _argv: *mut *mut c_char) -> c_int {
                     "  Column {} ({}): SQL type = {}",
                     i,
                     cstr_to_str(colName.as_ptr()),
-                    colType as c_long,
+                    colType,
                 );
 
                 /* SQL_REAL = 7, SQL_FLOAT = 6, SQL_DOUBLE = 8 */
@@ -315,7 +315,7 @@ pub unsafe fn unittest_main(_argc: c_int, _argv: *mut *mut c_char) -> c_int {
                     eprintln!(
                         "\nERROR: Column {} returned SQL_FLOAT ({}) instead of SQL_REAL ({})!",
                         cstr_to_str(colName.as_ptr()),
-                        colType as c_long,
+                        colType,
                         SQL_REAL as c_int,
                     );
                     eprintln!("This indicates issue #458 is not fixed.");

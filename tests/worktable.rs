@@ -72,7 +72,13 @@ fn test_create_temp_table_and_columns() {
         // Column 0: variable TEXT "name" size 30, not fixed.
         let cname0 = CString::new("name").unwrap();
         let mut tcol0: MdbColumn = std::mem::zeroed();
-        mdb_fill_temp_col(&mut tcol0, cname0.as_ptr() as *mut c_char, 30, MDB_TEXT, 0);
+        mdb_fill_temp_col(
+            &mut tcol0,
+            cname0.as_ptr() as *mut c_char,
+            30,
+            MDB_TEXT,
+            false,
+        );
         // fill sets the name/type/size on the stack column.
         assert_eq!(tcol0.name_str(), "name");
         assert_eq!(tcol0.col_type, MDB_TEXT);
@@ -100,7 +106,7 @@ fn test_create_temp_table_and_columns() {
         // mdb_col_fixed_size -> INT == 2 bytes.
         let cname1 = CString::new("id").unwrap();
         let mut tcol1: MdbColumn = std::mem::zeroed();
-        mdb_fill_temp_col(&mut tcol1, cname1.as_ptr() as *mut c_char, 0, MDB_INT, 1);
+        mdb_fill_temp_col(&mut tcol1, cname1.as_ptr() as *mut c_char, 0, MDB_INT, true);
         assert_eq!(tcol1.name_str(), "id");
         assert_eq!(tcol1.col_type, MDB_INT);
         assert_eq!(tcol1.col_size, 2, "INT col_size should be fixed size 2");
@@ -163,12 +169,12 @@ fn test_temp_columns_end_fixed_offsets() {
         // col0: fixed INT (size 2), col1: fixed LONGINT (size 4).
         let a = CString::new("a").unwrap();
         let mut c0: MdbColumn = std::mem::zeroed();
-        mdb_fill_temp_col(&mut c0, a.as_ptr() as *mut c_char, 0, MDB_INT, 1);
+        mdb_fill_temp_col(&mut c0, a.as_ptr() as *mut c_char, 0, MDB_INT, true);
         mdb_temp_table_add_col(table, &mut c0);
 
         let b = CString::new("b").unwrap();
         let mut c1: MdbColumn = std::mem::zeroed();
-        mdb_fill_temp_col(&mut c1, b.as_ptr() as *mut c_char, 0, MDB_LONGINT, 1);
+        mdb_fill_temp_col(&mut c1, b.as_ptr() as *mut c_char, 0, MDB_LONGINT, true);
         mdb_temp_table_add_col(table, &mut c1);
 
         assert_eq!((*table).num_cols, 2);
@@ -201,7 +207,7 @@ fn test_fill_temp_field() {
         let valptr = payload.as_mut_ptr() as *mut c_void;
 
         mdb_fill_temp_field(
-            &mut field, valptr, /*siz*/ 4, /*is_fixed*/ 1, /*is_null*/ 0,
+            &mut field, valptr, /*siz*/ 4, /*is_fixed*/ true, /*is_null*/ false,
             /*start*/ 7, /*colnum*/ 2,
         );
 
@@ -213,7 +219,7 @@ fn test_fill_temp_field() {
         assert_eq!(field.colnum, 2, "colnum");
 
         // A second fill with different (null) values overwrites cleanly.
-        mdb_fill_temp_field(&mut field, std::ptr::null_mut(), 0, 0, 1, 0, 0);
+        mdb_fill_temp_field(&mut field, std::ptr::null_mut(), 0, false, true, 0, 0);
         assert!(field.value.is_null(), "value reset to null");
         assert_eq!(field.siz, 0);
         assert_eq!(field.is_fixed, 0);
@@ -245,7 +251,7 @@ fn test_sql_list_tables() {
         assert_eq!((*sql).num_columns, 1, "LIST TABLES should yield one column");
         let col0 = g_ptr_array_index((*sql).columns, 0) as *mut MdbSQLColumn;
         assert_eq!(
-            cstr((*col0).name),
+            (*col0).name_string(),
             "Tables",
             "column should be named Tables"
         );
@@ -293,7 +299,7 @@ fn test_sql_describe_table() {
         let mut colnames = Vec::new();
         for j in 0..(*sql).num_columns {
             let c = g_ptr_array_index((*sql).columns, j as usize) as *mut MdbSQLColumn;
-            colnames.push(cstr((*c).name));
+            colnames.push((*c).name_string());
         }
         eprintln!("DESCRIBE columns: {:?}", colnames);
         assert_eq!(colnames, vec!["Column Name", "Type", "Size"]);

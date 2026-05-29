@@ -14,7 +14,7 @@ use crate::odbc::connectparams::*;
 use crate::odbc::mdbodbc::*;
 use crate::sql::mdbsql::*;
 use std::ffi::CStr;
-use std::os::raw::{c_char, c_int, c_uchar, c_uint, c_void};
+use std::os::raw::{c_char, c_int, c_void};
 
 pub const NUM_TYPE_INFO_COLS: usize = 19;
 pub const MAX_TYPE_INFO: usize = 11;
@@ -143,7 +143,7 @@ macro_rules! TRACE {
 
 /// #define FILL_FIELD(f,v,s) mdb_fill_temp_field(f,v,s,0,0,0,0)
 unsafe fn FILL_FIELD(f: *mut MdbField, v: *mut c_void, s: c_int) {
-    mdb_fill_temp_field(f, v, s, 0, 0, 0, 0);
+    mdb_fill_temp_field(f, v, s, false, false, 0, 0);
 }
 
 /// typedef struct { ... } TypeInfo;
@@ -1018,7 +1018,7 @@ pub unsafe fn SQLDescribeCol(
     let stmt: *mut _hstmt = hstmt as *mut _hstmt;
     let sql: *mut MdbSQL = (*stmt).sql;
     let sql_ref: &MdbSQL = &*sql;
-    if (icol as c_int) < 1 || icol as c_uint > sql_ref.num_columns {
+    if (icol as c_int) < 1 || icol as guint32 > sql_ref.num_columns {
         r_strcpy((*stmt).sqlState.as_mut_ptr(), c"07009".as_ptr()); // Invalid descriptor index
         return SQL_ERROR;
     }
@@ -1028,14 +1028,14 @@ pub unsafe fn SQLDescribeCol(
     let table_ref: &MdbTableDef = &*table;
     let mut col: *mut MdbColumn = std::ptr::null_mut();
     let mut i: c_int = 0;
-    while (i as c_uint) < table_ref.num_cols {
+    while (i as guint32) < table_ref.num_cols {
         col = g_ptr_array_item::<MdbColumn>(table_ref.columns, i as usize);
         if bytes_eq_cstr_ignore_ascii_case(sqlcol.name_bytes(), (*col).name().as_ptr()) {
             break;
         }
         i += 1;
     }
-    if i as c_uint == table_ref.num_cols {
+    if i as guint32 == table_ref.num_cols {
         eprintln!("Column {} lost", sqlcol.name_string());
         r_strcpy((*stmt).sqlState.as_mut_ptr(), c"07009".as_ptr()); // Invalid descriptor index
         return SQL_ERROR;
@@ -1102,7 +1102,7 @@ pub unsafe fn SQLColAttributes(
     }
 
     let sql_ref: &MdbSQL = &*sql;
-    if (icol as c_int) < 1 || icol as c_uint > sql_ref.num_columns {
+    if (icol as c_int) < 1 || icol as guint32 > sql_ref.num_columns {
         r_strcpy((*stmt).sqlState.as_mut_ptr(), c"07009".as_ptr()); // Invalid descriptor index
         return SQL_ERROR;
     }
@@ -1114,14 +1114,14 @@ pub unsafe fn SQLColAttributes(
     let table_ref: &MdbTableDef = &*table;
     let mut col: *mut MdbColumn = std::ptr::null_mut();
     let mut i: c_int = 0;
-    while (i as c_uint) < table_ref.num_cols {
+    while (i as guint32) < table_ref.num_cols {
         col = g_ptr_array_item::<MdbColumn>(table_ref.columns, i as usize);
         if bytes_eq_cstr_ignore_ascii_case(sqlcol.name_bytes(), (*col).name().as_ptr()) {
             break;
         }
         i += 1;
     }
-    if i as c_uint == table_ref.num_cols {
+    if i as guint32 == table_ref.num_cols {
         r_strcpy((*stmt).sqlState.as_mut_ptr(), c"07009".as_ptr()); // Invalid descriptor index
         return SQL_ERROR;
     }
@@ -1534,17 +1534,17 @@ pub unsafe fn SQLColumns(
     let mdb: *mut MdbHandle = (*sql).mdb;
     let ttable: *mut MdbTableDef;
     let mut fields: [MdbField; 18] = std::array::from_fn(|_| MdbField::default());
-    let mut row_buffer: [c_uchar; MDB_PGSIZE] = [0; MDB_PGSIZE];
+    let mut row_buffer: [u8; MDB_PGSIZE] = [0; MDB_PGSIZE];
     let mut row_size: c_int;
     let mut entry: *mut MdbCatalogEntry;
     let mut table: *mut MdbTableDef;
     let mut col: *mut MdbColumn;
-    let mut ts2: c_uint;
-    let mut ts3: c_uint;
-    let mut ts5: c_uint;
-    let mut t2: [c_uchar; MDB_BIND_SIZE] = [0; MDB_BIND_SIZE];
-    let mut t3: [c_uchar; MDB_BIND_SIZE] = [0; MDB_BIND_SIZE];
-    let mut t5: [c_uchar; MDB_BIND_SIZE] = [0; MDB_BIND_SIZE];
+    let mut ts2: guint32;
+    let mut ts3: guint32;
+    let mut ts5: guint32;
+    let mut t2: [u8; MDB_BIND_SIZE] = [0; MDB_BIND_SIZE];
+    let mut t3: [u8; MDB_BIND_SIZE] = [0; MDB_BIND_SIZE];
+    let mut t5: [u8; MDB_BIND_SIZE] = [0; MDB_BIND_SIZE];
     let mut nullable: SQLSMALLINT; /* SQL_NULLABLE or SQL_NO_NULLS */
     let mut datatype: SQLSMALLINT; /* For datetime, use concise data type */
     let mut sqldatatype: SQLSMALLINT; /* For datetime, use nonconcise data type */
@@ -1562,7 +1562,7 @@ pub unsafe fn SQLColumns(
         c"TABLE_CAT".as_ptr() as *mut c_char,
         MDB_TEXT,
         128,
-        0,
+        false,
     );
     mdb_sql_add_temp_col(
         sql,
@@ -1571,7 +1571,7 @@ pub unsafe fn SQLColumns(
         c"TABLE_SCHEM".as_ptr() as *mut c_char,
         MDB_TEXT,
         128,
-        0,
+        false,
     );
     mdb_sql_add_temp_col(
         sql,
@@ -1580,7 +1580,7 @@ pub unsafe fn SQLColumns(
         c"TABLE_NAME".as_ptr() as *mut c_char,
         MDB_TEXT,
         128,
-        0,
+        false,
     );
     mdb_sql_add_temp_col(
         sql,
@@ -1589,7 +1589,7 @@ pub unsafe fn SQLColumns(
         c"COLUMN_NAME".as_ptr() as *mut c_char,
         MDB_TEXT,
         128,
-        0,
+        false,
     );
     mdb_sql_add_temp_col(
         sql,
@@ -1598,7 +1598,7 @@ pub unsafe fn SQLColumns(
         c"DATA_TYPE".as_ptr() as *mut c_char,
         MDB_INT,
         0,
-        1,
+        true,
     );
     mdb_sql_add_temp_col(
         sql,
@@ -1607,7 +1607,7 @@ pub unsafe fn SQLColumns(
         c"TYPE_NAME".as_ptr() as *mut c_char,
         MDB_TEXT,
         128,
-        0,
+        false,
     );
     mdb_sql_add_temp_col(
         sql,
@@ -1616,7 +1616,7 @@ pub unsafe fn SQLColumns(
         c"COLUMN_SIZE".as_ptr() as *mut c_char,
         MDB_LONGINT,
         0,
-        1,
+        true,
     );
     mdb_sql_add_temp_col(
         sql,
@@ -1625,7 +1625,7 @@ pub unsafe fn SQLColumns(
         c"BUFFER_LENGTH".as_ptr() as *mut c_char,
         MDB_LONGINT,
         0,
-        1,
+        true,
     );
     mdb_sql_add_temp_col(
         sql,
@@ -1634,7 +1634,7 @@ pub unsafe fn SQLColumns(
         c"DECIMAL_DIGITS".as_ptr() as *mut c_char,
         MDB_INT,
         0,
-        1,
+        true,
     );
     mdb_sql_add_temp_col(
         sql,
@@ -1643,7 +1643,7 @@ pub unsafe fn SQLColumns(
         c"NUM_PREC_RADIX".as_ptr() as *mut c_char,
         MDB_INT,
         0,
-        1,
+        true,
     );
     mdb_sql_add_temp_col(
         sql,
@@ -1652,7 +1652,7 @@ pub unsafe fn SQLColumns(
         c"NULLABLE".as_ptr() as *mut c_char,
         MDB_INT,
         0,
-        1,
+        true,
     );
     mdb_sql_add_temp_col(
         sql,
@@ -1661,7 +1661,7 @@ pub unsafe fn SQLColumns(
         c"REMARKS".as_ptr() as *mut c_char,
         MDB_TEXT,
         254,
-        0,
+        false,
     );
     mdb_sql_add_temp_col(
         sql,
@@ -1670,7 +1670,7 @@ pub unsafe fn SQLColumns(
         c"COLUMN_DEF".as_ptr() as *mut c_char,
         MDB_TEXT,
         254,
-        0,
+        false,
     );
     mdb_sql_add_temp_col(
         sql,
@@ -1679,7 +1679,7 @@ pub unsafe fn SQLColumns(
         c"SQL_DATA_TYPE".as_ptr() as *mut c_char,
         MDB_INT,
         0,
-        1,
+        true,
     );
     mdb_sql_add_temp_col(
         sql,
@@ -1688,7 +1688,7 @@ pub unsafe fn SQLColumns(
         c"SQL_DATETIME_SUB".as_ptr() as *mut c_char,
         MDB_INT,
         0,
-        1,
+        true,
     );
     mdb_sql_add_temp_col(
         sql,
@@ -1697,7 +1697,7 @@ pub unsafe fn SQLColumns(
         c"CHAR_OCTET_LENGTH".as_ptr() as *mut c_char,
         MDB_LONGINT,
         0,
-        1,
+        true,
     );
     mdb_sql_add_temp_col(
         sql,
@@ -1706,7 +1706,7 @@ pub unsafe fn SQLColumns(
         c"ORDINAL_POSITION".as_ptr() as *mut c_char,
         MDB_LONGINT,
         0,
-        1,
+        true,
     );
     mdb_sql_add_temp_col(
         sql,
@@ -1715,7 +1715,7 @@ pub unsafe fn SQLColumns(
         c"IS_NULLABLE".as_ptr() as *mut c_char,
         MDB_TEXT,
         254,
-        0,
+        false,
     );
     mdb_temp_columns_end(ttable);
 
@@ -1755,21 +1755,21 @@ pub unsafe fn SQLColumns(
                 0,
                 t2.as_mut_ptr() as *mut c_char,
                 std::mem::size_of_val(&t2),
-            ) as c_uint;
+            ) as guint32;
             ts3 = mdb_ascii2unicode(
                 mdb,
                 (*col).name().as_ptr(),
                 0,
                 t3.as_mut_ptr() as *mut c_char,
                 std::mem::size_of_val(&t3),
-            ) as c_uint;
+            ) as guint32;
             ts5 = mdb_ascii2unicode(
                 mdb,
                 _odbc_get_client_type_name(&*col),
                 0,
                 t5.as_mut_ptr() as *mut c_char,
                 std::mem::size_of_val(&t5),
-            ) as c_uint;
+            ) as guint32;
 
             nullable = SQL_NO_NULLS;
             datatype = _odbc_get_client_type(&*col);
@@ -1843,7 +1843,7 @@ pub unsafe fn SQLGetData(
     let mut fCType = fCType;
 
     let sql_ref: &MdbSQL = &*sql;
-    if (icol as c_int) < 1 || icol as c_uint > sql_ref.num_columns {
+    if (icol as c_int) < 1 || icol as guint32 > sql_ref.num_columns {
         r_strcpy((*stmt).sqlState.as_mut_ptr(), c"07009".as_ptr());
         return SQL_ERROR;
     }
@@ -1854,14 +1854,14 @@ pub unsafe fn SQLGetData(
     let table_ref: &MdbTableDef = &*table;
     let mut col: *mut MdbColumn = std::ptr::null_mut();
     let mut i: c_int = 0;
-    while (i as c_uint) < table_ref.num_cols {
+    while (i as guint32) < table_ref.num_cols {
         col = g_ptr_array_item::<MdbColumn>(table_ref.columns, i as usize);
         if bytes_eq_cstr_ignore_ascii_case(sqlcol.name_bytes(), (*col).name().as_ptr()) {
             break;
         }
         i += 1;
     }
-    if i as c_uint == table_ref.num_cols {
+    if i as guint32 == table_ref.num_cols {
         return SQL_ERROR;
     }
 
@@ -2578,17 +2578,17 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
     let sql: *mut MdbSQL = (*stmt).sql;
     let mdb: *mut MdbHandle = (*sql).mdb;
     let mut row_size: c_int;
-    let mut row_buffer: [c_uchar; MDB_PGSIZE] = [0; MDB_PGSIZE];
-    let mut ts0: c_uint;
-    let mut ts3: c_uint;
-    let mut ts4: c_uint;
-    let mut ts5: c_uint;
-    let mut ts12: c_uint;
-    let mut t0: [c_uchar; MDB_BIND_SIZE] = [0; MDB_BIND_SIZE];
-    let mut t3: [c_uchar; MDB_BIND_SIZE] = [0; MDB_BIND_SIZE];
-    let mut t4: [c_uchar; MDB_BIND_SIZE] = [0; MDB_BIND_SIZE];
-    let mut t5: [c_uchar; MDB_BIND_SIZE] = [0; MDB_BIND_SIZE];
-    let mut t12: [c_uchar; MDB_BIND_SIZE] = [0; MDB_BIND_SIZE];
+    let mut row_buffer: [u8; MDB_PGSIZE] = [0; MDB_PGSIZE];
+    let mut ts0: guint32;
+    let mut ts3: guint32;
+    let mut ts4: guint32;
+    let mut ts5: guint32;
+    let mut ts12: guint32;
+    let mut t0: [u8; MDB_BIND_SIZE] = [0; MDB_BIND_SIZE];
+    let mut t3: [u8; MDB_BIND_SIZE] = [0; MDB_BIND_SIZE];
+    let mut t4: [u8; MDB_BIND_SIZE] = [0; MDB_BIND_SIZE];
+    let mut t5: [u8; MDB_BIND_SIZE] = [0; MDB_BIND_SIZE];
+    let mut t12: [u8; MDB_BIND_SIZE] = [0; MDB_BIND_SIZE];
     let mut fields: [MdbField; NUM_TYPE_INFO_COLS] = std::array::from_fn(|_| MdbField::default());
 
     TRACE!("SQLGetTypeInfo");
@@ -2601,7 +2601,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         c"TYPE_NAME".as_ptr() as *mut c_char,
         MDB_TEXT,
         30,
-        0,
+        false,
     );
     mdb_sql_add_temp_col(
         sql,
@@ -2610,7 +2610,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         c"DATA_TYPE".as_ptr() as *mut c_char,
         MDB_INT,
         0,
-        1,
+        true,
     );
     mdb_sql_add_temp_col(
         sql,
@@ -2619,7 +2619,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         c"COLUMN_SIZE".as_ptr() as *mut c_char,
         MDB_LONGINT,
         0,
-        1,
+        true,
     );
     mdb_sql_add_temp_col(
         sql,
@@ -2628,7 +2628,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         c"LITERAL_PREFIX".as_ptr() as *mut c_char,
         MDB_TEXT,
         30,
-        0,
+        false,
     );
     mdb_sql_add_temp_col(
         sql,
@@ -2637,7 +2637,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         c"LITERAL_SUFFIX".as_ptr() as *mut c_char,
         MDB_TEXT,
         30,
-        0,
+        false,
     );
     mdb_sql_add_temp_col(
         sql,
@@ -2646,7 +2646,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         c"CREATE_PARAMS".as_ptr() as *mut c_char,
         MDB_TEXT,
         30,
-        0,
+        false,
     );
     mdb_sql_add_temp_col(
         sql,
@@ -2655,7 +2655,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         c"NULLABLE".as_ptr() as *mut c_char,
         MDB_INT,
         0,
-        1,
+        true,
     );
     mdb_sql_add_temp_col(
         sql,
@@ -2664,7 +2664,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         c"CASE_SENSITIVE".as_ptr() as *mut c_char,
         MDB_INT,
         0,
-        1,
+        true,
     );
     mdb_sql_add_temp_col(
         sql,
@@ -2673,7 +2673,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         c"SEARCHABLE".as_ptr() as *mut c_char,
         MDB_INT,
         0,
-        1,
+        true,
     );
     mdb_sql_add_temp_col(
         sql,
@@ -2682,7 +2682,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         c"UNSIGNED_ATTRIBUTE".as_ptr() as *mut c_char,
         MDB_INT,
         0,
-        1,
+        true,
     );
     mdb_sql_add_temp_col(
         sql,
@@ -2691,7 +2691,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         c"FIXED_PREC_SCALE".as_ptr() as *mut c_char,
         MDB_INT,
         0,
-        1,
+        true,
     );
     mdb_sql_add_temp_col(
         sql,
@@ -2700,7 +2700,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         c"AUTO_UNIQUE_VALUE".as_ptr() as *mut c_char,
         MDB_INT,
         0,
-        1,
+        true,
     );
     mdb_sql_add_temp_col(
         sql,
@@ -2709,7 +2709,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         c"LOCAL_TYPE_NAME".as_ptr() as *mut c_char,
         MDB_TEXT,
         30,
-        0,
+        false,
     );
     mdb_sql_add_temp_col(
         sql,
@@ -2718,7 +2718,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         c"MINIMUM_SCALE".as_ptr() as *mut c_char,
         MDB_INT,
         0,
-        1,
+        true,
     );
     mdb_sql_add_temp_col(
         sql,
@@ -2727,7 +2727,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         c"MAXIMUM_SCALE".as_ptr() as *mut c_char,
         MDB_INT,
         0,
-        1,
+        true,
     );
     mdb_sql_add_temp_col(
         sql,
@@ -2736,7 +2736,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         c"SQL_DATA_TYPE".as_ptr() as *mut c_char,
         MDB_INT,
         0,
-        1,
+        true,
     );
     mdb_sql_add_temp_col(
         sql,
@@ -2745,7 +2745,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         c"SQL_DATETIME_SUB".as_ptr() as *mut c_char,
         MDB_INT,
         0,
-        1,
+        true,
     );
     mdb_sql_add_temp_col(
         sql,
@@ -2754,7 +2754,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         c"NUM_PREC_RADIX".as_ptr() as *mut c_char,
         MDB_INT,
         0,
-        1,
+        true,
     );
     mdb_sql_add_temp_col(
         sql,
@@ -2763,7 +2763,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         c"INTERVAL_PRECISION".as_ptr() as *mut c_char,
         MDB_INT,
         0,
-        1,
+        true,
     );
     mdb_temp_columns_end(ttable);
 
@@ -2779,35 +2779,35 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
             0,
             t0.as_mut_ptr() as *mut c_char,
             std::mem::size_of_val(&t0),
-        ) as c_uint;
+        ) as guint32;
         ts3 = mdb_ascii2unicode(
             mdb,
             ti.literal_prefix as *mut c_char,
             0,
             t3.as_mut_ptr() as *mut c_char,
             std::mem::size_of_val(&t3),
-        ) as c_uint;
+        ) as guint32;
         ts4 = mdb_ascii2unicode(
             mdb,
             ti.literal_suffix as *mut c_char,
             0,
             t4.as_mut_ptr() as *mut c_char,
             std::mem::size_of_val(&t4),
-        ) as c_uint;
+        ) as guint32;
         ts5 = mdb_ascii2unicode(
             mdb,
             ti.create_params as *mut c_char,
             0,
             t5.as_mut_ptr() as *mut c_char,
             std::mem::size_of_val(&t5),
-        ) as c_uint;
+        ) as guint32;
         ts12 = mdb_ascii2unicode(
             mdb,
             ti.local_type_name as *mut c_char,
             0,
             t12.as_mut_ptr() as *mut c_char,
             std::mem::size_of_val(&t12),
-        ) as c_uint;
+        ) as guint32;
 
         FILL_FIELD(&mut fields[0], t0.as_mut_ptr() as *mut c_void, ts0 as c_int);
         FILL_FIELD(
@@ -2876,7 +2876,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         row_size = mdb_pack_row(
             ttable,
             row_buffer.as_mut_ptr(),
-            NUM_TYPE_INFO_COLS as c_uint,
+            NUM_TYPE_INFO_COLS as guint32,
             fields.as_mut_ptr(),
         );
         mdb_add_row_to_pg(ttable, row_buffer.as_mut_ptr(), row_size);
@@ -2971,18 +2971,18 @@ pub unsafe fn SQLTables(
     let ttable: *mut MdbTableDef;
     let mut fields: [MdbField; 5] = std::array::from_fn(|_| MdbField::default());
     let mut entry: *mut MdbCatalogEntry;
-    let mut row_buffer: [c_uchar; MDB_PGSIZE] = [0; MDB_PGSIZE];
+    let mut row_buffer: [u8; MDB_PGSIZE] = [0; MDB_PGSIZE];
     let table_types: [*const c_char; 3] = [
         c"TABLE".as_ptr(),
         c"SYSTEM TABLE".as_ptr(),
         c"VIEW".as_ptr(),
     ];
-    let mut row_size: c_uint;
-    let mut ttype: c_uint;
-    let mut ts2: c_uint;
-    let mut ts3: c_uint;
-    let mut t2: [c_uchar; MDB_BIND_SIZE] = [0; MDB_BIND_SIZE];
-    let mut t3: [c_uchar; MDB_BIND_SIZE] = [0; MDB_BIND_SIZE];
+    let mut row_size: guint32;
+    let mut ttype: guint32;
+    let mut ts2: guint32;
+    let mut ts3: guint32;
+    let mut t2: [u8; MDB_BIND_SIZE] = [0; MDB_BIND_SIZE];
+    let mut t3: [u8; MDB_BIND_SIZE] = [0; MDB_BIND_SIZE];
 
     TRACE!("SQLTables");
 
@@ -2996,7 +2996,7 @@ pub unsafe fn SQLTables(
         c"TABLE_CAT".as_ptr() as *mut c_char,
         MDB_TEXT,
         128,
-        0,
+        false,
     );
     mdb_sql_add_temp_col(
         sql,
@@ -3005,7 +3005,7 @@ pub unsafe fn SQLTables(
         c"TABLE_SCHEM".as_ptr() as *mut c_char,
         MDB_TEXT,
         128,
-        0,
+        false,
     );
     mdb_sql_add_temp_col(
         sql,
@@ -3014,7 +3014,7 @@ pub unsafe fn SQLTables(
         c"TABLE_NAME".as_ptr() as *mut c_char,
         MDB_TEXT,
         128,
-        0,
+        false,
     );
     mdb_sql_add_temp_col(
         sql,
@@ -3023,7 +3023,7 @@ pub unsafe fn SQLTables(
         c"TABLE_TYPE".as_ptr() as *mut c_char,
         MDB_TEXT,
         128,
-        0,
+        false,
     );
     mdb_sql_add_temp_col(
         sql,
@@ -3032,7 +3032,7 @@ pub unsafe fn SQLTables(
         c"REMARKS".as_ptr() as *mut c_char,
         MDB_TEXT,
         254,
-        0,
+        false,
     );
     mdb_temp_columns_end(ttable);
 
@@ -3064,19 +3064,19 @@ pub unsafe fn SQLTables(
             0,
             t2.as_mut_ptr() as *mut c_char,
             std::mem::size_of_val(&t2),
-        ) as c_uint;
+        ) as guint32;
         ts3 = mdb_ascii2unicode(
             mdb,
             table_types[ttype as usize],
             0,
             t3.as_mut_ptr() as *mut c_char,
             std::mem::size_of_val(&t3),
-        ) as c_uint;
+        ) as guint32;
 
         FILL_FIELD(&mut fields[2], t2.as_mut_ptr() as *mut c_void, ts2 as c_int);
         FILL_FIELD(&mut fields[3], t3.as_mut_ptr() as *mut c_void, ts3 as c_int);
 
-        row_size = mdb_pack_row(ttable, row_buffer.as_mut_ptr(), 5, fields.as_mut_ptr()) as c_uint;
+        row_size = mdb_pack_row(ttable, row_buffer.as_mut_ptr(), 5, fields.as_mut_ptr()) as guint32;
         mdb_add_row_to_pg(ttable, row_buffer.as_mut_ptr(), row_size as c_int);
         (*ttable).num_rows += 1;
     }

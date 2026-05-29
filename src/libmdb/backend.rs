@@ -6,7 +6,7 @@ use crate::libmdb::table::*;
 use crate::mdbtools::*;
 use std::ffi::CStr;
 use std::io::Write;
-use std::os::raw::{c_char, c_int, c_uchar, c_void};
+use std::os::raw::{c_char, c_int, c_void};
 use std::ptr;
 
 /// Helper: format a backend "template" (a `*const c_char` C printf format
@@ -90,7 +90,7 @@ fn opt_cstr_ptr(s: Option<&'static CStr>) -> *const c_char {
 /// g_str_hash callback
 unsafe extern "C" fn g_str_hash(v: gconstpointer) -> guint {
     /* glib's djb2-ish hash */
-    let mut p = v as *const c_uchar;
+    let mut p = v as *const u8;
     let mut h: u32 = 5381;
     while *p != 0 {
         h = h.wrapping_mul(33).wrapping_add(*p as u32);
@@ -986,7 +986,7 @@ unsafe fn quote_generic(
     *pr = quote_char;
     pr = pr.add(1);
     loop {
-        let c: c_uchar = *(value as *const c_uchar);
+        let c = *(value as *const u8);
         value = value.add(1);
         if c == 0 {
             break;
@@ -1000,7 +1000,7 @@ unsafe fn quote_generic(
             *pr.add(4) = 0;
             pr = pr.add(4);
             continue;
-        } else if c == quote_char as c_uchar {
+        } else if c == quote_char as u8 {
             *pr = escape_char;
             pr = pr.add(1);
         }
@@ -1680,7 +1680,7 @@ unsafe fn mdb_get_relationships(
     let quoted_column_1: *mut c_char;
     let quoted_column_2: *mut c_char;
     let mut quoted_constraint_name: *mut c_char;
-    let grbit: std::os::raw::c_long;
+    let grbit: i64;
     let backend_name = (*mdb).backend_name;
 
     let backend_name_cstr = CStr::from_ptr(backend_name);
@@ -1789,11 +1789,9 @@ unsafe fn mdb_get_relationships(
                 }
                 false
             };
-            let mut acc: std::os::raw::c_long = 0;
+            let mut acc: i64 = 0;
             while *p != 0 && (*p as char).is_ascii_digit() {
-                acc = acc
-                    .wrapping_mul(10)
-                    .wrapping_add((*p - b'0') as std::os::raw::c_long);
+                acc = acc.wrapping_mul(10).wrapping_add((*p - b'0') as i64);
                 p = p.add(1);
             }
             if neg {
@@ -2345,11 +2343,11 @@ pub unsafe fn mdb_print_col(
         }
 
         if is_binary_type(col_type) && bin_mode == MDB_BINEXPORT_OCTAL {
-            let v = *(col_val as *const c_uchar);
+            let v = *(col_val as *const u8);
             col_val = col_val.add(1);
             let _ = write!(outfile, "\\{:03o}", v as c_int);
         } else if is_binary_type(col_type) && bin_mode == MDB_BINEXPORT_HEXADECIMAL {
-            let v = *(col_val as *const c_uchar);
+            let v = *(col_val as *const u8);
             col_val = col_val.add(1);
             let _ = write!(outfile, "{:02X}", v as c_int);
         } else if quoting

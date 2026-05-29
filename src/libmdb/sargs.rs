@@ -44,14 +44,19 @@ pub unsafe fn mdb_sql_walk_tree(node: *mut MdbSargNode, func: MdbSargTreeFunc, d
 
 /// int mdb_test_string(MdbSargNode *node, char *s)
 pub unsafe fn mdb_test_string(node: *mut MdbSargNode, s: *mut c_char) -> c_int {
+    mdb_test_string_bytes(node, CStr::from_ptr(s).to_bytes())
+}
+
+pub unsafe fn mdb_test_string_bytes(node: *mut MdbSargNode, s: &[u8]) -> c_int {
     let node = &mut *node;
+    let value = CStr::from_ptr(node.value.s.as_ptr()).to_bytes();
     if node.op == MDB_LIKE {
-        return mdb_like_cmp(s, node.value.s.as_mut_ptr());
+        return mdb_like_cmp_bytes(s, value);
     }
     if node.op == MDB_ILIKE {
-        return mdb_ilike_cmp(s, node.value.s.as_mut_ptr());
+        return mdb_ilike_cmp_bytes(s, value);
     }
-    let ord = CStr::from_ptr(node.value.s.as_ptr()).cmp(CStr::from_ptr(s));
+    let ord = value.cmp(s);
     match node.op {
         MDB_EQUAL => (ord == Ordering::Equal) as c_int,
         MDB_GT => (ord == Ordering::Less) as c_int,
@@ -211,7 +216,8 @@ pub unsafe fn mdb_test_sarg(
                 tmpbuf.as_mut_ptr().cast::<c_char>(),
                 std::mem::size_of_val(&tmpbuf),
             );
-            ret = mdb_test_string(node, tmpbuf.as_mut_ptr().cast::<c_char>());
+            let len = tmpbuf.iter().position(|&b| b == 0).unwrap_or(tmpbuf.len());
+            ret = mdb_test_string_bytes(node, &tmpbuf[..len]);
         }
         MDB_MEMO | MDB_REPID => {
             val = mdb_col_to_string(
@@ -333,12 +339,18 @@ pub unsafe fn mdb_add_sarg_by_name(
     colname: *mut c_char,
     in_sarg: *mut MdbSarg,
 ) -> c_int {
+    mdb_add_sarg_by_name_bytes(table, CStr::from_ptr(colname).to_bytes(), in_sarg)
+}
+
+pub unsafe fn mdb_add_sarg_by_name_bytes(
+    table: *mut MdbTableDef,
+    colname: &[u8],
+    in_sarg: *mut MdbSarg,
+) -> c_int {
     let table_ref = &*table;
-    let colname_bytes = CStr::from_ptr(colname).to_bytes();
     for i in 0..table_ref.num_cols {
         let col = g_ptr_array_item::<MdbColumn>(table_ref.columns, i as usize);
-        let col_name_bytes = CStr::from_ptr((*col).name.as_ptr()).to_bytes();
-        if col_name_bytes.eq_ignore_ascii_case(colname_bytes) {
+        if (*col).name().to_bytes().eq_ignore_ascii_case(colname) {
             return mdb_add_sarg(col, in_sarg);
         }
     }

@@ -482,15 +482,15 @@ pub unsafe fn mdb_swap_pgbuf(mdb: *mut MdbHandle) {
 }
 
 /// unsigned char mdb_get_byte(void *buf, int offset)
-pub unsafe fn mdb_get_byte(buf: *mut c_void, offset: c_int) -> std::os::raw::c_uchar {
-    *((buf as *mut std::os::raw::c_uchar).offset(offset as isize))
+pub unsafe fn mdb_get_byte(buf: *mut c_void, offset: c_int) -> u8 {
+    *((buf as *mut u8).offset(offset as isize))
 }
 
 /// unsigned char mdb_pg_get_byte(MdbHandle *mdb, int offset)
-pub unsafe fn mdb_pg_get_byte(mdb: *mut MdbHandle, offset: c_int) -> std::os::raw::c_uchar {
+pub unsafe fn mdb_pg_get_byte(mdb: *mut MdbHandle, offset: c_int) -> u8 {
     let mdb: &mut MdbHandle = &mut *mdb;
     if offset < 0 || (offset + 1) as isize > (*mdb.fmt).pg_size {
-        return -1i32 as std::os::raw::c_uchar;
+        return u8::MAX;
     }
     mdb.cur_pos += 1;
     mdb.pg_buf[offset as usize]
@@ -498,7 +498,7 @@ pub unsafe fn mdb_pg_get_byte(mdb: *mut MdbHandle, offset: c_int) -> std::os::ra
 
 /// int mdb_get_int16(void *buf, int offset)
 pub unsafe fn mdb_get_int16(buf: *mut c_void, offset: c_int) -> c_int {
-    let u8_buf = (buf as *mut std::os::raw::c_uchar).offset(offset as isize);
+    let u8_buf = (buf as *mut u8).offset(offset as isize);
     (((*u8_buf.add(0) as u32) << 0) + ((*u8_buf.add(1) as u32) << 8)) as c_int
 }
 
@@ -513,25 +513,25 @@ pub unsafe fn mdb_pg_get_int16(mdb: *mut MdbHandle, offset: c_int) -> c_int {
 }
 
 /// long mdb_get_int32_msb(void *buf, int offset)
-pub unsafe fn mdb_get_int32_msb(buf: *mut c_void, offset: c_int) -> std::os::raw::c_long {
-    let u8_buf = (buf as *mut std::os::raw::c_uchar).offset(offset as isize);
+pub unsafe fn mdb_get_int32_msb(buf: *mut c_void, offset: c_int) -> i64 {
+    let u8_buf = (buf as *mut u8).offset(offset as isize);
     (((*u8_buf.add(0) as u32) << 24)
         + ((*u8_buf.add(1) as u32) << 16)
         + ((*u8_buf.add(2) as u32) << 8)
-        + ((*u8_buf.add(3) as u32) << 0)) as std::os::raw::c_long
+        + ((*u8_buf.add(3) as u32) << 0)) as i64
 }
 
 /// long mdb_get_int32(void *buf, int offset)
-pub unsafe fn mdb_get_int32(buf: *mut c_void, offset: c_int) -> std::os::raw::c_long {
-    let u8_buf = (buf as *mut std::os::raw::c_uchar).offset(offset as isize);
+pub unsafe fn mdb_get_int32(buf: *mut c_void, offset: c_int) -> i64 {
+    let u8_buf = (buf as *mut u8).offset(offset as isize);
     (((*u8_buf.add(0) as u32) << 0)
         + ((*u8_buf.add(1) as u32) << 8)
         + ((*u8_buf.add(2) as u32) << 16)
-        + ((*u8_buf.add(3) as u32) << 24)) as std::os::raw::c_long
+        + ((*u8_buf.add(3) as u32) << 24)) as i64
 }
 
 /// long mdb_pg_get_int32(MdbHandle *mdb, int offset)
-pub unsafe fn mdb_pg_get_int32(mdb: *mut MdbHandle, offset: c_int) -> std::os::raw::c_long {
+pub unsafe fn mdb_pg_get_int32(mdb: *mut MdbHandle, offset: c_int) -> i64 {
     let mdb: &mut MdbHandle = &mut *mdb;
     if offset < 0 || (offset + 4) as isize > (*mdb.fmt).pg_size {
         return -1;
@@ -542,7 +542,7 @@ pub unsafe fn mdb_pg_get_int32(mdb: *mut MdbHandle, offset: c_int) -> std::os::r
 
 /// float mdb_get_single(void *buf, int offset)
 pub unsafe fn mdb_get_single(buf: *mut c_void, offset: c_int) -> f32 {
-    let u8_buf = (buf as *mut std::os::raw::c_uchar).offset(offset as isize);
+    let u8_buf = (buf as *mut u8).offset(offset as isize);
     let g: u32 = ((*u8_buf.add(0) as u32) << 0)
         + ((*u8_buf.add(1) as u32) << 8)
         + ((*u8_buf.add(2) as u32) << 16)
@@ -562,7 +562,7 @@ pub unsafe fn mdb_pg_get_single(mdb: *mut MdbHandle, offset: c_int) -> f32 {
 
 /// double mdb_get_double(void *buf, int offset)
 pub unsafe fn mdb_get_double(buf: *mut c_void, offset: c_int) -> f64 {
-    let u8_buf = (buf as *mut std::os::raw::c_uchar).offset(offset as isize);
+    let u8_buf = (buf as *mut u8).offset(offset as isize);
     let g: u64 = ((*u8_buf.add(0) as u64) << 0)
         + ((*u8_buf.add(1) as u64) << 8)
         + ((*u8_buf.add(2) as u64) << 16)
@@ -591,7 +591,7 @@ pub unsafe fn mdb_set_pos(mdb: *mut MdbHandle, pos: c_int) -> c_int {
         return 0;
     }
 
-    mdb.cur_pos = pos as std::os::raw::c_uint;
+    mdb.cur_pos = pos as guint32;
     pos
 }
 

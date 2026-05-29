@@ -3,7 +3,6 @@
 //! Ported from `mdbtools/src/util/updrow.c`.
 //! C usage: `updrow <file> <table> <sargs> <updstr>`.
 
-use std::ffi::CStr;
 use std::io::Write;
 use std::os::raw::c_char;
 
@@ -12,9 +11,7 @@ use crate::libmdb::index::*;
 use crate::libmdb::write::*;
 use crate::mdbtools::*;
 use crate::safe::Db;
-use crate::tools::util::{
-    cstr_bytes, cstr_bytes_or_null, cstr_copy, strtok_byte, MutCString, RawBuffer,
-};
+use crate::tools::util::{cstr_bytes_or_null, cstr_copy, RawBuffer};
 
 /// Lenient C-style atoi: skip leading whitespace, accept optional sign, then
 /// read decimal digits until non-digit.
@@ -58,18 +55,14 @@ struct UpdateColumn {
 }
 
 impl UpdateColumn {
-    fn matches_cstr_ascii_case(&self, name: &CStr) -> bool {
-        self.name.as_bytes().eq_ignore_ascii_case(name.to_bytes())
+    fn matches_ascii_case(&self, name: &[u8]) -> bool {
+        self.name.as_bytes().eq_ignore_ascii_case(name)
     }
 }
 
 /// int main(int argc, char **argv)
 pub fn run(args: Args) -> i32 {
     unsafe {
-        // sargs is modified in place by strtok, so use an owned mutable buffer.
-        let mut c_sargs = MutCString::new(&args.sargs);
-        let mut c_updstr = MutCString::new(&args.updstr);
-
         let mut data = RawBuffer::new(255);
         let mut len: i32 = 0;
 
@@ -77,9 +70,6 @@ pub fn run(args: Args) -> i32 {
             Ok(db) => db,
             Err(_) => return 1,
         };
-        let sargname = c_sargs.as_mut_c_char();
-        let updstr = c_updstr.as_mut_c_char();
-
         if let Some(table_owner) = db.read_table(&args.table) {
             let table = table_owner.as_raw();
             let columns: Vec<UpdateColumn> = (&table_owner)
@@ -95,38 +85,34 @@ pub fn run(args: Args) -> i32 {
                 let stdout = std::io::stdout();
                 let mut stdout = stdout.lock();
                 let _ = stdout.write_all(b"updstr ");
-                let _ = stdout.write_all(cstr_bytes_or_null(updstr));
+                let _ = stdout.write_all(args.updstr.as_bytes());
                 let _ = stdout.write_all(b"\n");
             }
 
-            let mut state: *mut c_char = updstr;
-            let colname = strtok_byte(&mut state, b'=');
-            let colval = strtok_byte(&mut state, b'=');
-            let colnum = data.bind_by_name(table, colname, Some(&mut len));
+            let updstr = args.updstr.as_bytes();
+            let (colname, colval) = match updstr.iter().position(|&b| b == b'=') {
+                Some(pos) => (&updstr[..pos], &updstr[pos + 1..]),
+                None => (updstr, b"".as_slice()),
+            };
+            let colnum = data.bind_by_bytes(table, colname, Some(&mut len));
             // C: printf("column %d\n", colnum);
             println!("column {colnum}");
-            read_to_row(table, sargname, &columns);
+            read_to_row(table, args.sargs.as_bytes(), &columns);
             // C: printf("current value of %s is %s, changing to %s\n", colname, data, colval);
             {
                 let stdout = std::io::stdout();
                 let mut stdout = stdout.lock();
                 let _ = stdout.write_all(b"current value of ");
-                let _ = stdout.write_all(cstr_bytes_or_null(colname));
+                let _ = stdout.write_all(colname);
                 let _ = stdout.write_all(b" is ");
                 let _ = stdout.write_all(cstr_bytes_or_null(data.as_c_char()));
                 let _ = stdout.write_all(b", changing to ");
-                let _ = stdout.write_all(cstr_bytes_or_null(colval));
+                let _ = stdout.write_all(colval);
                 let _ = stdout.write_all(b"\n");
             }
 
-            if !colval.is_null() {
-                let colval_bytes = cstr_bytes(colval);
-                len = colval_bytes.len() as i32;
-                cstr_copy(data.as_mut_bytes(), colval_bytes);
-            } else {
-                len = 0;
-                cstr_copy(data.as_mut_bytes(), b"");
-            }
+            len = colval.len() as i32;
+            cstr_copy(data.as_mut_bytes(), colval);
             mdb_update_row(table);
         }
 
@@ -135,43 +121,33 @@ pub fn run(args: Args) -> i32 {
 }
 
 /// void read_to_row(MdbTableDef *table, char *sargname)
-unsafe fn read_to_row(table: *mut MdbTableDef, sargname: *mut c_char, columns: &[UpdateColumn]) {
-    let sargcol: *mut c_char;
-    let sargop: *mut c_char;
-    let sargval: *mut c_char;
+unsafe fn read_to_row(table: *mut MdbTableDef, sargname: &[u8], columns: &[UpdateColumn]) {
     let mut sarg = MdbSargNode::default();
 
-    if !sargname.is_null() {
-        let mut state: *mut c_char = sargname;
-        sargcol = strtok_byte(&mut state, b' ');
-        if let Some(col) = columns
-            .iter()
-            .find(|col| col.matches_cstr_ascii_case(CStr::from_ptr(sargcol)))
-        {
+    if !sargname.is_empty() {
+        let mut parts = sargname.split(|&b| b == b' ').filter(|p| !p.is_empty());
+        let sargcol = parts.next().unwrap_or_default();
+        if let Some(col) = columns.iter().find(|col| col.matches_ascii_case(sargcol)) {
             sarg.col = col.raw;
         }
 
-        sargop = strtok_byte(&mut state, b' ');
-        sargval = strtok_byte(&mut state, b' ');
+        let sargop = parts.next().unwrap_or_default();
+        let sargval = parts.next().unwrap_or_default();
         // C: printf("col %s op %s val %s\n", sargcol, sargop, sargval);
         {
             let stdout = std::io::stdout();
             let mut stdout = stdout.lock();
             let _ = stdout.write_all(b"col ");
-            let _ = stdout.write_all(cstr_bytes_or_null(sargcol));
+            let _ = stdout.write_all(sargcol);
             let _ = stdout.write_all(b" op ");
-            let _ = stdout.write_all(cstr_bytes_or_null(sargop));
+            let _ = stdout.write_all(sargop);
             let _ = stdout.write_all(b" val ");
-            let _ = stdout.write_all(cstr_bytes_or_null(sargval));
+            let _ = stdout.write_all(sargval);
             let _ = stdout.write_all(b"\n");
         }
 
         sarg.op = MDB_EQUAL; /* only support = for now, sorry */
-        sarg.value.i = if sargval.is_null() {
-            0
-        } else {
-            cstr_atoi(cstr_bytes(sargval))
-        };
+        sarg.value.i = cstr_atoi(sargval);
         (*table).sarg_tree = std::ptr::from_mut(&mut sarg);
 
         // mdb_add_sarg_by_name(table, sargcol, &sarg);

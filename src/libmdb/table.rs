@@ -142,16 +142,11 @@ pub unsafe fn mdb_read_table(entry: *mut MdbCatalogEntry) -> *mut MdbTableDef {
      * See https://github.com/mdbtools/mdbtools/issues/120 for discussion. */
     {
         let t = &mut *table;
-        t.num_rows =
-            mdb_get_int32(pg_buf, (*fmt).tab_num_rows_offset as c_int) as std::os::raw::c_uint;
-        t.num_var_cols =
-            mdb_get_int16(pg_buf, (*fmt).tab_num_cols_offset as c_int - 2) as std::os::raw::c_uint;
-        t.num_cols =
-            mdb_get_int16(pg_buf, (*fmt).tab_num_cols_offset as c_int) as std::os::raw::c_uint;
-        t.num_idxs =
-            mdb_get_int32(pg_buf, (*fmt).tab_num_idxs_offset as c_int) as std::os::raw::c_uint;
-        t.num_real_idxs =
-            mdb_get_int32(pg_buf, (*fmt).tab_num_ridxs_offset as c_int) as std::os::raw::c_uint;
+        t.num_rows = mdb_get_int32(pg_buf, (*fmt).tab_num_rows_offset as c_int) as guint32;
+        t.num_var_cols = mdb_get_int16(pg_buf, (*fmt).tab_num_cols_offset as c_int - 2) as guint32;
+        t.num_cols = mdb_get_int16(pg_buf, (*fmt).tab_num_cols_offset as c_int) as guint32;
+        t.num_idxs = mdb_get_int32(pg_buf, (*fmt).tab_num_idxs_offset as c_int) as guint32;
+        t.num_real_idxs = mdb_get_int32(pg_buf, (*fmt).tab_num_ridxs_offset as c_int) as guint32;
     }
 
     /* grab a copy of the usage map */
@@ -179,11 +174,11 @@ pub unsafe fn mdb_read_table(entry: *mut MdbCatalogEntry) -> *mut MdbTableDef {
         t.usage_map = g_memdup2(
             (buf as *mut c_char).add(row_start as usize) as *const c_void,
             t.map_sz,
-        ) as *mut std::os::raw::c_uchar;
+        ) as *mut u8;
         if mdb_get_option(MDB_DEBUG_USAGE as std::os::raw::c_ulong) != 0 {
             let stdout = std::io::stdout();
             let mut lock = stdout.lock();
-            mdb_buffer_dump(&mut lock, buf, row_start as std::os::raw::c_long, t.map_sz);
+            mdb_buffer_dump(&mut lock, buf, row_start as usize, t.map_sz);
         }
         mdb_debug!(
             MDB_DEBUG_USAGE,
@@ -214,7 +209,7 @@ pub unsafe fn mdb_read_table(entry: *mut MdbCatalogEntry) -> *mut MdbTableDef {
         t.free_usage_map = g_memdup2(
             (buf as *mut c_char).add(row_start as usize) as *const c_void,
             t.freemap_sz,
-        ) as *mut std::os::raw::c_uchar;
+        ) as *mut u8;
         mdb_debug!(
             MDB_DEBUG_USAGE,
             "free map found on page {} row {} start {} len {}",
@@ -388,13 +383,13 @@ pub unsafe fn mdb_read_columns(table: *mut MdbTableDef) -> *mut GPtrArray {
     let mdb: *mut MdbHandle = (*(*table).entry).mdb;
     let fmt: &MdbFormatConstants = &*(*mdb).fmt;
     let mut pcol: *mut MdbColumn;
-    let col: *mut std::os::raw::c_uchar;
+    let col: *mut u8;
     let mut cur_pos: c_int;
     let mut name_sz: usize;
 
     (*table).columns = g_ptr_array_new();
 
-    col = g_malloc(fmt.tab_col_entry_size as usize) as *mut std::os::raw::c_uchar;
+    col = g_malloc(fmt.tab_col_entry_size as usize) as *mut u8;
 
     cur_pos = fmt.tab_cols_start_offset as c_int
         + ((*table).num_real_idxs as c_int * fmt.tab_ridx_entry_size as c_int);
@@ -430,8 +425,8 @@ pub unsafe fn mdb_read_columns(table: *mut MdbTableDef) -> *mut GPtrArray {
 
             //fprintf(stdout,"----- column %d -----\n",pcol->col_num);
             // col_var == 3 or 7
-            pc.var_col_num = mdb_get_int16(col as *mut c_void, fmt.tab_col_offset_var as c_int)
-                as std::os::raw::c_uint;
+            pc.var_col_num =
+                mdb_get_int16(col as *mut c_void, fmt.tab_col_offset_var as c_int) as guint32;
             //fprintf(stdout,"var column pos %d\n",pcol->var_col_num);
 
             // col_var == 5 or 9
@@ -549,7 +544,7 @@ pub unsafe fn mdb_table_dump(entry: *mut MdbCatalogEntry, outfile: &mut dyn Writ
         let _ = writeln!(outfile, "number of indices   = {}", t.num_real_idxs);
 
         if !t.props.is_null() {
-            mdb_dump_props(t.props, outfile, 0);
+            mdb_dump_props(t.props, outfile, false);
         }
     }
     mdb_read_columns(table);
@@ -573,7 +568,7 @@ pub unsafe fn mdb_table_dump(entry: *mut MdbCatalogEntry, outfile: &mut dyn Writ
             i, name_s, type_s, c.col_size,
         );
         if !c.props.is_null() {
-            mdb_dump_props(c.props, outfile, 0);
+            mdb_dump_props(c.props, outfile, false);
         }
     }
 

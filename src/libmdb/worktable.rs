@@ -5,7 +5,7 @@ use crate::libmdb::fakeglib::*;
 use crate::libmdb::table::mdb_alloc_tabledef;
 use crate::mdbtools::*;
 use std::ffi::CStr;
-use std::os::raw::{c_char, c_int, c_uint, c_void};
+use std::os::raw::{c_char, c_void};
 
 /*
  * Temp table routines.  These are currently used to generate mock results for
@@ -31,9 +31,9 @@ fn copy_cstr_bounded(dst: &mut [c_char], src: &[u8]) {
 pub unsafe fn mdb_fill_temp_col(
     tcol: *mut MdbColumn,
     col_name: *mut c_char,
-    col_size: c_int,
-    col_type: c_int,
-    is_fixed: c_int,
+    col_size: i32,
+    col_type: i32,
+    is_fixed: bool,
 ) {
     std::ptr::write_bytes(tcol as *mut u8, 0, std::mem::size_of::<MdbColumn>());
     let tcol_ref = &mut *tcol;
@@ -45,24 +45,24 @@ pub unsafe fn mdb_fill_temp_col(
     } else {
         tcol_ref.col_size = mdb_col_fixed_size(tcol);
     }
-    tcol_ref.is_fixed = is_fixed as std::os::raw::c_uchar;
+    tcol_ref.is_fixed = is_fixed as u8;
 }
 
 /// void mdb_fill_temp_field(MdbField *field, void *value, int siz, int is_fixed, int is_null, int start, int colnum)
 pub unsafe fn mdb_fill_temp_field(
     field: *mut MdbField,
     value: *mut c_void,
-    siz: c_int,
-    is_fixed: c_int,
-    is_null: c_int,
-    start: c_int,
-    colnum: c_int,
+    siz: i32,
+    is_fixed: bool,
+    is_null: bool,
+    start: i32,
+    colnum: i32,
 ) {
     let field = &mut *field;
     field.value = value;
     field.siz = siz;
-    field.is_fixed = is_fixed as std::os::raw::c_uchar;
-    field.is_null = is_null as std::os::raw::c_uchar;
+    field.is_fixed = is_fixed as u8;
+    field.is_null = is_null as u8;
     field.start = start;
     field.colnum = colnum;
 }
@@ -94,7 +94,7 @@ pub unsafe fn mdb_temp_table_add_col(table: *mut MdbTableDef, col: *mut MdbColum
     let table_ref = &mut *table;
     let col_ref = &mut *col;
     col_ref.table = table;
-    col_ref.col_num = table_ref.num_cols as c_int;
+    col_ref.col_num = table_ref.num_cols as i32;
     if col_ref.is_fixed == 0 {
         col_ref.var_col_num = table_ref.num_var_cols;
         table_ref.num_var_cols += 1;
@@ -111,13 +111,13 @@ pub unsafe fn mdb_temp_table_add_col(table: *mut MdbTableDef, col: *mut MdbColum
 /// Should be called after setting up all temp table columns
 pub unsafe fn mdb_temp_columns_end(table: *mut MdbTableDef) {
     let table = &mut *table;
-    let mut start: c_uint = 0;
+    let mut start: guint32 = 0;
 
     for i in 0..table.num_cols {
         let col = &mut *g_ptr_array_item::<MdbColumn>(table.columns, i as usize);
         if col.is_fixed != 0 {
-            col.fixed_offset = start as c_int;
-            start += col.col_size as c_uint;
+            col.fixed_offset = start as i32;
+            start += col.col_size as guint32;
         }
     }
 }

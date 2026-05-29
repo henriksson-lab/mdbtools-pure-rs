@@ -137,7 +137,7 @@ fn test_kkd_to_props_customers_lvprop() {
         let mut dump_buf: Vec<u8> = Vec::new();
         for i in 0..(*aprops).len {
             let props = g_ptr_array_index(aprops, i as usize) as *mut MdbProperties;
-            mdb_dump_props(props, &mut dump_buf, 1);
+            mdb_dump_props(props, &mut dump_buf, true);
         }
         let dump = String::from_utf8_lossy(&dump_buf).into_owned();
         eprintln!("--- mdb_dump_props output ---\n{dump}\n--- end ---");

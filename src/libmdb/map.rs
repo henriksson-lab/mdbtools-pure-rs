@@ -4,13 +4,12 @@ use crate::libmdb::fakeglib::*;
 use crate::libmdb::file::{mdb_get_int32, mdb_read_alt_pg, mdb_read_pg};
 use crate::libmdb::write::mdb_pg_get_freespace;
 use crate::mdbtools::*;
-use std::os::raw::{c_int, c_uchar, c_uint};
 
 /// static gint32 mdb_map_find_next0(MdbHandle *mdb, unsigned char *map, unsigned int map_sz, guint32 start_pg)
 unsafe fn mdb_map_find_next0(
     _mdb: *mut MdbHandle,
-    map: *mut c_uchar,
-    map_sz: c_uint,
+    map: *mut u8,
+    map_sz: guint32,
     start_pg: guint32,
 ) -> gint32 {
     if map_sz < 5 {
@@ -18,7 +17,7 @@ unsafe fn mdb_map_find_next0(
     }
 
     let pgnum = mdb_get_int32(map as *mut _, 1) as guint32;
-    let usage_bitmap: *mut c_uchar = map.add(5);
+    let usage_bitmap: *mut u8 = map.add(5);
     let usage_bitlen = (map_sz - 5) * 8;
 
     let start = if start_pg >= pgnum {
@@ -38,8 +37,8 @@ unsafe fn mdb_map_find_next0(
 /// static gint32 mdb_map_find_next1(MdbHandle *mdb, unsigned char *map, unsigned int map_sz, guint32 start_pg)
 unsafe fn mdb_map_find_next1(
     mdb: *mut MdbHandle,
-    map: *mut c_uchar,
-    map_sz: c_uint,
+    map: *mut u8,
+    map_sz: guint32,
     start_pg: guint32,
 ) -> gint32 {
     /*
@@ -57,7 +56,7 @@ unsafe fn mdb_map_find_next1(
     let mut offset: guint32 = (start_pg + 1) % usage_bitlen;
 
     while map_ind < max_map_pgs {
-        let map_pg: guint32 = mdb_get_int32(map as *mut _, ((map_ind * 4) + 1) as c_int) as guint32;
+        let map_pg: guint32 = mdb_get_int32(map as *mut _, ((map_ind * 4) + 1) as i32) as guint32;
         if map_pg == 0 {
             map_ind += 1;
             continue;
@@ -67,7 +66,7 @@ unsafe fn mdb_map_find_next1(
             return -1;
         }
 
-        let usage_bitmap: *mut c_uchar = (*mdb).alt_pg_buf.as_mut_ptr().add(4);
+        let usage_bitmap: *mut u8 = (*mdb).alt_pg_buf.as_mut_ptr().add(4);
         for i in offset..usage_bitlen {
             if *usage_bitmap.add((i / 8) as usize) & (1 << (i % 8)) != 0 {
                 return (map_ind * usage_bitlen + i) as gint32;
@@ -86,8 +85,8 @@ unsafe fn mdb_map_find_next1(
 /// gint32 mdb_map_find_next(MdbHandle *mdb, unsigned char *map, unsigned int map_sz, guint32 start_pg)
 pub unsafe fn mdb_map_find_next(
     mdb: *mut MdbHandle,
-    map: *mut c_uchar,
-    map_sz: c_uint,
+    map: *mut u8,
+    map_sz: guint32,
     start_pg: guint32,
 ) -> gint32 {
     match *map.add(0) {
@@ -107,7 +106,7 @@ pub unsafe fn mdb_alloc_page(_table: *mut MdbTableDef) -> gint32 {
 }
 
 /// gint32 mdb_map_find_next_freepage(MdbTableDef *table, int row_size)
-pub unsafe fn mdb_map_find_next_freepage(table: *mut MdbTableDef, row_size: c_int) -> gint32 {
+pub unsafe fn mdb_map_find_next_freepage(table: *mut MdbTableDef, row_size: i32) -> gint32 {
     let table_ref = &*table;
     let entry: *mut MdbCatalogEntry = table_ref.entry;
     let mdb: *mut MdbHandle = (*entry).mdb;
@@ -118,7 +117,7 @@ pub unsafe fn mdb_map_find_next_freepage(table: *mut MdbTableDef, row_size: c_in
         pgnum = mdb_map_find_next(
             mdb,
             table_ref.free_usage_map,
-            table_ref.freemap_sz as c_uint,
+            table_ref.freemap_sz as guint32,
             cur_pg,
         );
         //printf("looking at page %d\n", pgnum);

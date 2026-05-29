@@ -361,7 +361,7 @@ unsafe fn run_query(sql: *mut MdbSQL, query: &str) -> (Vec<String>, Vec<Vec<Stri
     let mut names = Vec::new();
     for j in 0..ncols {
         let col = g_ptr_array_index((*sql).columns, j as usize) as *mut MdbSQLColumn;
-        names.push(cstr((*col).name));
+        names.push((*col).name_string());
     }
 
     let mut rows = Vec::new();

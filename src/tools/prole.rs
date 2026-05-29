@@ -3,7 +3,6 @@
 //! Ported from `mdbtools/src/util/prole.c`.
 //! C usage: `prole <file> <table.column> [sargs]`.
 
-use std::ffi::{CStr, CString};
 use std::io::Write;
 use std::os::raw::c_char;
 
@@ -12,9 +11,7 @@ use crate::libmdb::dump::*;
 use crate::libmdb::sargs::*;
 use crate::mdbtools::*;
 use crate::safe::Db;
-use crate::tools::util::{
-    cstr_bytes, cstr_bytes_or_null, cstr_copy, strtok_byte, MutCString, RawBuffer,
-};
+use crate::tools::util::{cstr_copy, RawBuffer};
 
 #[derive(clap::Args, Debug)]
 pub struct Args {
@@ -42,50 +39,45 @@ pub fn run(args: Args) -> i32 {
         return 0;
     };
 
-    let colname = CString::new(column_name).unwrap();
-    // sargs is destructively tokenized; own a mutable buffer.
-    let mut sargs_owned = args.sargs.as_deref().map(MutCString::new);
-    let sargname = sargs_owned
-        .as_mut()
-        .map_or(std::ptr::null_mut(), |s| s.as_mut_c_char());
-
     unsafe {
-        dump_ole(table.as_raw(), colname.as_ptr().cast_mut(), sargname);
+        dump_ole(
+            table.as_raw(),
+            column_name.as_bytes(),
+            args.sargs.as_deref().map(str::as_bytes),
+        );
     }
     0
 }
 
 /// void dump_ole(MdbTableDef *table, char *colname, char *sargname)
-unsafe fn dump_ole(table: *mut MdbTableDef, colname: *mut c_char, sargname: *mut c_char) {
+unsafe fn dump_ole(table: *mut MdbTableDef, colname: &[u8], sargname: Option<&[u8]>) {
     let mut ole_data = RawBuffer::new(200000);
     let mut len: i32 = 0;
     let mut sarg = MdbSarg::default();
 
-    ole_data.bind_by_name(table, colname, Some(&mut len));
+    ole_data.bind_by_bytes(table, colname, Some(&mut len));
 
-    if !sargname.is_null() {
-        let mut state: *mut c_char = sargname;
-        let sargcol = strtok_byte(&mut state, b' ');
-        let sargop = strtok_byte(&mut state, b' ');
-        let sargval = strtok_byte(&mut state, b' ');
+    if let Some(sargname) = sargname {
+        let mut parts = sargname.split(|&b| b == b' ').filter(|p| !p.is_empty());
+        let sargcol = parts.next().unwrap_or_default();
+        let sargop = parts.next().unwrap_or_default();
+        let sargval = parts.next().unwrap_or_default();
         // C: printf("col %s op %s val %s\n", sargcol, sargop, sargval);
         {
             let stdout = std::io::stdout();
             let mut stdout = stdout.lock();
             let _ = stdout.write_all(b"col ");
-            let _ = stdout.write_all(cstr_bytes_or_null(sargcol));
+            let _ = stdout.write_all(sargcol);
             let _ = stdout.write_all(b" op ");
-            let _ = stdout.write_all(cstr_bytes_or_null(sargop));
+            let _ = stdout.write_all(sargop);
             let _ = stdout.write_all(b" val ");
-            let _ = stdout.write_all(cstr_bytes_or_null(sargval));
+            let _ = stdout.write_all(sargval);
             let _ = stdout.write_all(b"\n");
         }
 
         sarg.op = MDB_EQUAL; /* only support = for now, sorry */
-        if !sargval.is_null() {
-            cstr_copy(&mut sarg.value.s, cstr_bytes(sargval));
-        }
-        mdb_add_sarg_by_name(table, sargcol, std::ptr::from_mut(&mut sarg));
+        cstr_copy(&mut sarg.value.s, sargval);
+        mdb_add_sarg_by_name_bytes(table, sargcol, std::ptr::from_mut(&mut sarg));
     }
 
     mdb_rewind_table(table);

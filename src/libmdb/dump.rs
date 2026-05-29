@@ -1,7 +1,7 @@
 //! Translation of `src/libmdb/dump.c`
 
 use std::io::Write;
-use std::os::raw::{c_char, c_int, c_long, c_uchar, c_uint, c_void};
+use std::os::raw::{c_char, c_void};
 
 /// void mdb_buffer_dump(const void* buf, off_t start, size_t len)
 ///
@@ -11,14 +11,13 @@ use std::os::raw::{c_char, c_int, c_long, c_uchar, c_uint, c_void};
 pub unsafe fn mdb_buffer_dump(
     outfile: &mut dyn Write,
     buf: *const c_void,
-    start: c_long,
+    start: usize,
     len: usize,
 ) {
     let mut asc: [u8; 20] = [0; 20];
-    let mut k: c_int = 0;
+    let mut k = 0usize;
     // SAFETY: caller passes `buf[start..start+len]` as valid bytes.
-    let bytes: &[c_uchar] =
-        std::slice::from_raw_parts((buf as *const c_uchar).add(start as usize), len);
+    let bytes = std::slice::from_raw_parts((buf as *const u8).add(start), len);
 
     for j in 0..len {
         let c: u8 = bytes[j];
@@ -28,11 +27,11 @@ pub unsafe fn mdb_buffer_dump(
             // Note: original C uses "%04llux  " (decimal offset followed by 'x  ').
             // Reproduce that byte-for-byte: %04 with default width => minimum 4
             // digits, but glibc widens for larger values, matching {:04}.
-            let _ = write!(outfile, "{:04}x  ", start as u64 + j as u64);
+            let _ = write!(outfile, "{:04}x  ", start + j);
         }
         let _ = write!(outfile, "{:02x} ", c);
         // C `isprint` matches 0x20..=0x7e in the C/POSIX locale.
-        asc[k as usize] = if (0x20..=0x7e).contains(&c) { c } else { b'.' };
+        asc[k] = if (0x20..=0x7e).contains(&c) { c } else { b'.' };
         k += 1;
         if k == 8 {
             let _ = write!(outfile, " ");
@@ -65,7 +64,7 @@ fn cstr_from_buf(asc: &[u8]) -> String {
 /// Convenience wrapper: dump to the process stdout. Matches the historical
 /// 3-arg signature so internal debug-path callers in other libmdb files do
 /// not need to plumb a writer through.
-pub unsafe fn mdb_buffer_dump_stdout(buf: *const c_void, start: c_long, len: usize) {
+pub unsafe fn mdb_buffer_dump_stdout(buf: *const c_void, start: usize, len: usize) {
     let stdout = std::io::stdout();
     let mut lock = stdout.lock();
     mdb_buffer_dump(&mut lock, buf, start, len);

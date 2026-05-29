@@ -10,7 +10,7 @@ use crate::mdb_debug;
 use crate::mdbtools::*;
 use std::ffi::CStr;
 use std::io::Write;
-use std::os::raw::{c_char, c_int, c_void};
+use std::os::raw::{c_char, c_void};
 
 /// `strcmp(a, b)` — byte-wise NUL-terminated C string compare.
 fn cstr_eq(a: &CStr, b: &CStr) -> bool {
@@ -20,7 +20,7 @@ fn cstr_eq(a: &CStr, b: &CStr) -> bool {
 /// g_str_hash callback (matches GHashFunc)
 unsafe extern "C" fn g_str_hash(v: gconstpointer) -> guint {
     /* glib's djb2-ish hash */
-    let mut p = v as *const std::os::raw::c_uchar;
+    let mut p = v as *const u8;
     let mut h: u32 = 5381;
     while *p != 0 {
         h = h.wrapping_mul(33).wrapping_add(*p as u32);
@@ -35,14 +35,14 @@ unsafe extern "C" fn g_str_equal_g(a: gconstpointer, b: gconstpointer) -> gboole
 }
 
 /// static GPtrArray *mdb_read_props_list(MdbHandle *mdb, c_char *kkd, int len)
-unsafe fn mdb_read_props_list(mdb: *mut MdbHandle, kkd: *mut c_char, len: c_int) -> *mut GPtrArray {
-    let mut i: c_int = 0;
+unsafe fn mdb_read_props_list(mdb: *mut MdbHandle, kkd: *mut c_char, len: usize) -> *mut GPtrArray {
+    let mut i: usize = 0;
 
     let names: *mut GPtrArray = g_ptr_array_new();
     // #if MDB_DEBUG: mdb_buffer_dump(kkd, 0, len);
-    let mut pos: c_int = 0;
+    let mut pos: usize = 0;
     while pos < len {
-        let record_len: guint32 = mdb_get_int16(kkd as *mut c_void, pos) as guint32;
+        let record_len = mdb_get_int16(kkd as *mut c_void, pos as i32) as usize;
         pos += 2;
         if mdb_get_option(MDB_DEBUG_PROPS as std::os::raw::c_ulong) != 0 {
             eprint!("{:02} ", i);
@@ -52,21 +52,21 @@ unsafe fn mdb_read_props_list(mdb: *mut MdbHandle, kkd: *mut c_char, len: c_int)
             mdb_buffer_dump(
                 &mut lock,
                 kkd as *const c_void,
-                (pos - 2) as std::os::raw::c_long,
+                (pos - 2) as usize,
                 (record_len + 2) as usize,
             );
         }
         /* worst case scenario is 3 bytes out per byte in */
-        let name = g_malloc((3 * record_len + 1) as usize) as *mut c_char;
+        let name = g_malloc(3 * record_len + 1) as *mut c_char;
         mdb_unicode2ascii(
             mdb,
-            kkd.add(pos as usize) as *const c_char,
-            record_len as usize,
+            kkd.add(pos) as *const c_char,
+            record_len,
             name,
-            (3 * record_len + 1) as usize,
+            3 * record_len + 1,
         );
 
-        pos += record_len as c_int;
+        pos += record_len;
         g_ptr_array_add(names, name as *mut c_void);
         // #if MDB_DEBUG: printf("new len = %d\n", names->len);
     }
@@ -118,25 +118,25 @@ unsafe fn mdb_read_props(
     mdb: *mut MdbHandle,
     names: *mut GPtrArray,
     kkd: *mut c_char,
-    len: c_int,
+    len: usize,
 ) -> *mut MdbProperties {
-    let mut i: c_int = 0;
+    let mut i: usize = 0;
 
     // #if MDB_DEBUG: mdb_buffer_dump(kkd, 0, len);
-    let mut pos: c_int = 0;
+    let mut pos: usize = 0;
 
     pos += 4;
-    let name_len: guint32 = mdb_get_int16(kkd as *mut c_void, pos) as guint32;
+    let name_len = mdb_get_int16(kkd as *mut c_void, pos as i32) as usize;
     pos += 2;
     let props: *mut MdbProperties = mdb_alloc_props();
     if name_len != 0 {
-        (*props).name = g_malloc((3 * name_len + 1) as usize) as *mut c_char;
+        (*props).name = g_malloc(3 * name_len + 1) as *mut c_char;
         mdb_unicode2ascii(
             mdb,
-            kkd.add(pos as usize) as *const c_char,
-            name_len as usize,
+            kkd.add(pos) as *const c_char,
+            name_len,
             (*props).name,
-            (3 * name_len + 1) as usize,
+            3 * name_len + 1,
         );
         mdb_debug!(
             MDB_DEBUG_PROPS,
@@ -144,27 +144,30 @@ unsafe fn mdb_read_props(
             CStr::from_ptr((*props).name as *const c_char).to_string_lossy()
         );
     }
-    pos += name_len as c_int;
+    pos += name_len;
 
     (*props).hash = g_hash_table_new(Some(g_str_hash), Some(g_str_equal_g));
 
     while pos < len {
-        let record_len: guint32 = mdb_get_int16(kkd as *mut c_void, pos) as guint32;
-        let mut dtype: c_int = *kkd.add((pos + 3) as usize) as c_int;
-        let elem: guint = mdb_get_int16(kkd as *mut c_void, pos + 4) as guint;
+        let record_len = mdb_get_int16(kkd as *mut c_void, pos as i32) as usize;
+        let mut dtype = *kkd.add(pos + 3) as i32;
+        let elem: guint = mdb_get_int16(kkd as *mut c_void, (pos + 4) as i32) as guint;
         if elem >= (*names).len {
             break;
         }
-        let dsize: c_int = mdb_get_int16(kkd as *mut c_void, pos + 6);
-        if dsize < 0 || pos + 8 + dsize > len {
+        let dsize_i32 = mdb_get_int16(kkd as *mut c_void, (pos + 6) as i32);
+        let Ok(dsize) = usize::try_from(dsize_i32) else {
+            break;
+        };
+        if pos + 8 + dsize > len {
             break;
         }
         // Mirror C's `%.*s`: copy up to `dsize` bytes, but stop early at a
         // NUL terminator if one occurs before that count is reached.
         let value = {
-            let src = kkd.add((pos + 8) as usize) as *const u8;
+            let src = kkd.add(pos + 8) as *const u8;
             let mut n = 0usize;
-            while n < dsize as usize && *src.add(n) != 0 {
+            while n < dsize && *src.add(n) != 0 {
                 n += 1;
             }
             let slice = std::slice::from_raw_parts(src, n);
@@ -179,17 +182,17 @@ unsafe fn mdb_read_props(
                 "elem {} ({}) dsize {} dtype {}",
                 elem,
                 CStr::from_ptr(name as *const c_char).to_string_lossy(),
-                dsize,
+                dsize_i32,
                 dtype
             );
             let stdout = std::io::stdout();
             let mut lock = stdout.lock();
-            mdb_buffer_dump(&mut lock, value as *const c_void, 0, dsize as usize);
+            mdb_buffer_dump(&mut lock, value as *const c_void, 0, dsize);
         }
         if dtype == MDB_MEMO {
             dtype = MDB_TEXT;
         } else if dtype == MDB_BINARY
-            && dsize == 16
+            && dsize_i32 == 16
             && cstr_eq(
                 CStr::from_ptr(name),
                 CStr::from_bytes_with_nul_unchecked(b"GUID\0"),
@@ -211,17 +214,18 @@ unsafe fn mdb_read_props(
             g_hash_table_insert(
                 (*props).hash,
                 g_strdup(name) as *mut c_void,
-                rust_string_to_c(&format!("(binary data of length {})", dsize)) as *mut c_void,
+                rust_string_to_c(&format!("(binary data of length {})", dsize_i32)) as *mut c_void,
             );
         } else {
             g_hash_table_insert(
                 (*props).hash,
                 g_strdup(name) as *mut c_void,
-                mdb_col_to_string(mdb, kkd as *mut c_void, pos + 8, dtype, dsize) as *mut c_void,
+                mdb_col_to_string(mdb, kkd as *mut c_void, (pos + 8) as i32, dtype, dsize_i32)
+                    as *mut c_void,
             );
         }
         g_free(value as *mut c_void);
-        pos += record_len as c_int;
+        pos += record_len;
     }
     props
 }
@@ -250,9 +254,9 @@ unsafe extern "C" fn print_keyvalue(key: gpointer, value: gpointer, outfile: gpo
 }
 
 /// void mdb_dump_props(MdbProperties *props, FILE *outfile, int show_name)
-pub unsafe fn mdb_dump_props(props: *mut MdbProperties, outfile: &mut dyn Write, show_name: c_int) {
+pub unsafe fn mdb_dump_props(props: *mut MdbProperties, outfile: &mut dyn Write, show_name: bool) {
     let p: &MdbProperties = &*props;
-    if show_name != 0 {
+    if show_name {
         let name_s = if !p.name.is_null() {
             CStr::from_ptr(p.name as *const c_char)
                 .to_string_lossy()
@@ -270,7 +274,7 @@ pub unsafe fn mdb_dump_props(props: *mut MdbProperties, outfile: &mut dyn Write,
         Some(print_keyvalue),
         (&mut sink) as *mut &mut dyn Write as *mut c_void,
     );
-    if show_name != 0 {
+    if show_name {
         let _ = writeln!(outfile);
     }
 }
@@ -311,8 +315,8 @@ pub unsafe fn mdb_kkd_to_props(
 
     let mut pos: usize = 4;
     while pos < len {
-        let record_len: guint32 = mdb_get_int32(buffer, pos as c_int) as guint32;
-        let record_type: guint16 = mdb_get_int16(buffer, (pos + 4) as c_int) as guint16;
+        let record_len = mdb_get_int32(buffer, pos as i32) as usize;
+        let record_type: guint16 = mdb_get_int16(buffer, (pos + 4) as i32) as guint16;
         mdb_debug!(
             MDB_DEBUG_PROPS,
             "prop chunk type:0x{:04x} len:{}",
@@ -328,7 +332,7 @@ pub unsafe fn mdb_kkd_to_props(
                 names = mdb_read_props_list(
                     mdb,
                     (buffer as *mut c_char).add(pos + 6) as *mut c_char,
-                    (record_len - 6) as c_int,
+                    record_len - 6,
                 );
             }
             0x00 | 0x01 | 0x02 => {
@@ -339,17 +343,17 @@ pub unsafe fn mdb_kkd_to_props(
                         mdb,
                         names,
                         (buffer as *mut c_char).add(pos + 6) as *mut c_char,
-                        (record_len - 6) as c_int,
+                        record_len - 6,
                     );
                     g_ptr_array_add(result, props as *mut c_void);
                     //mdb_dump_props(props, stderr, 1);
                 }
             }
             _ => {
-                eprintln!("Unknown record type {}", record_type as c_int);
+                eprintln!("Unknown record type {}", record_type as i32);
             }
         }
-        pos += record_len as usize;
+        pos += record_len;
     }
     if !names.is_null() {
         free_names(names);
