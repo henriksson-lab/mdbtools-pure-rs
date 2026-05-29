@@ -90,8 +90,7 @@ pub unsafe fn mdb_set_bind_size(mdb: *mut MdbHandle, bind_size: usize) {
 /// void mdb_set_date_fmt(MdbHandle *mdb, const char *fmt)
 pub unsafe fn mdb_set_date_fmt(mdb: *mut MdbHandle, fmt: *const c_char) {
     let mdb = &mut *mdb;
-    let len = mdb.date_fmt.len();
-    let dst = std::slice::from_raw_parts_mut(mdb.date_fmt.as_mut_ptr() as *mut u8, len);
+    let dst = &mut mdb.date_fmt[..];
     let src = if fmt.is_null() {
         None
     } else {
@@ -103,8 +102,7 @@ pub unsafe fn mdb_set_date_fmt(mdb: *mut MdbHandle, fmt: *const c_char) {
 /// void mdb_set_shortdate_fmt(MdbHandle *mdb, const char *fmt)
 pub unsafe fn mdb_set_shortdate_fmt(mdb: *mut MdbHandle, fmt: *const c_char) {
     let mdb = &mut *mdb;
-    let len = mdb.shortdate_fmt.len();
-    let dst = std::slice::from_raw_parts_mut(mdb.shortdate_fmt.as_mut_ptr() as *mut u8, len);
+    let dst = &mut mdb.shortdate_fmt[..];
     let src = if fmt.is_null() {
         None
     } else {
@@ -599,23 +597,25 @@ pub unsafe fn mdb_fetch_row(table: *mut MdbTableDef) -> i32 {
 
     loop {
         if (*table).is_temp_table != 0 {
-            let pages: *mut GPtrArray = (*table).temp_table_pages;
-            if (*pages).len == 0 {
+            let pages = &(*table).temp_table_pages;
+            if pages.is_empty() {
                 return 0;
             }
+            let npages = pages.len() as u32;
             rows = mdb_get_int16(
-                g_ptr_array_item::<c_void>(pages, ((*table).cur_pg_num - 1) as usize),
+                pages[((*table).cur_pg_num - 1) as usize] as *mut c_void,
                 (*fmt).row_count_offset as i32,
             ) as u32;
             if (*table).cur_row >= rows {
                 (*table).cur_row = 0;
                 (*table).cur_pg_num += 1;
-                if (*table).cur_pg_num > (*pages).len as u32 {
+                if (*table).cur_pg_num > npages {
                     return 0;
                 }
             }
+            let src = (&(*table).temp_table_pages)[((*table).cur_pg_num - 1) as usize] as *const u8;
             std::ptr::copy_nonoverlapping(
-                g_ptr_array_item::<u8>(pages, ((*table).cur_pg_num - 1) as usize) as *const u8,
+                src,
                 (*mdb).pg_buf.as_mut_ptr() as *mut u8,
                 (*fmt).pg_size as usize,
             );

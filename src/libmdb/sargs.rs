@@ -49,7 +49,10 @@ pub unsafe fn mdb_test_string(node: *mut MdbSargNode, s: *mut c_char) -> i32 {
 
 pub unsafe fn mdb_test_string_bytes(node: *mut MdbSargNode, s: &[u8]) -> i32 {
     let node = &mut *node;
-    let value = CStr::from_ptr(node.value.s.as_ptr()).to_bytes();
+    let value = {
+        let s = &node.value.s;
+        &s[..s.iter().position(|&b| b == 0).unwrap_or(s.len())]
+    };
     if node.op == MDB_LIKE {
         return mdb_like_cmp_bytes(s, value);
     }

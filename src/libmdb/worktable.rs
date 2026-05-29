@@ -15,15 +15,13 @@ use std::os::raw::{c_char, c_void};
 /// Copy NUL-terminated `src` into the fixed-size buffer `dst`, matching
 /// `snprintf(dst, dst.len(), "%s", src)` semantics (truncates and always
 /// NUL-terminates as long as `dst.len() > 0`).
-fn copy_cstr_bounded(dst: &mut [c_char], src: &[u8]) {
+fn copy_cstr_bounded(dst: &mut [u8], src: &[u8]) {
     if dst.is_empty() {
         return;
     }
     let max = dst.len() - 1;
     let take = src.len().min(max);
-    for i in 0..take {
-        dst[i] = src[i] as c_char;
-    }
+    dst[..take].copy_from_slice(&src[..take]);
     dst[take] = 0;
 }
 
@@ -84,7 +82,7 @@ pub unsafe fn mdb_create_temp_table(mdb: *mut MdbHandle, name: *mut c_char) -> *
     let table_ref = &mut *table;
     table_ref.columns = g_ptr_array_new();
     table_ref.is_temp_table = 1;
-    table_ref.temp_table_pages = g_ptr_array_new();
+    // `temp_table_pages` defaults to an empty `Vec` (see `MdbTableDef::default`).
 
     table
 }

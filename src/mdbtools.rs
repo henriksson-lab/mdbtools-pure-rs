@@ -92,8 +92,9 @@ pub const MDB_ILIKE: i32 = 12;
 pub const MDB_NEQ: i32 = 13;
 
 #[repr(C)]
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum MdbStrategy {
+    #[default]
     MDB_TABLE_SCAN,
     MDB_LEAF_SCAN,
     MDB_INDEX_SCAN,
@@ -214,7 +215,7 @@ pub struct MdbFile {
     pub writable: i32,
     pub jet_version: u32,
     pub db_key: u32,
-    pub db_passwd: [c_char; 14],
+    pub db_passwd: [u8; 14],
     pub stats: *mut MdbStatistics,
     /* free map */
     pub map_sz: i32,
@@ -260,8 +261,8 @@ pub struct MdbHandle {
     pub alt_pg_buf: [u8; MDB_PGSIZE],
     pub fmt: &'static MdbFormatConstants,
     pub bind_size: usize,
-    pub date_fmt: [c_char; 64],
-    pub shortdate_fmt: [c_char; 64],
+    pub date_fmt: [u8; 64],
+    pub shortdate_fmt: [u8; 64],
     pub repid_fmt: MdbUuidFormat,
     pub boolean_false_value: *const c_char,
     pub boolean_true_value: *const c_char,
@@ -283,7 +284,7 @@ pub struct MdbHandle {
 #[repr(C)]
 pub struct MdbCatalogEntry {
     pub mdb: *mut MdbHandle,
-    pub object_name: [c_char; MDB_MAX_OBJ_NAME + 1],
+    pub object_name: [u8; MDB_MAX_OBJ_NAME + 1],
     pub object_type: i32,
     pub table_pg: u64, /* misnomer since object may not be a table */
     pub props: *mut GPtrArray,           /* GPtrArray of MdbProperties */
@@ -314,7 +315,7 @@ pub struct MdbProperties {
 pub union MdbAny {
     pub i: i32,
     pub d: f64,
-    pub s: [c_char; 256],
+    pub s: [u8; 256],
 }
 
 impl Default for MdbAny {
@@ -326,7 +327,7 @@ impl Default for MdbAny {
 #[repr(C)]
 pub struct MdbColumn {
     pub table: *mut MdbTableDef,
-    pub name: [c_char; MDB_MAX_OBJ_NAME + 1],
+    pub name: [u8; MDB_MAX_OBJ_NAME + 1],
     pub col_type: i32,
     pub col_size: i32,
     pub bind_ptr: *mut c_void,
@@ -461,7 +462,7 @@ impl Default for MdbIndexChain {
 #[repr(C)]
 pub struct MdbTableDef {
     pub entry: *mut MdbCatalogEntry,
-    pub name: [c_char; MDB_MAX_OBJ_NAME + 1],
+    pub name: [u8; MDB_MAX_OBJ_NAME + 1],
     pub num_cols: u32,
     pub columns: *mut GPtrArray,
     pub num_rows: u32,
@@ -492,13 +493,53 @@ pub struct MdbTableDef {
     pub num_var_cols: u32, /* to know if row has variable columns */
     /* temp table */
     pub is_temp_table: u32,
-    pub temp_table_pages: *mut GPtrArray,
+    /// In-memory pages backing a temp table. The `Vec` is owned by this
+    /// struct (so `MdbTableDef` must be `Box`-allocated, not `g_new0`-zeroed);
+    /// each element is a `g_malloc`-allocated page buffer still freed manually
+    /// in `mdb_free_tabledef`.
+    pub temp_table_pages: Vec<*mut u8>,
+}
+
+impl Default for MdbTableDef {
+    fn default() -> Self {
+        Self {
+            entry: std::ptr::null_mut(),
+            name: [0; MDB_MAX_OBJ_NAME + 1],
+            num_cols: 0,
+            columns: std::ptr::null_mut(),
+            num_rows: 0,
+            index_start: 0,
+            num_real_idxs: 0,
+            num_idxs: 0,
+            indices: std::ptr::null_mut(),
+            first_data_pg: 0,
+            cur_pg_num: 0,
+            cur_phys_pg: 0,
+            cur_row: 0,
+            noskip_del: 0,
+            map_base_pg: 0,
+            map_sz: 0,
+            usage_map: std::ptr::null_mut(),
+            freemap_base_pg: 0,
+            freemap_sz: 0,
+            free_usage_map: std::ptr::null_mut(),
+            sarg_tree: std::ptr::null_mut(),
+            strategy: MdbStrategy::default(),
+            scan_idx: std::ptr::null_mut(),
+            mdbidx: std::ptr::null_mut(),
+            chain: std::ptr::null_mut(),
+            props: std::ptr::null_mut(),
+            num_var_cols: 0,
+            is_temp_table: 0,
+            temp_table_pages: Vec::new(),
+        }
+    }
 }
 
 #[repr(C)]
 pub struct mdbindex {
     pub index_num: i32,
-    pub name: [c_char; MDB_MAX_OBJ_NAME + 1],
+    pub name: [u8; MDB_MAX_OBJ_NAME + 1],
     pub index_type: u8,
     pub first_pg: u32,
     pub num_rows: i32, /* number rows in index */
@@ -511,7 +552,7 @@ pub struct mdbindex {
 
 #[repr(C)]
 pub struct MdbColumnProp {
-    pub name: [c_char; MDB_MAX_OBJ_NAME + 1],
+    pub name: [u8; MDB_MAX_OBJ_NAME + 1],
 }
 
 #[repr(C)]
@@ -610,15 +651,20 @@ impl std::io::Seek for MdbStream {
 /* buffers (saves callers from `CStr::from_ptr(self.X.as_ptr())`)      */
 /* ------------------------------------------------------------------ */
 
-/// Helper: a `[c_char; N]` field is a NUL-terminated C string up to N bytes.
-/// Reinterpret as `&[u8]` and slice up to (and including) the NUL terminator.
+/// Helper: a `[u8; N]` field is a NUL-terminated string up to N bytes.
+/// Slice up to (and not including) the NUL terminator. No UTF-8 assumption —
+/// the bytes are returned verbatim (Access stores codepage/UCS-2-derived data).
 #[inline]
-fn cbuf_to_cstr<const N: usize>(buf: &[c_char; N]) -> &std::ffi::CStr {
-    // SAFETY: the buffer's lifetime is tied to `buf`'s borrow. We bound the
-    // search to N bytes; `CStr::from_bytes_until_nul` returns an error if no
-    // NUL is found (fall back to empty CStr in that pathological case).
-    let bytes: &[u8] = unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const u8, N) };
-    std::ffi::CStr::from_bytes_until_nul(bytes).unwrap_or(c"")
+fn cbuf_bytes<const N: usize>(buf: &[u8; N]) -> &[u8] {
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(N);
+    &buf[..end]
+}
+
+/// Helper: same buffer as a borrowed `&CStr` (kept for the legacy `name()`
+/// accessors). Built directly from the byte buffer — no `CStr::from_ptr`.
+#[inline]
+fn cbuf_to_cstr<const N: usize>(buf: &[u8; N]) -> &std::ffi::CStr {
+    std::ffi::CStr::from_bytes_until_nul(buf).unwrap_or(c"")
 }
 
 impl MdbCatalogEntry {

@@ -208,7 +208,7 @@ pub fn run(args: Args) -> i32 {
                 .find(|entry| {
                     entry.object_type() == MDB_QUERY && (*entry.as_raw()).name() == query_name
                 })
-                .map(|entry| CStr::from_ptr((*entry.as_raw()).object_name.as_ptr()).to_owned());
+                .map(|entry| (*entry.as_raw()).name().to_owned());
 
             let Some(query_object_name) = query_object_name else {
                 let qn = query_name.to_string_lossy();

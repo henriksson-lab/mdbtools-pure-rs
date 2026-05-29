@@ -330,7 +330,7 @@ fn test_index_scan_vs_table_scan_with_text_sarg() {
         let mut sarg: MdbSarg = std::mem::zeroed();
         sarg.op = MDB_EQUAL;
         for (i, b) in target.bytes().enumerate() {
-            sarg.value.s[i] = b as c_char;
+            sarg.value.s[i] = b as u8;
         }
         sarg.value.s[target.len()] = 0;
         assert_eq!(
@@ -364,7 +364,7 @@ fn test_index_scan_vs_table_scan_with_text_sarg() {
         let mut sarg_b: MdbSarg = std::mem::zeroed();
         sarg_b.op = MDB_EQUAL;
         for (i, b) in target.bytes().enumerate() {
-            sarg_b.value.s[i] = b as c_char;
+            sarg_b.value.s[i] = b as u8;
         }
         sarg_b.value.s[target.len()] = 0;
         assert_eq!(

@@ -190,7 +190,7 @@ pub unsafe fn mdb_read_indices(table: *mut MdbTableDef) -> *mut GPtrArray {
                 mdb,
                 tmpbuf,
                 name_sz as usize,
-                (*pidx).name.as_mut_ptr(),
+                (*pidx).name.as_mut_ptr() as *mut c_char,
                 std::mem::size_of_val(&(*pidx).name),
             );
         }
@@ -1028,7 +1028,7 @@ pub unsafe fn mdb_index_compute_cost(table: *mut MdbTableDef, idx: *mut MdbIndex
 
     /*
      * a like with a wild card first is useless as a sarg */
-    if ((*sarg).op == MDB_LIKE || (*sarg).op == MDB_ILIKE) && (*sarg).value.s[0] == b'%' as c_char {
+    if ((*sarg).op == MDB_LIKE || (*sarg).op == MDB_ILIKE) && (*sarg).value.s[0] == b'%' {
         return 0;
     }
 

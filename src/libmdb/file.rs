@@ -224,7 +224,7 @@ unsafe fn mdb_handle_from_stream(stream: *mut MdbStream, flags: MdbFileFlags) ->
         /* Bug - JET3 supports 20 byte passwords, this is currently just 14 bytes */
         std::ptr::copy_nonoverlapping(
             (*mdb).pg_buf.as_ptr().add(0x42),
-            (*(*mdb).f).db_passwd.as_mut_ptr() as *mut u8,
+            (*(*mdb).f).db_passwd.as_mut_ptr(),
             std::mem::size_of_val(&(*(*mdb).f).db_passwd),
         );
     }

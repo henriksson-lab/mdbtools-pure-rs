@@ -76,11 +76,13 @@ unsafe extern "C" fn mdb_col_comparer(a: gconstpointer, b: gconstpointer) -> i32
 
 /// MdbTableDef *mdb_alloc_tabledef(MdbCatalogEntry *entry)
 pub unsafe fn mdb_alloc_tabledef(entry: *mut MdbCatalogEntry) -> *mut MdbTableDef {
-    let table = g_new0::<MdbTableDef>();
+    // Box-allocated (not `g_new0`-zeroed) because `MdbTableDef` now owns a
+    // `Vec` field (`temp_table_pages`); a zeroed `Vec` would be UB.
+    let table = Box::into_raw(Box::new(MdbTableDef::default()));
     let t = &mut *table;
     t.entry = entry;
     let entry_ref = &*entry;
-    let dst = std::slice::from_raw_parts_mut(t.name.as_mut_ptr() as *mut u8, t.name.len());
+    let dst = &mut t.name[..];
     copy_cstr_into(dst, Some(entry_ref.name()));
 
     table
@@ -94,11 +96,12 @@ pub unsafe fn mdb_free_tabledef(table: *mut MdbTableDef) {
     {
         let t = &mut *table;
         if t.is_temp_table != 0 {
-            /* Temp table pages are being stored in memory */
-            for i in 0..(*t.temp_table_pages).len {
-                g_free(g_ptr_array_item::<c_void>(t.temp_table_pages, i as usize));
+            /* Temp table pages are being stored in memory. The `Vec` itself is
+             * dropped with the `Box` below; the page buffers it points at were
+             * `g_malloc`'d, so free them explicitly here. */
+            for &pg in &t.temp_table_pages {
+                g_free(pg as *mut c_void);
             }
-            g_ptr_array_free(t.temp_table_pages, TRUE);
             /* Temp tables use dummy entries */
             g_free(t.entry as *mut c_void);
         }
@@ -107,7 +110,7 @@ pub unsafe fn mdb_free_tabledef(table: *mut MdbTableDef) {
         g_free(t.usage_map as *mut c_void);
         g_free(t.free_usage_map as *mut c_void);
     }
-    g_free(table as *mut c_void);
+    drop(Box::from_raw(table));
 }
 
 /// MdbTableDef *mdb_read_table(MdbCatalogEntry *entry)
@@ -491,7 +494,7 @@ pub unsafe fn mdb_read_columns(table: *mut MdbTableDef) -> *mut GPtrArray {
                 mdb,
                 tmp_buf,
                 name_sz,
-                pc.name.as_mut_ptr(),
+                pc.name.as_mut_ptr() as *mut c_char,
                 std::mem::size_of_val(&pc.name),
             );
         }

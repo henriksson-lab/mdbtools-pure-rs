@@ -798,15 +798,14 @@ pub unsafe fn mdb_add_row_to_pg(
     let fmt: *const MdbFormatConstants = (*mdb).fmt;
 
     if (*table).is_temp_table != 0 {
-        let pages: *mut GPtrArray = (*table).temp_table_pages;
-        if (*pages).len == 0 {
+        if (*table).temp_table_pages.is_empty() {
             new_pg = mdb_new_data_pg(entry);
-            g_ptr_array_add(pages, new_pg);
+            (*table).temp_table_pages.push(new_pg as *mut u8);
         } else {
-            new_pg = g_ptr_array_item::<c_void>(pages, ((*pages).len - 1) as usize);
+            new_pg = *(*table).temp_table_pages.last().unwrap() as *mut c_void;
             if mdb_get_int16(new_pg, 2) < new_row_size + 2 {
                 new_pg = mdb_new_data_pg(entry);
-                g_ptr_array_add(pages, new_pg);
+                (*table).temp_table_pages.push(new_pg as *mut u8);
             }
         }
 

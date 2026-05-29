@@ -56,8 +56,8 @@ fn test_create_temp_table_and_columns() {
         assert_eq!((*table).is_temp_table, 1, "is_temp_table not set");
         assert!(!(*table).columns.is_null(), "columns array not allocated");
         assert!(
-            !(*table).temp_table_pages.is_null(),
-            "temp_table_pages not allocated"
+            (*table).temp_table_pages.is_empty(),
+            "fresh temp table should have no pages yet"
         );
         assert_eq!((*table).num_cols, 0, "fresh temp table should have 0 cols");
         assert_eq!(

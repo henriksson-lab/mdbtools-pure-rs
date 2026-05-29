@@ -65,7 +65,7 @@ unsafe fn mk_str(op: c_int, val: &str) -> MdbSargNode {
     node.op = op;
     let bytes = val.as_bytes();
     for (i, b) in bytes.iter().enumerate() {
-        node.value.s[i] = *b as c_char;
+        node.value.s[i] = *b as u8;
     }
     node.value.s[bytes.len()] = 0;
     node

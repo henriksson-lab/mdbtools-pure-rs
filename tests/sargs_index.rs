@@ -121,7 +121,7 @@ fn test_sarg_string_ops() {
             node.op = op;
             let bytes = val.as_bytes();
             for (i, b) in bytes.iter().enumerate() {
-                node.value.s[i] = *b as c_char;
+                node.value.s[i] = *b as u8;
             }
             node.value.s[bytes.len()] = 0;
             node
@@ -267,7 +267,7 @@ fn test_sarg_filter_country_germany() {
         sarg.op = MDB_EQUAL;
         let germany = b"Germany";
         for (i, b) in germany.iter().enumerate() {
-            sarg.value.s[i] = *b as c_char;
+            sarg.value.s[i] = *b as u8;
         }
         sarg.value.s[germany.len()] = 0;
         let colname = CString::new("Country").unwrap();
@@ -286,7 +286,7 @@ fn test_sarg_filter_country_germany() {
         node.op = MDB_EQUAL;
         node.col = country;
         for (i, b) in germany.iter().enumerate() {
-            node.value.s[i] = *b as c_char;
+            node.value.s[i] = *b as u8;
         }
         node.value.s[germany.len()] = 0;
         (*table).sarg_tree = &mut node;

@@ -570,10 +570,10 @@ pub unsafe fn mdb_sql_dump_node(node: *mut MdbSargNode, level: i32) {
             println!(" > {}", n.value.i);
         }
         MDB_LIKE => {
-            println!(" like {}", cstr_lossy(n.value.s.as_ptr()));
+            println!(" like {}", cstr_lossy(n.value.s.as_ptr() as *const c_char));
         }
         MDB_ILIKE => {
-            println!(" ilike {}", cstr_lossy(n.value.s.as_ptr()));
+            println!(" ilike {}", cstr_lossy(n.value.s.as_ptr() as *const c_char));
         }
         MDB_EQUAL => {
             println!(" = {}", n.value.i);
@@ -955,7 +955,7 @@ pub unsafe fn mdb_sql_add_sarg_bytes(
                 let max = buf_size.saturating_sub(1).min(body_len);
                 let body = constant.get(1..1 + max).unwrap_or_default();
                 for (k, &b) in body.iter().enumerate() {
-                    n.value.s[k] = b as c_char;
+                    n.value.s[k] = b;
                 }
                 n.value.s[max] = 0;
                 n.val_type = MDB_TEXT as u8;
@@ -1549,7 +1549,7 @@ pub unsafe fn mdb_sql_select(sql: *mut MdbSQL) {
     if (*sql).all_columns != 0 {
         for i in 0..(*table).num_cols {
             col = g_ptr_array_item::<MdbColumn>((*table).columns, i as usize);
-            mdb_sql_add_column(sql, (*col).name.as_mut_ptr());
+            mdb_sql_add_column(sql, (*col).name.as_mut_ptr() as *mut c_char);
         }
     }
     /* verify all specified columns exist in this table */

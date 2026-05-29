@@ -161,10 +161,7 @@ pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: i32) -> *mut GPtrAr
         m.mdb = mdb;
         m.object_type = MDB_TABLE;
         m.table_pg = 2;
-        let dst = std::slice::from_raw_parts_mut(
-            m.object_name.as_mut_ptr() as *mut u8,
-            m.object_name.len(),
-        );
+        let dst = &mut m.object_name[..];
         copy_cstr_into(dst, c"MSysObjects");
     }
 
@@ -245,10 +242,7 @@ pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: i32) -> *mut GPtrAr
                 {
                     let e = &mut *entry;
                     e.mdb = mdb;
-                    let dst = std::slice::from_raw_parts_mut(
-                        e.object_name.as_mut_ptr() as *mut u8,
-                        e.object_name.len(),
-                    );
+                    let dst = &mut e.object_name[..];
                     copy_bytes_into(dst, nul_terminated_bytes(&obj_name));
                     e.object_type = type_ & 0x7F;
                     e.table_pg = (c_atol_bytes(nul_terminated_bytes(&obj_id)) & 0x00FFFFFF)
