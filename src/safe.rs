@@ -1057,7 +1057,7 @@ impl<'a> SqlRows<'a> {
             return None;
         }
         let col = ptr_array_item::<MdbSQLColumn>(NonNull::new(s.columns)?, idx)?;
-        Some(cstr_to_str(unsafe { col.as_ref().name }))
+        std::str::from_utf8(unsafe { col.as_ref().name_bytes() }).ok()
     }
 
     /// Iterate result column names.

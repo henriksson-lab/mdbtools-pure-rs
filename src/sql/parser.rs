@@ -32,11 +32,17 @@
 //! column:      identifier
 //! ```
 
-use crate::libmdb::fakeglib::g_free;
 use crate::mdbtools::*;
 use crate::sql::lexer::*;
 use crate::sql::mdbsql::*;
-use std::os::raw::{c_char, c_int, c_void};
+use std::os::raw::{c_char, c_int};
+
+fn with_nul_mut<T>(bytes: &[u8], f: impl FnOnce(*mut c_char) -> T) -> T {
+    let mut owned = Vec::with_capacity(bytes.len() + 1);
+    owned.extend_from_slice(bytes);
+    owned.push(0);
+    f(owned.as_mut_ptr().cast::<c_char>())
+}
 
 /// Operator-precedence sentinels matching bison `%left`/`%right`.
 /// (only used internally for the sarg_list expression parser)
@@ -85,7 +91,7 @@ impl Parser {
     /// captured at the moment of consumption.
     unsafe fn expect(&mut self, t: c_int) -> YYSTYPE {
         if self.tok == t {
-            let v = self.lval;
+            let v = std::mem::take(&mut self.lval);
             self.advance();
             v
         } else {
@@ -157,8 +163,7 @@ impl Parser {
                 if self.error {
                     return;
                 }
-                mdb_sql_open(self.mdb, db);
-                g_free(db as *mut c_void);
+                with_nul_mut(&db, |db| mdb_sql_open(self.mdb, db));
             }
             DISCONNECT => {
                 self.advance();
@@ -202,13 +207,11 @@ impl Parser {
         }
         if self.tok == PERCENT {
             self.advance();
-            if mdb_sql_add_limit(self.mdb, num.name, 1) != 0 {
+            if mdb_sql_add_limit_bytes(self.mdb, &num.name, 1) != 0 {
                 self.yyerror("Percent values must be between 0 and 100");
             }
-            g_free(num.name as *mut c_void);
         } else {
-            mdb_sql_add_limit(self.mdb, num.name, 0);
-            g_free(num.name as *mut c_void);
+            mdb_sql_add_limit_bytes(self.mdb, &num.name, 0);
         }
     }
 
@@ -234,9 +237,8 @@ impl Parser {
         if mdb_sql_get_limit(self.mdb) != -1 {
             self.yyerror("Can not have TOP and LIMIT clauses");
         } else {
-            mdb_sql_add_limit(self.mdb, num.name, 0);
+            mdb_sql_add_limit_bytes(self.mdb, &num.name, 0);
         }
-        g_free(num.name as *mut c_void);
     }
 
     /// sarg_list with operator precedence (bison: `%left OR`, `%left AND`,
@@ -314,7 +316,7 @@ impl Parser {
     unsafe fn sarg(&mut self) {
         if self.tok == NAME || self.tok == IDENT {
             // identifier ...
-            let id = self.lval;
+            let id = std::mem::take(&mut self.lval);
             self.advance();
 
             // nulloperator?  IS NUL | IS NOT NUL
@@ -323,8 +325,7 @@ impl Parser {
                 if self.error {
                     return;
                 }
-                mdb_sql_add_sarg(self.mdb, id.name, op, std::ptr::null_mut());
-                g_free(id.name as *mut c_void);
+                mdb_sql_add_sarg_bytes(self.mdb, &id.name, op, None);
                 return;
             }
 
@@ -337,9 +338,7 @@ impl Parser {
             if self.error {
                 return;
             }
-            mdb_sql_add_sarg(self.mdb, id.name, op, cst);
-            g_free(id.name as *mut c_void);
-            g_free(cst as *mut c_void);
+            mdb_sql_add_sarg_bytes(self.mdb, &id.name, op, Some(&cst));
         } else if is_constant_start(self.tok) {
             // constant operator (identifier | constant)
             let c1 = self.constant();
@@ -352,7 +351,7 @@ impl Parser {
             }
             if self.tok == NAME || self.tok == IDENT {
                 // constant operator identifier  -> reverse the operator
-                let id = self.lval;
+                let id = std::mem::take(&mut self.lval);
                 self.advance();
                 op = match op {
                     MDB_GT => MDB_LT,
@@ -361,18 +360,14 @@ impl Parser {
                     MDB_LTEQ => MDB_GTEQ,
                     other => other,
                 };
-                mdb_sql_add_sarg(self.mdb, id.name, op, c1);
-                g_free(c1 as *mut c_void);
-                g_free(id.name as *mut c_void);
+                mdb_sql_add_sarg_bytes(self.mdb, &id.name, op, Some(&c1));
             } else {
                 // constant operator constant
                 let c2 = self.constant();
                 if self.error {
                     return;
                 }
-                mdb_sql_eval_expr(self.mdb, c1, op, c2);
-                g_free(c1 as *mut c_void);
-                g_free(c2 as *mut c_void);
+                mdb_sql_eval_expr_bytes(self.mdb, &c1, op, &c2);
             }
         } else {
             self.fail();
@@ -416,68 +411,64 @@ impl Parser {
     }
 
     /// constant: STRPTIME constant ',' constant CLOSING | NUMBER | STRING
-    /// Returns a heap (malloc/g_strdup) string the caller must free.
-    unsafe fn constant(&mut self) -> *mut c_char {
+    /// Returns owned token bytes.
+    unsafe fn constant(&mut self) -> Vec<u8> {
         match self.tok {
             STRPTIME => {
                 self.advance();
                 let c1 = self.constant();
                 if self.error {
-                    return std::ptr::null_mut();
+                    return Vec::new();
                 }
                 self.expect(b',' as c_int);
                 if self.error {
-                    return std::ptr::null_mut();
+                    return Vec::new();
                 }
                 let c2 = self.constant();
                 if self.error {
-                    return std::ptr::null_mut();
+                    return Vec::new();
                 }
                 self.expect(CLOSING);
                 if self.error {
-                    return std::ptr::null_mut();
+                    return Vec::new();
                 }
-                let r = mdb_sql_strptime(self.mdb, c1, c2);
-                g_free(c1 as *mut c_void);
-                g_free(c2 as *mut c_void);
-                r
+                mdb_sql_strptime_bytes(self.mdb, &c1, &c2).unwrap_or_default()
             }
             NUMBER => {
-                let v = self.lval;
+                let v = std::mem::take(&mut self.lval);
                 self.advance();
                 v.name
             }
             STRING => {
-                let v = self.lval;
+                let v = std::mem::take(&mut self.lval);
                 self.advance();
                 v.name
             }
             _ => {
                 self.fail();
-                std::ptr::null_mut()
+                Vec::new()
             }
         }
     }
 
     /// database: PATH | NAME | IDENT
-    unsafe fn database(&mut self) -> *mut c_char {
+    unsafe fn database(&mut self) -> Vec<u8> {
         if self.tok == PATH || self.tok == NAME || self.tok == IDENT {
-            let v = self.lval;
+            let v = std::mem::take(&mut self.lval);
             self.advance();
             v.name
         } else {
             self.fail();
-            std::ptr::null_mut()
+            Vec::new()
         }
     }
 
     /// table: identifier
     unsafe fn table(&mut self) {
         if self.tok == NAME || self.tok == IDENT {
-            let v = self.lval;
+            let v = std::mem::take(&mut self.lval);
             self.advance();
-            mdb_sql_add_table(self.mdb, v.name);
-            g_free(v.name as *mut c_void);
+            mdb_sql_add_table_bytes(self.mdb, &v.name);
         } else {
             self.fail();
         }
@@ -521,10 +512,9 @@ impl Parser {
     /// column: identifier
     unsafe fn column(&mut self) {
         if self.tok == NAME || self.tok == IDENT {
-            let v = self.lval;
+            let v = std::mem::take(&mut self.lval);
             self.advance();
-            mdb_sql_add_column(self.mdb, v.name);
-            g_free(v.name as *mut c_void);
+            mdb_sql_add_column_bytes(self.mdb, &v.name);
         } else {
             self.fail();
         }

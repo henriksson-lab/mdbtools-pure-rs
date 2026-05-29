@@ -70,6 +70,25 @@ fn r_snprintf_s_bytes(dst: &mut [u8], src: &CStr) -> c_int {
     total as c_int
 }
 
+fn r_snprintf_raw_bytes(dst: *mut c_char, size: usize, src: &[u8]) -> c_int {
+    if dst.is_null() || size == 0 {
+        return src.len() as c_int;
+    }
+    unsafe {
+        let dst = std::slice::from_raw_parts_mut(dst.cast::<u8>(), size);
+        let copy = src.len().min(size - 1);
+        if copy > 0 {
+            dst[..copy].copy_from_slice(&src[..copy]);
+        }
+        dst[copy] = 0;
+    }
+    src.len() as c_int
+}
+
+unsafe fn bytes_eq_cstr_ignore_ascii_case(bytes: &[u8], cstr: *const c_char) -> bool {
+    bytes.eq_ignore_ascii_case(CStr::from_ptr(cstr).to_bytes())
+}
+
 /// FFI-boundary shim: invoke `r_snprintf_s_bytes` with a raw `(dst, size, src)`
 /// triple. Existing callsites pass an `SQLCHAR*` buffer plus an externally-
 /// supplied capacity, so the slice has to be built at the boundary.
@@ -1011,30 +1030,31 @@ pub unsafe fn SQLDescribeCol(
     let mut i: c_int = 0;
     while (i as c_uint) < table_ref.num_cols {
         col = g_ptr_array_item::<MdbColumn>(table_ref.columns, i as usize);
-        if g_ascii_strcasecmp(sqlcol.name, (*col).name().as_ptr()) == 0 {
+        if bytes_eq_cstr_ignore_ascii_case(sqlcol.name_bytes(), (*col).name().as_ptr()) {
             break;
         }
         i += 1;
     }
     if i as c_uint == table_ref.num_cols {
-        eprintln!(
-            "Column {} lost",
-            std::ffi::CStr::from_ptr(sqlcol.name).to_string_lossy()
-        );
+        eprintln!("Column {} lost", sqlcol.name_string());
         r_strcpy((*stmt).sqlState.as_mut_ptr(), c"07009".as_ptr()); // Invalid descriptor index
         return SQL_ERROR;
     }
 
     let mut ret: SQLRETURN = SQL_SUCCESS;
     if !pcbColName.is_null() {
-        *pcbColName = cstr_len(sqlcol.name) as SQLSMALLINT;
+        *pcbColName = sqlcol.name_bytes().len() as SQLSMALLINT;
     }
     if !szColName.is_null() {
         if cbColNameMax < 0 {
             r_strcpy((*stmt).sqlState.as_mut_ptr(), c"HY090".as_ptr()); // Invalid string or buffer length
             return SQL_ERROR;
         }
-        if r_snprintf_s(szColName as *mut c_char, cbColNameMax as usize, sqlcol.name) + 1
+        if r_snprintf_raw_bytes(
+            szColName as *mut c_char,
+            cbColNameMax as usize,
+            sqlcol.name_bytes(),
+        ) + 1
             > cbColNameMax as c_int
         {
             r_strcpy((*stmt).sqlState.as_mut_ptr(), c"01004".as_ptr()); // String data, right truncated
@@ -1096,7 +1116,7 @@ pub unsafe fn SQLColAttributes(
     let mut i: c_int = 0;
     while (i as c_uint) < table_ref.num_cols {
         col = g_ptr_array_item::<MdbColumn>(table_ref.columns, i as usize);
-        if g_ascii_strcasecmp(sqlcol.name, (*col).name().as_ptr()) == 0 {
+        if bytes_eq_cstr_ignore_ascii_case(sqlcol.name_bytes(), (*col).name().as_ptr()) {
             break;
         }
         i += 1;
@@ -1114,7 +1134,13 @@ pub unsafe fn SQLColAttributes(
                 r_strcpy((*stmt).sqlState.as_mut_ptr(), c"HY090".as_ptr()); // Invalid string or buffer length
                 return SQL_ERROR;
             }
-            if r_snprintf_s(rgbDesc as *mut c_char, cbDescMax as usize, sqlcol.name) + 1 > cbDescMax as c_int {
+            if r_snprintf_raw_bytes(
+                rgbDesc as *mut c_char,
+                cbDescMax as usize,
+                sqlcol.name_bytes(),
+            ) + 1
+                > cbDescMax as c_int
+            {
                 r_strcpy((*stmt).sqlState.as_mut_ptr(), c"01004".as_ptr()); // String data, right truncated
                 ret = SQL_SUCCESS_WITH_INFO;
             }
@@ -1830,7 +1856,7 @@ pub unsafe fn SQLGetData(
     let mut i: c_int = 0;
     while (i as c_uint) < table_ref.num_cols {
         col = g_ptr_array_item::<MdbColumn>(table_ref.columns, i as usize);
-        if g_ascii_strcasecmp(sqlcol.name, (*col).name().as_ptr()) == 0 {
+        if bytes_eq_cstr_ignore_ascii_case(sqlcol.name_bytes(), (*col).name().as_ptr()) {
             break;
         }
         i += 1;

@@ -7,7 +7,6 @@
 //! semantic value (`yylval.name`) for the value-bearing tokens.  We reproduce
 //! the flex "longest match, earliest rule on tie" semantics by hand.
 
-use crate::libmdb::fakeglib::*;
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_int};
 
@@ -63,20 +62,12 @@ pub const EQ: c_int = 288;
 pub const LT: c_int = 289;
 pub const GT: c_int = 290;
 
-/// Semantic value of a token, mirroring the bison `%union`.  Only `name` is
-/// ever set by the scanner.  It is a heap allocation (via `g_strdup`/`malloc`)
-/// owned by the parser, which frees it (matching the C `free($n)` calls).
-#[derive(Clone, Copy)]
+/// Semantic value of a token. Value-bearing SQL tokens are owned byte strings;
+/// they are not NUL-terminated until an older C-shaped API explicitly needs
+/// that representation.
+#[derive(Default)]
 pub struct YYSTYPE {
-    pub name: *mut c_char,
-}
-
-impl Default for YYSTYPE {
-    fn default() -> Self {
-        YYSTYPE {
-            name: std::ptr::null_mut(),
-        }
-    }
+    pub name: Vec<u8>,
 }
 
 /// Reentrant scanner state, equivalent to the flex `yyscan_t` buffer.
@@ -322,7 +313,7 @@ impl Lexer {
     }
 
     /// Try the value rules (those that set yylval->name), in source order.
-    unsafe fn try_value_rules(&mut self, yylval: &mut YYSTYPE) -> Option<c_int> {
+    fn try_value_rules(&mut self, yylval: &mut YYSTYPE) -> Option<c_int> {
         let rem = self.remaining();
         if rem.is_empty() {
             return None;
@@ -334,58 +325,53 @@ impl Lexer {
                 // yytext is rem[0..len]; decode doubled quotes.
                 let ilen = len;
                 let bytes = &rem[0..len];
-                // malloc(ilen-1) per the C code; copy interior, collapsing "".
-                let out = g_malloc(ilen - 1) as *mut c_char;
-                let mut op = 0usize;
+                let mut out = Vec::with_capacity(ilen.saturating_sub(2));
                 let mut ip = 1usize;
                 while ip < ilen - 1 {
                     if bytes[ip] != b'"' {
-                        *out.add(op) = bytes[ip] as c_char;
-                        op += 1;
+                        out.push(bytes[ip]);
                         ip += 1;
                     } else if ip + 1 < ilen && bytes[ip + 1] == b'"' {
-                        *out.add(op) = bytes[ip] as c_char;
-                        op += 1;
+                        out.push(bytes[ip]);
                         ip += 2;
                     } else {
                         ip += 1;
                     }
                 }
-                *out.add(op) = 0;
                 yylval.name = out;
                 self.pos += len;
                 return Some(IDENT);
             }
         }
 
-        // bracketed NAME:  \[[^\]]+\]   ->  g_strndup(yytext+1, yyleng-2)
+        // bracketed NAME:  \[[^\]]+\]   ->  interior bytes
         if rem[0] == b'[' {
             if let Some(off) = rem[1..].iter().position(|&b| b == b']') {
                 let i = 1 + off;
                 if i > 1 {
                     let len = i + 1;
-                    yylval.name = g_strndup(rem.as_ptr().add(1) as *const c_char, len - 2);
+                    yylval.name = rem[1..i].to_vec();
                     self.pos += len;
                     return Some(NAME);
                 }
             }
         }
 
-        // NAME:  [a-z\xa0-\xff][a-z0-9_#@\xa0-\xff]*  -> g_strdup(yytext)
+        // NAME:  [a-z\xa0-\xff][a-z0-9_#@\xa0-\xff]*  -> matched bytes
         if is_name_start(rem[0]) {
             let mut i = 1;
             while i < rem.len() && is_name_char(rem[i]) {
                 i += 1;
             }
-            yylval.name = g_strndup(rem.as_ptr() as *const c_char, i);
+            yylval.name = rem[..i].to_vec();
             self.pos += i;
             return Some(NAME);
         }
 
-        // STRING:  '[^']*'  (with ''-escapes) -> g_strdup(yytext) (keeps quotes)
+        // STRING:  '[^']*'  (with ''-escapes) -> matched bytes (keeps quotes)
         if rem[0] == b'\'' {
             if let Some(len) = quoted_len(rem, b'\'') {
-                yylval.name = g_strndup(rem.as_ptr() as *const c_char, len);
+                yylval.name = rem[..len].to_vec();
                 self.pos += len;
                 return Some(STRING);
             }
@@ -397,7 +383,7 @@ impl Lexer {
         // flex longest match between NUMBER and PATH (PATH comes later, so on a
         // tie NUMBER wins).
         if nlen > 0 && nlen >= plen {
-            yylval.name = g_strndup(rem.as_ptr() as *const c_char, nlen);
+            yylval.name = rem[..nlen].to_vec();
             self.pos += nlen;
             return Some(NUMBER);
         }
@@ -412,7 +398,7 @@ impl Lexer {
                 self.pos += 1;
                 return Some(OPENING);
             }
-            yylval.name = g_strndup(rem.as_ptr() as *const c_char, plen);
+            yylval.name = rem[..plen].to_vec();
             self.pos += plen;
             return Some(PATH);
         }

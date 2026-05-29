@@ -300,6 +300,17 @@ unsafe fn print_value(out: &mut dyn Write, v: *mut c_char, sz: i32, first: i32) 
     let _ = out.write_all(b"|");
 }
 
+fn print_value_bytes(out: &mut dyn Write, v: &[u8], sz: i32, first: i32) {
+    if first != 0 {
+        let _ = out.write_all(b"|");
+    }
+    for i in 0..sz {
+        let ch = v.get(i as usize).copied().unwrap_or(b' ');
+        let _ = out.write_all(&[ch]);
+    }
+    let _ = out.write_all(b"|");
+}
+
 /// static void print_break(FILE *out, int sz, int first)
 fn print_break(out: &mut dyn Write, sz: i32, first: i32) {
     if first != 0 {
@@ -352,7 +363,7 @@ unsafe fn dump_results(
             if idx != 0 {
                 let _ = out.write_all(&delim_bytes);
             }
-            let _ = out.write_all(cstr_bytes((*sqlcol).name));
+            let _ = out.write_all((*sqlcol).name_bytes());
         }
         let _ = out.write_all(b"\n");
         let _ = out.flush();
@@ -381,7 +392,7 @@ unsafe fn dump_results_pp(out: &mut dyn Write, sql: *mut MdbSQL, options: &SqlOu
     if options.headers {
         for (j, &sqlcol) in columns.iter().enumerate() {
             let sqlcol_ref: &mut MdbSQLColumn = &mut *sqlcol;
-            let name_len = cstr_len(sqlcol_ref.name);
+            let name_len = sqlcol_ref.name_bytes().len();
             if name_len > sqlcol_ref.disp_size as usize {
                 sqlcol_ref.disp_size = name_len as i32;
             }
@@ -391,7 +402,12 @@ unsafe fn dump_results_pp(out: &mut dyn Write, sql: *mut MdbSQL, options: &SqlOu
         let _ = out.flush();
         for (j, &sqlcol) in columns.iter().enumerate() {
             let sqlcol_ref: &MdbSQLColumn = &*sqlcol;
-            print_value(out, sqlcol_ref.name, sqlcol_ref.disp_size, (j == 0) as i32);
+            print_value_bytes(
+                out,
+                sqlcol_ref.name_bytes(),
+                sqlcol_ref.disp_size,
+                (j == 0) as i32,
+            );
         }
         let _ = out.write_all(b"\n");
         let _ = out.flush();
