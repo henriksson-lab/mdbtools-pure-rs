@@ -113,8 +113,7 @@ fn test_accdb_all_user_tables() {
             let name = (*entry).name_str().into_owned();
             let table = mdb_read_table(entry);
             assert!(!table.is_null(), "read_table failed for `{name}`");
-            let cols = mdb_read_columns(table);
-            assert!(!cols.is_null(), "read_columns failed for `{name}`");
+            assert!(mdb_read_columns(table), "read_columns failed for `{name}`");
             let ncols = (*table).num_cols;
             assert!(ncols > 0, "user table `{name}` has zero columns");
 
@@ -156,14 +155,14 @@ fn test_accdb_asset_items_table() {
         let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE);
         assert!(!table.is_null(), "mdb_read_table_by_name(Asset Items) NULL");
 
-        let cols = mdb_read_columns(table);
-        assert!(!cols.is_null(), "mdb_read_columns returned NULL");
+        assert!(mdb_read_columns(table), "mdb_read_columns returned NULL");
+        let cols = &(*table).columns;
         let ncols = (*table).num_cols as usize;
         assert_eq!(ncols, 13, "Asset Items should have 13 columns");
 
         let mut colmeta: Vec<(String, c_int)> = Vec::new();
         for i in 0..ncols {
-            let c = g_ptr_array_index(cols, i) as *mut MdbColumn;
+            let c = cols[i];
             let cname = (*c).name_str().into_owned();
             // Every column must have a non-empty name (Unicode-decoded).
             assert!(!cname.is_empty(), "column {i} has empty name");
@@ -229,12 +228,12 @@ fn test_accdb_sql() {
         let tname = CString::new("Asset Items").unwrap();
         let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE);
         assert!(!table.is_null());
-        let cols = mdb_read_columns(table);
-        assert!(!cols.is_null());
+        assert!(mdb_read_columns(table));
+        let cols = &(*table).columns;
         let direct_ncols = (*table).num_cols as usize;
         let mut direct_colnames: Vec<String> = Vec::new();
         for i in 0..direct_ncols {
-            let c = g_ptr_array_index(cols, i) as *mut MdbColumn;
+            let c = cols[i];
             direct_colnames.push((*c).name_str().into_owned());
         }
         let direct_rows = read_all_rows(table, (*table).num_rows as usize + 100);

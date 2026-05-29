@@ -5,6 +5,7 @@ use crate::libmdb::fakeglib::*;
 use crate::libmdb::file::{mdb_get_double, mdb_get_int16, mdb_get_int32, mdb_get_single};
 use crate::libmdb::iconv::mdb_unicode2ascii;
 use crate::libmdb::like::*;
+use crate::libmdb::table::mdb_column;
 use crate::mdbtools::*;
 use std::cmp::Ordering;
 use std::ffi::CStr;
@@ -326,11 +327,8 @@ pub unsafe fn mdb_test_sargs(
 /// int mdb_add_sarg(MdbColumn *col, MdbSarg *in_sarg)
 pub unsafe fn mdb_add_sarg(col: *mut MdbColumn, in_sarg: *mut MdbSarg) -> i32 {
     let col = &mut *col;
-    if col.sargs.is_null() {
-        col.sargs = g_ptr_array_new();
-    }
     let sarg = g_memdup(in_sarg as *const c_void, std::mem::size_of::<MdbSarg>()) as *mut MdbSarg;
-    g_ptr_array_add(col.sargs, sarg as *mut c_void);
+    col.sargs.push(sarg);
     col.num_sargs += 1;
 
     1
@@ -352,7 +350,7 @@ pub unsafe fn mdb_add_sarg_by_name_bytes(
 ) -> i32 {
     let table_ref = &*table;
     for i in 0..table_ref.num_cols {
-        let col = g_ptr_array_item::<MdbColumn>(table_ref.columns, i as usize);
+        let col = mdb_column(&table_ref.columns, i as usize);
         if (*col).name().to_bytes().eq_ignore_ascii_case(colname) {
             return mdb_add_sarg(col, in_sarg);
         }

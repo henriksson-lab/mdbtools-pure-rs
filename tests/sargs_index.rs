@@ -233,7 +233,7 @@ fn test_sarg_int_ops() {
 unsafe fn find_col(table: *mut MdbTableDef, name: &str) -> *mut MdbColumn {
     let ncols = (*table).num_cols as usize;
     for i in 0..ncols {
-        let col = g_ptr_array_index((*table).columns, i) as *mut MdbColumn;
+        let col = (&(*table).columns)[i];
         if (*col).name_str() == name {
             return col;
         }
@@ -278,8 +278,8 @@ fn test_sarg_filter_country_germany() {
             1,
             "sarg should be registered on column"
         );
-        assert!(!(*country).sargs.is_null());
-        assert_eq!((*(*country).sargs).len, 1);
+        assert!(!(*country).sargs.is_empty());
+        assert_eq!((&(*country).sargs).len(), 1);
 
         // --- build a one-node sarg tree so row-level fetch filtering applies ---
         let mut node: MdbSargNode = std::mem::zeroed();
@@ -302,7 +302,7 @@ fn test_sarg_filter_country_germany() {
             *buf = 0;
             bufs.push(buf);
             mdb_bind_column(table, (i + 1) as c_int, buf as *mut c_void, &mut lens[i]);
-            let col = g_ptr_array_index((*table).columns, i) as *mut MdbColumn;
+            let col = (&(*table).columns)[i];
             if (*col).name_str() == "Country" {
                 country_idx = i;
             }
@@ -357,7 +357,7 @@ fn test_money_unitprice_stringifies() {
         // locate the UnitPrice (money) column
         let mut price_idx = usize::MAX;
         for i in 0..ncols {
-            let col = g_ptr_array_index((*table).columns, i) as *mut MdbColumn;
+            let col = (&(*table).columns)[i];
             if (*col).name_str() == "UnitPrice" {
                 assert_eq!(
                     (*col).col_type,

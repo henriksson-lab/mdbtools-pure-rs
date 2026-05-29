@@ -97,10 +97,10 @@ fn test_crack_row_roundtrip_real_rows() {
         assert!(ncols > 0);
 
         // Column metadata: name + type, so we can sanity-check field decoding.
-        let cols = (*table).columns;
+        let cols = &(*table).columns;
         let mut col_names = Vec::new();
         for i in 0..ncols {
-            let c = g_ptr_array_index(cols, i) as *mut MdbColumn;
+            let c = cols[i];
             col_names.push((*c).name_str().into_owned());
         }
         let custid_idx = col_names
@@ -276,10 +276,10 @@ fn test_pg_get_freespace() {
 unsafe fn read_first_contactname(path: &PathBuf) -> String {
     let (mdb, table) = open_table(path, MdbFileFlags::MDB_NOFLAGS, "Customers");
     let ncols = (*table).num_cols as usize;
-    let cols = (*table).columns;
+    let cols = &(*table).columns;
     let mut ci_idx = 0usize;
     for i in 0..ncols {
-        let c = g_ptr_array_index(cols, i) as *mut MdbColumn;
+        let c = cols[i];
         if (*c).name_str() == "ContactName" {
             ci_idx = i;
         }
@@ -332,10 +332,10 @@ fn test_replace_row_persists() {
         {
             let (mdb, table) = open_table(&copy, MdbFileFlags::MDB_WRITABLE, "Customers");
             let ncols = (*table).num_cols as usize;
-            let cols = (*table).columns;
+            let cols = &(*table).columns;
             let mut ci_idx = usize::MAX;
             for i in 0..ncols {
-                let c = g_ptr_array_index(cols, i) as *mut MdbColumn;
+                let c = cols[i];
                 if (*c).name_str() == "ContactName" {
                     ci_idx = i;
                 }

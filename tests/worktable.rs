@@ -54,7 +54,10 @@ fn test_create_temp_table_and_columns() {
 
         // is_temp_table flag set, columns array allocated, no cols yet.
         assert_eq!((*table).is_temp_table, 1, "is_temp_table not set");
-        assert!(!(*table).columns.is_null(), "columns array not allocated");
+        assert!(
+            (*table).columns.is_empty(),
+            "fresh temp table should have no columns yet"
+        );
         assert!(
             (*table).temp_table_pages.is_empty(),
             "fresh temp table should have no pages yet"
@@ -71,7 +74,7 @@ fn test_create_temp_table_and_columns() {
 
         // Column 0: variable TEXT "name" size 30, not fixed.
         let cname0 = CString::new("name").unwrap();
-        let mut tcol0: MdbColumn = std::mem::zeroed();
+        let mut tcol0: MdbColumn = MdbColumn::default();
         mdb_fill_temp_col(
             &mut tcol0,
             cname0.as_ptr() as *mut c_char,
@@ -105,7 +108,7 @@ fn test_create_temp_table_and_columns() {
         // Column 1: fixed INT "id". For non-TEXT/MEMO, fill uses
         // mdb_col_fixed_size -> INT == 2 bytes.
         let cname1 = CString::new("id").unwrap();
-        let mut tcol1: MdbColumn = std::mem::zeroed();
+        let mut tcol1: MdbColumn = MdbColumn::default();
         mdb_fill_temp_col(&mut tcol1, cname1.as_ptr() as *mut c_char, 0, MDB_INT, true);
         assert_eq!(tcol1.name_str(), "id");
         assert_eq!(tcol1.col_type, MDB_INT);
@@ -127,8 +130,8 @@ fn test_create_temp_table_and_columns() {
 
         // Inspect the *stored* copies (g_memdup'd into the columns array), which
         // is what the rest of the engine reads.
-        let stored0 = g_ptr_array_index((*table).columns, 0) as *mut MdbColumn;
-        let stored1 = g_ptr_array_index((*table).columns, 1) as *mut MdbColumn;
+        let stored0 = (&(*table).columns)[0];
+        let stored1 = (&(*table).columns)[1];
         assert!(!stored0.is_null() && !stored1.is_null());
 
         assert_eq!((*stored0).name_str(), "name");
@@ -168,12 +171,12 @@ fn test_temp_columns_end_fixed_offsets() {
 
         // col0: fixed INT (size 2), col1: fixed LONGINT (size 4).
         let a = CString::new("a").unwrap();
-        let mut c0: MdbColumn = std::mem::zeroed();
+        let mut c0: MdbColumn = MdbColumn::default();
         mdb_fill_temp_col(&mut c0, a.as_ptr() as *mut c_char, 0, MDB_INT, true);
         mdb_temp_table_add_col(table, &mut c0);
 
         let b = CString::new("b").unwrap();
-        let mut c1: MdbColumn = std::mem::zeroed();
+        let mut c1: MdbColumn = MdbColumn::default();
         mdb_fill_temp_col(&mut c1, b.as_ptr() as *mut c_char, 0, MDB_LONGINT, true);
         mdb_temp_table_add_col(table, &mut c1);
 
@@ -182,8 +185,8 @@ fn test_temp_columns_end_fixed_offsets() {
 
         mdb_temp_columns_end(table);
 
-        let s0 = g_ptr_array_index((*table).columns, 0) as *mut MdbColumn;
-        let s1 = g_ptr_array_index((*table).columns, 1) as *mut MdbColumn;
+        let s0 = (&(*table).columns)[0];
+        let s1 = (&(*table).columns)[1];
         assert_eq!((*s0).col_size, 2);
         assert_eq!((*s1).col_size, 4);
         // start=0 for first fixed col, then start += 2 -> second offset == 2.

@@ -287,7 +287,7 @@ pub unsafe fn mdb_kkd_to_props(
     mdb: *mut MdbHandle,
     buffer: *mut c_void,
     len: usize,
-) -> *mut GPtrArray {
+) -> Vec<*mut MdbProperties> {
     let mut names: *mut GPtrArray = std::ptr::null_mut();
 
     // #if MDB_DEBUG: mdb_buffer_dump(buffer, 0, len);
@@ -308,10 +308,10 @@ pub unsafe fn mdb_kkd_to_props(
         let stdout = std::io::stdout();
         let mut lock = stdout.lock();
         mdb_buffer_dump(&mut lock, buffer, 0, len);
-        return std::ptr::null_mut();
+        return Vec::new();
     }
 
-    let result: *mut GPtrArray = g_ptr_array_new();
+    let mut result: Vec<*mut MdbProperties> = Vec::new();
 
     let mut pos: usize = 4;
     while pos < len {
@@ -345,7 +345,7 @@ pub unsafe fn mdb_kkd_to_props(
                         (buffer as *mut c_char).add(pos + 6) as *mut c_char,
                         record_len - 6,
                     );
-                    g_ptr_array_add(result, props as *mut c_void);
+                    result.push(props);
                     //mdb_dump_props(props, stderr, 1);
                 }
             }

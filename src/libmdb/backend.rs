@@ -1491,14 +1491,14 @@ unsafe fn mdb_print_pk_if_sqlite(outfile: &mut dyn Write, table: *mut MdbTableDe
         return;
     }
 
-    if (*table).indices.is_null() {
+    if (*table).indices.is_empty() {
         mdb_read_indices(table);
     }
 
     let t = &*table;
     let quote_schema_name = (*(*mdb).default_backend).quote_schema_name.unwrap();
     for i in 0..t.num_idxs {
-        let idx = g_ptr_array_item::<MdbIndex>(t.indices, i as usize);
+        let idx = mdb_index(&t.indices, i as usize);
         let idx_ref = &*idx;
         if idx_ref.index_type == 1 {
             let _ = write!(outfile, "\t, PRIMARY KEY (");
@@ -1506,10 +1506,7 @@ unsafe fn mdb_print_pk_if_sqlite(outfile: &mut dyn Write, table: *mut MdbTableDe
                 if j != 0 {
                     let _ = write!(outfile, ", ");
                 }
-                let col = g_ptr_array_item::<MdbColumn>(
-                    t.columns,
-                    (idx_ref.key_col_num[j as usize] - 1) as usize,
-                );
+                let col = mdb_column(&t.columns, (idx_ref.key_col_num[j as usize] - 1) as usize);
                 let mut quoted_name = quote_schema_name(ptr::null(), (*col).name().as_ptr());
                 quoted_name = mdb_normalise_and_replace(mdb, &mut quoted_name);
                 write_cstr(outfile, quoted_name);
@@ -1551,7 +1548,7 @@ unsafe fn mdb_print_indexes(
     }
 
     /* read indexes */
-    if (*table).indices.is_null() {
+    if (*table).indices.is_empty() {
         mdb_read_indices(table);
     }
 
@@ -1564,7 +1561,7 @@ unsafe fn mdb_print_indexes(
     quoted_table_name = normalise_case(quoted_table_name);
 
     for i in 0..t.num_idxs {
-        let idx = g_ptr_array_item::<MdbIndex>(t.indices, i as usize);
+        let idx = mdb_index(&t.indices, i as usize);
         let idx_ref = &*idx;
         if idx_ref.index_type == 2 {
             continue;
@@ -1647,10 +1644,7 @@ unsafe fn mdb_print_indexes(
             if j != 0 {
                 let _ = write!(outfile, ", ");
             }
-            let col = g_ptr_array_item::<MdbColumn>(
-                t.columns,
-                (idx_ref.key_col_num[j as usize] - 1) as usize,
-            );
+            let col = mdb_column(&t.columns, (idx_ref.key_col_num[j as usize] - 1) as usize);
             let mut quoted_name = quote_schema_name(ptr::null(), (*col).name().as_ptr());
             quoted_name = mdb_normalise_and_replace(mdb, &mut quoted_name);
             write_cstr(outfile, quoted_name);
@@ -1701,7 +1695,7 @@ unsafe fn mdb_get_relationships(
             eprintln!("No MSysRelationships");
             return ptr::null_mut();
         }
-        if mdb_read_columns((*mdb).relationships_table).is_null() {
+        if !mdb_read_columns((*mdb).relationships_table) {
             eprintln!("Unable to read columns of MSysRelationships");
             return ptr::null_mut();
         }
@@ -2006,10 +2000,10 @@ unsafe fn generate_table_schema(
     mdb_read_columns(table);
 
     let num_cols = (*table).num_cols;
-    let columns = (*table).columns;
+    let columns = &(*table).columns;
     /* loop over the columns, dumping the names and types */
     for i in 0..num_cols {
-        col = g_ptr_array_item::<MdbColumn>(columns, i as usize);
+        col = mdb_column(columns, i as usize);
         let c = &*col;
 
         quoted_name = ((*backend_ptr).quote_schema_name.unwrap())(ptr::null(), c.name().as_ptr());
@@ -2141,7 +2135,7 @@ unsafe fn generate_table_schema(
 
     /* Add the constraints on columns */
     for i in 0..num_cols {
-        col = g_ptr_array_item::<MdbColumn>(columns, i as usize);
+        col = mdb_column(columns, i as usize);
         let c = &*col;
         let props = c.props;
         if props.is_null() {

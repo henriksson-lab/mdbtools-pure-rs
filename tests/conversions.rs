@@ -487,12 +487,13 @@ fn test_real_products_unitprice() {
         let tname = CString::new("Products").unwrap();
         let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE);
         assert!(!table.is_null(), "Products table not found");
-        let cols = mdb_read_columns(table);
+        assert!(mdb_read_columns(table), "mdb_read_columns failed");
+        let cols = &(*table).columns;
         let ncols = (*table).num_cols as usize;
 
         let mut price_idx = None;
         for i in 0..ncols {
-            let c = g_ptr_array_index(cols, i) as *mut MdbColumn;
+            let c = cols[i];
             let name = (*c).name_str();
             if name == "UnitPrice" {
                 assert_eq!((*c).col_type, MDB_MONEY, "UnitPrice should be MDB_MONEY");

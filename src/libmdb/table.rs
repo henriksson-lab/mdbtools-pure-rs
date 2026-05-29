@@ -7,7 +7,7 @@ use crate::libmdb::dump::mdb_buffer_dump;
 use crate::libmdb::fakeglib::*;
 use crate::libmdb::file::{mdb_get_byte, mdb_get_int16, mdb_get_int32, mdb_read_pg};
 use crate::libmdb::iconv::mdb_unicode2ascii;
-use crate::libmdb::index::{mdb_free_indices, mdb_index_dump, mdb_read_indices};
+use crate::libmdb::index::{mdb_free_indices, mdb_index, mdb_index_dump, mdb_read_indices};
 use crate::libmdb::options::mdb_get_option;
 use crate::libmdb::props::mdb_dump_props;
 use crate::mdb_debug;
@@ -102,11 +102,11 @@ pub unsafe fn mdb_free_tabledef(table: *mut MdbTableDef) {
             for &pg in &t.temp_table_pages {
                 g_free(pg as *mut c_void);
             }
-            /* Temp tables use dummy entries */
-            g_free(t.entry as *mut c_void);
+            /* Temp tables use dummy (Box-allocated) entries */
+            drop(Box::from_raw(t.entry));
         }
-        mdb_free_columns(t.columns);
-        mdb_free_indices(t.indices);
+        mdb_free_columns(&mut t.columns);
+        mdb_free_indices(&mut t.indices);
         g_free(t.usage_map as *mut c_void);
         g_free(t.free_usage_map as *mut c_void);
     }
@@ -224,9 +224,8 @@ pub unsafe fn mdb_read_table(entry: *mut MdbCatalogEntry) -> *mut MdbTableDef {
 
         t.first_data_pg = mdb_get_int16(pg_buf, (*fmt).tab_first_dpg_offset as i32) as u32;
 
-        if !entry_ref.props.is_null() {
-            for i in 0..(*entry_ref.props).len {
-                let props = g_ptr_array_item::<MdbProperties>(entry_ref.props, i as usize);
+        if !entry_ref.props.is_empty() {
+            for &props in &entry_ref.props {
                 if (*props).name.is_null() {
                     t.props = props;
                 }
@@ -353,36 +352,36 @@ pub unsafe fn read_pg_if_n(
     _buf as *mut c_void
 }
 
+/// Index a column list, returning the raw `*mut MdbColumn` element (the
+/// `Vec<*mut _>` replacement for `g_ptr_array_item::<MdbColumn>(cols, i)`).
+#[inline]
+pub unsafe fn mdb_column(cols: &[*mut MdbColumn], i: usize) -> *mut MdbColumn {
+    cols[i]
+}
+
 /// void mdb_append_column(GPtrArray *columns, MdbColumn *in_col)
-pub unsafe fn mdb_append_column(columns: *mut GPtrArray, in_col: *mut MdbColumn) {
-    g_ptr_array_add(
-        columns,
-        g_memdup2(in_col as *const c_void, std::mem::size_of::<MdbColumn>()),
-    );
+pub unsafe fn mdb_append_column(columns: &mut Vec<*mut MdbColumn>, in_col: *mut MdbColumn) {
+    columns.push(Box::into_raw(Box::new((*in_col).clone())));
 }
 
 /// void mdb_free_columns(GPtrArray *columns)
-pub unsafe fn mdb_free_columns(columns: *mut GPtrArray) {
-    if columns.is_null() {
-        return;
-    }
-    let n = (*columns).len;
-    for i in 0..n {
-        let col = g_ptr_array_item::<MdbColumn>(columns, i as usize);
-        let c = &mut *col;
-        if !c.sargs.is_null() {
-            for j in 0..(*c.sargs).len {
-                g_free(g_ptr_array_item::<c_void>(c.sargs, j as usize));
-            }
-            g_ptr_array_free(c.sargs, TRUE);
+pub unsafe fn mdb_free_columns(columns: &mut Vec<*mut MdbColumn>) {
+    for &col in columns.iter() {
+        // Free the `g_malloc`'d MdbSarg elements held by the column's sarg
+        // cache; the `Vec` itself drops with the `Box`.
+        for &sarg in &(*col).sargs {
+            g_free(sarg as *mut c_void);
         }
-        g_free(col as *mut c_void);
+        drop(Box::from_raw(col));
     }
-    g_ptr_array_free(columns, TRUE);
+    columns.clear();
 }
 
 /// GPtrArray *mdb_read_columns(MdbTableDef *table)
-pub unsafe fn mdb_read_columns(table: *mut MdbTableDef) -> *mut GPtrArray {
+///
+/// Returns `true` on success, `false` on read failure (the old C API returned
+/// the column array pointer, `NULL` on failure).
+pub unsafe fn mdb_read_columns(table: *mut MdbTableDef) -> bool {
     let mdb: *mut MdbHandle = (*(*table).entry).mdb;
     let fmt: &MdbFormatConstants = &*(*mdb).fmt;
     let mut pcol: *mut MdbColumn;
@@ -390,7 +389,7 @@ pub unsafe fn mdb_read_columns(table: *mut MdbTableDef) -> *mut GPtrArray {
     let mut cur_pos: i32;
     let mut name_sz: usize;
 
-    (*table).columns = g_ptr_array_new();
+    (*table).columns.clear();
 
     col = g_malloc(fmt.tab_col_entry_size as usize) as *mut u8;
 
@@ -412,11 +411,10 @@ pub unsafe fn mdb_read_columns(table: *mut MdbTableDef) -> *mut GPtrArray {
         .is_null()
         {
             g_free(col as *mut c_void);
-            mdb_free_columns((*table).columns);
-            (*table).columns = ptr::null_mut();
-            return (*table).columns;
+            mdb_free_columns(&mut (*table).columns);
+            return false;
         }
-        pcol = g_new0::<MdbColumn>();
+        pcol = Box::into_raw(Box::new(MdbColumn::default()));
         {
             let pc = &mut *pcol;
             pc.table = table;
@@ -464,7 +462,7 @@ pub unsafe fn mdb_read_columns(table: *mut MdbTableDef) -> *mut GPtrArray {
             }
         }
 
-        g_ptr_array_add((*table).columns, pcol as *mut c_void);
+        (*table).columns.push(pcol);
     }
 
     g_free(col as *mut c_void);
@@ -473,7 +471,7 @@ pub unsafe fn mdb_read_columns(table: *mut MdbTableDef) -> *mut GPtrArray {
      ** column names - ordered the same as the column attributes table
      */
     for i in 0..(*table).num_cols {
-        pcol = g_ptr_array_item::<MdbColumn>((*table).columns, i as usize);
+        pcol = mdb_column(&(*table).columns, i as usize);
 
         if is_jet3(mdb) {
             name_sz = read_pg_if_8(mdb, ptr::addr_of_mut!(cur_pos)) as usize;
@@ -502,15 +500,17 @@ pub unsafe fn mdb_read_columns(table: *mut MdbTableDef) -> *mut GPtrArray {
     }
 
     /* Sort the columns by col_num */
-    g_ptr_array_sort((*table).columns, Some(mdb_col_comparer));
+    (*table)
+        .columns
+        .sort_by(|a, b| (**a).col_num.cmp(&(**b).col_num));
 
-    let allprops = (*(*table).entry).props;
-    if !allprops.is_null() {
+    let allprops = &(*(*table).entry).props;
+    if !allprops.is_empty() {
         for i in 0..(*table).num_cols {
-            pcol = g_ptr_array_item::<MdbColumn>((*table).columns, i as usize);
+            pcol = mdb_column(&(*table).columns, i as usize);
             let pc = &mut *pcol;
-            for j in 0..(*allprops).len {
-                let props = g_ptr_array_item::<MdbProperties>(allprops, j as usize);
+            for j in 0..allprops.len() {
+                let props = allprops[j];
                 if !(*props).name.is_null() && cstr_eq(CStr::from_ptr((*props).name), pc.name()) {
                     pc.props = props;
                     break;
@@ -519,7 +519,7 @@ pub unsafe fn mdb_read_columns(table: *mut MdbTableDef) -> *mut GPtrArray {
         }
     }
     (*table).index_start = cur_pos;
-    (*table).columns
+    true
 }
 
 /// void mdb_table_dump(MdbCatalogEntry *entry, FILE *outfile)
@@ -555,7 +555,7 @@ pub unsafe fn mdb_table_dump(entry: *mut MdbCatalogEntry, outfile: &mut dyn Writ
 
     let t = &*table;
     for i in 0..t.num_cols {
-        col = g_ptr_array_item::<MdbColumn>(t.columns, i as usize);
+        col = mdb_column(&t.columns, i as usize);
         let c = &*col;
 
         let name_s = c.name_str();
@@ -576,7 +576,7 @@ pub unsafe fn mdb_table_dump(entry: *mut MdbCatalogEntry, outfile: &mut dyn Writ
     }
 
     for i in 0..t.num_idxs {
-        idx = g_ptr_array_item::<MdbIndex>(t.indices, i as usize);
+        idx = mdb_index(&t.indices, i as usize);
         mdb_index_dump(table, idx);
     }
     if !t.usage_map.is_null() {

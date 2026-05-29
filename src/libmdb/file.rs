@@ -348,12 +348,10 @@ pub unsafe fn mdb_clone_handle(mdb: *mut MdbHandle) -> *mut MdbHandle {
     (*newmdb).catalog = g_ptr_array_new();
     for i in 0..(*mdb).num_catalog {
         let entry = g_ptr_array_item::<MdbCatalogEntry>((*mdb).catalog, i as usize);
-        let data = g_memdup2(
-            entry as *const c_void,
-            std::mem::size_of::<MdbCatalogEntry>(),
-        ) as *mut MdbCatalogEntry;
+        // `MdbCatalogEntry` is Box-allocated and its `Clone` resets `props` to
+        // an empty `Vec` (the C code memdup'd then nulled `props`).
+        let data = Box::into_raw(Box::new((*entry).clone()));
         (*data).mdb = newmdb;
-        (*data).props = ptr::null_mut();
         g_ptr_array_add((*newmdb).catalog, data as *mut c_void);
     }
 

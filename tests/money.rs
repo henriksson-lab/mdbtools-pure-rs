@@ -167,13 +167,12 @@ unsafe fn open_table(mdb: *mut MdbHandle, name: &str) -> *mut MdbTableDef {
     let tname = CString::new(name).unwrap();
     let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE);
     assert!(!table.is_null(), "table `{name}` not found");
-    let cols = mdb_read_columns(table);
-    assert!(!cols.is_null(), "columns for `{name}` not read");
+    assert!(mdb_read_columns(table), "columns for `{name}` not read");
     table
 }
 
 unsafe fn col_at(table: *mut MdbTableDef, i: usize) -> *mut MdbColumn {
-    g_ptr_array_index((*table).columns, i) as *mut MdbColumn
+    (&(*table).columns)[i]
 }
 
 unsafe fn col_index(table: *mut MdbTableDef, name: &str) -> Option<usize> {

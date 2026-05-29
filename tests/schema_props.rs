@@ -176,8 +176,8 @@ fn test_ole_and_memo() {
         let tname = CString::new("Employees").unwrap();
         let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE);
         assert!(!table.is_null(), "Employees table not found");
-        let cols = mdb_read_columns(table);
-        assert!(!cols.is_null());
+        assert!(mdb_read_columns(table), "mdb_read_columns failed");
+        let cols = &(*table).columns;
         let ncols = (*table).num_cols as usize;
 
         // record column meta + locate Notes (MEMO) and Photo (OLE)
@@ -185,7 +185,7 @@ fn test_ole_and_memo() {
         let mut photo_idx: Option<usize> = None;
         let mut col_ptrs: Vec<*mut MdbColumn> = Vec::with_capacity(ncols);
         for i in 0..ncols {
-            let col = g_ptr_array_index(cols, i) as *mut MdbColumn;
+            let col = cols[i];
             col_ptrs.push(col);
             let name = (*col).name_str().into_owned();
             let ctype = (*col).col_type;

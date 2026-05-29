@@ -5,7 +5,7 @@ use crate::libmdb::data::{
 };
 use crate::libmdb::fakeglib::*;
 use crate::libmdb::props::{mdb_free_props, mdb_kkd_to_props};
-use crate::libmdb::table::{mdb_free_tabledef, mdb_read_columns, mdb_read_table};
+use crate::libmdb::table::{mdb_column, mdb_free_tabledef, mdb_read_columns, mdb_read_table};
 use crate::mdbtools::*;
 use std::ffi::CStr;
 use std::io::Write;
@@ -109,14 +109,10 @@ pub unsafe fn mdb_free_catalog(mdb: *mut MdbHandle) {
     for i in 0..(*catalog).len {
         let entry = g_ptr_array_item::<MdbCatalogEntry>(catalog, i as usize);
         if !entry.is_null() {
-            let entry = &mut *entry;
-            if !entry.props.is_null() {
-                for j in 0..(*entry.props).len {
-                    mdb_free_props(g_ptr_array_item::<MdbProperties>(entry.props, j as usize));
-                }
-                g_ptr_array_free(entry.props, TRUE);
+            for &prop in &(*entry).props {
+                mdb_free_props(prop);
             }
-            g_free(entry as *mut MdbCatalogEntry as *mut c_void);
+            drop(Box::from_raw(entry));
         }
     }
     // NOTE: continued use of g_free below routes through fakeglib (pure Rust).
@@ -176,7 +172,7 @@ pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: i32) -> *mut GPtrAr
             break 'cleanup;
         }
 
-        if mdb_read_columns(table).is_null() {
+        if !mdb_read_columns(table) {
             let n = msysobj.name_str();
             eprintln!("Unable to read columns of table {}", n);
             mdb_free_catalog(mdb);
@@ -229,7 +225,7 @@ pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: i32) -> *mut GPtrAr
             mdb_free_catalog(mdb);
             break 'cleanup;
         }
-        let col_props = g_ptr_array_item::<MdbColumn>((*table).columns, (i - 1) as usize);
+        let col_props = mdb_column(&(*table).columns, (i - 1) as usize);
 
         mdb_rewind_table(table);
 
@@ -238,7 +234,7 @@ pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: i32) -> *mut GPtrAr
             if objtype == MDB_ANY || type_ == objtype {
                 //fprintf(stderr, "obj_id: %10ld objtype: %-3d (0x%04x) obj_name: %s\n",
                 //	(atol(obj_id) & 0x00FFFFFF), type, type, obj_name);
-                let entry = g_new0::<MdbCatalogEntry>();
+                let entry = Box::into_raw(Box::new(MdbCatalogEntry::default()));
                 {
                     let e = &mut *entry;
                     e.mdb = mdb;

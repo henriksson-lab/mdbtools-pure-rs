@@ -2,7 +2,7 @@
 
 use crate::libmdb::data::mdb_col_fixed_size;
 use crate::libmdb::fakeglib::*;
-use crate::libmdb::table::mdb_alloc_tabledef;
+use crate::libmdb::table::{mdb_alloc_tabledef, mdb_column};
 use crate::mdbtools::*;
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_void};
@@ -68,7 +68,7 @@ pub unsafe fn mdb_fill_temp_field(
 /// MdbTableDef *mdb_create_temp_table(MdbHandle *mdb, char *name)
 pub unsafe fn mdb_create_temp_table(mdb: *mut MdbHandle, name: *mut c_char) -> *mut MdbTableDef {
     /* dummy up a catalog entry */
-    let entry = g_new0::<MdbCatalogEntry>();
+    let entry = Box::into_raw(Box::new(MdbCatalogEntry::default()));
     {
         let entry_ref = &mut *entry;
         entry_ref.mdb = mdb;
@@ -80,7 +80,7 @@ pub unsafe fn mdb_create_temp_table(mdb: *mut MdbHandle, name: *mut c_char) -> *
 
     let table = mdb_alloc_tabledef(entry);
     let table_ref = &mut *table;
-    table_ref.columns = g_ptr_array_new();
+    // `columns` defaults to an empty `Vec` (see `MdbTableDef::default`).
     table_ref.is_temp_table = 1;
     // `temp_table_pages` defaults to an empty `Vec` (see `MdbTableDef::default`).
 
@@ -97,10 +97,9 @@ pub unsafe fn mdb_temp_table_add_col(table: *mut MdbTableDef, col: *mut MdbColum
         col_ref.var_col_num = table_ref.num_var_cols;
         table_ref.num_var_cols += 1;
     }
-    g_ptr_array_add(
-        table_ref.columns,
-        g_memdup(col as *const c_void, std::mem::size_of::<MdbColumn>()),
-    );
+    table_ref
+        .columns
+        .push(Box::into_raw(Box::new((*col).clone())));
     table_ref.num_cols += 1;
 }
 
@@ -112,7 +111,7 @@ pub unsafe fn mdb_temp_columns_end(table: *mut MdbTableDef) {
     let mut start: u32 = 0;
 
     for i in 0..table.num_cols {
-        let col = &mut *g_ptr_array_item::<MdbColumn>(table.columns, i as usize);
+        let col = &mut *mdb_column(&table.columns, i as usize);
         if col.is_fixed != 0 {
             col.fixed_offset = start as i32;
             start += col.col_size as u32;

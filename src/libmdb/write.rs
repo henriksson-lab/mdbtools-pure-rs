@@ -5,12 +5,13 @@ use crate::libmdb::file::{
     mdb_clone_handle, mdb_get_byte, mdb_get_int16, mdb_get_int32_msb, mdb_read_pg,
 };
 use crate::libmdb::index::{
-    mdb_index_find_next_on_page, mdb_index_find_row, mdb_index_pack_bitmap, mdb_index_page_reset,
-    mdb_index_swap_n,
+    mdb_index, mdb_index_find_next_on_page, mdb_index_find_row, mdb_index_pack_bitmap,
+    mdb_index_page_reset, mdb_index_swap_n,
 };
 use crate::libmdb::map::mdb_map_find_next_freepage;
 use crate::libmdb::options::mdb_get_option;
 use crate::libmdb::rc4::mdbi_rc4;
+use crate::libmdb::table::mdb_column;
 use crate::mdb_debug;
 use crate::mdbtools::*;
 use std::os::raw::{c_char, c_void};
@@ -124,7 +125,7 @@ unsafe fn mdb_is_col_indexed(table: &MdbTableDef, colnum: i32) -> i32 {
     let mut idx: *mut MdbIndex;
 
     for i in 0..table.num_idxs {
-        idx = g_ptr_array_item::<MdbIndex>(table.indices, i as usize);
+        idx = mdb_index(&table.indices, i as usize);
         for j in 0..(*idx).num_keys {
             if (*idx).key_col_num[j as usize] as i32 == colnum {
                 return 1;
@@ -296,7 +297,7 @@ pub unsafe fn mdb_crack_row(
         let byte_num: u32;
         let bit_num: u32;
         let col_start: u32;
-        col = g_ptr_array_item::<MdbColumn>((*table).columns, i as usize);
+        col = mdb_column(&(*table).columns, i as usize);
         (*fields.add(i as usize)).colnum = i as i32;
         (*fields.add(i as usize)).is_fixed = (*col).is_fixed;
         byte_num = ((*col).col_num / 8) as u32;
@@ -562,7 +563,7 @@ pub unsafe fn mdb_pack_row(
 ) -> i32 {
     if (*table).is_temp_table != 0 {
         for i in 0..num_fields {
-            let c: *mut MdbColumn = g_ptr_array_item::<MdbColumn>((*table).columns, i as usize);
+            let c: *mut MdbColumn = mdb_column(&(*table).columns, i as usize);
             (*fields.add(i as usize)).is_null = if !(*fields.add(i as usize)).value.is_null() {
                 0
             } else {
@@ -642,10 +643,10 @@ pub unsafe fn mdb_update_indexes(
 ) -> i32 {
     // Snapshot the loop-invariant fields up front.
     let num_idxs: u32 = (*table).num_idxs;
-    let indices: *mut GPtrArray = (*table).indices;
+    let indices = &(*table).indices;
 
     for i in 0..num_idxs {
-        let idx: *mut MdbIndex = g_ptr_array_item::<MdbIndex>(indices, i as usize);
+        let idx: *mut MdbIndex = mdb_index(indices, i as usize);
         let idx_ref: &MdbIndex = &*idx;
         mdb_debug!(
             MDB_DEBUG_WRITE,
@@ -928,7 +929,7 @@ pub unsafe fn mdb_update_row(table: *mut MdbTableDef) -> i32 {
     }
 
     for i in 0..(*table).num_cols {
-        col = g_ptr_array_item::<MdbColumn>((*table).columns, i as usize);
+        col = mdb_column(&(*table).columns, i as usize);
         if !(*col).bind_ptr.is_null() && mdb_is_col_indexed(&*table, i as i32) != 0 {
             eprintln!("Attempting to update column that is part of an index");
             return 0;
@@ -947,7 +948,7 @@ pub unsafe fn mdb_update_row(table: *mut MdbTableDef) -> i32 {
         } */
     }
     for i in 0..(*table).num_cols {
-        col = g_ptr_array_item::<MdbColumn>((*table).columns, i as usize);
+        col = mdb_column(&(*table).columns, i as usize);
         if !(*col).bind_ptr.is_null() {
             fields[i as usize].value = (*col).bind_ptr;
             fields[i as usize].siz = *(*col).len_ptr;
@@ -1108,7 +1109,7 @@ unsafe fn mdb_add_row_to_leaf_pg(
         return 0;
     }
     keycol = (*idx).key_col_num[0] as i32;
-    col = g_ptr_array_item::<MdbColumn>((*table).columns, (keycol - 1) as usize);
+    col = mdb_column(&(*table).columns, (keycol - 1) as usize);
     if (*col).is_fixed == 0 {
         eprintln!("variable length key columns not yet supported, aborting");
         return 0;

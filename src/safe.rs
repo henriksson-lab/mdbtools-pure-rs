@@ -31,7 +31,7 @@ use crate::libmdb::data::{mdb_bind_column, mdb_fetch_row, mdb_rewind_table};
 use crate::libmdb::fakeglib::{g_ptr_array_item, GPtrArray};
 use crate::libmdb::file::{mdb_close, mdb_open, mdb_read_pg};
 use crate::libmdb::table::{
-    mdb_free_tabledef, mdb_is_system_table, mdb_read_columns, mdb_read_table_by_name,
+    mdb_column, mdb_free_tabledef, mdb_is_system_table, mdb_read_columns, mdb_read_table_by_name,
 };
 use crate::mdbtools::{
     MdbCatalogEntry, MdbColumn, MdbFileFlags, MdbHandle, MdbTableDef, MDB_BIND_SIZE, MDB_TABLE,
@@ -341,8 +341,7 @@ impl Db {
         let raw = NonNull::new(raw).ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotFound, format!("table `{name}` not found"))
         })?;
-        let cols = unsafe { mdb_read_columns(raw.as_ptr()) };
-        if cols.is_null() {
+        if unsafe { !mdb_read_columns(raw.as_ptr()) } {
             // free the partial table so we don't leak
             unsafe { mdb_free_tabledef(raw.as_ptr()) };
             return Err(io::Error::other(format!(
@@ -603,10 +602,10 @@ impl<'a> Table<'a> {
 
     /// Iterator over the table's columns.
     pub fn columns(&self) -> ColumnsIter<'_> {
-        let cols = NonNull::new(self.table().columns);
-        let len = cols.map_or(0, ptr_array_len);
+        let t = self.table() as *const MdbTableDef;
+        let len = unsafe { (*t).columns.len() };
         ColumnsIter {
-            columns: cols,
+            table: t,
             idx: 0,
             len,
             _t: PhantomData,
@@ -695,7 +694,7 @@ impl<'a> Drop for Table<'a> {
 /// Iterator over [`Column`]s in a [`Table`].
 #[derive(Debug)]
 pub struct ColumnsIter<'a> {
-    columns: Option<NonNull<GPtrArray>>,
+    table: *const MdbTableDef,
     idx: usize,
     len: usize,
     _t: PhantomData<&'a Table<'a>>,
@@ -706,10 +705,9 @@ impl<'a> Iterator for ColumnsIter<'a> {
 
     fn next(&mut self) -> Option<Self::Item> {
         while self.idx < self.len {
-            let columns = self.columns?;
-            let raw = ptr_array_item(columns, self.idx);
+            let raw = unsafe { mdb_column(&(*self.table).columns, self.idx) };
             self.idx += 1;
-            if let Some(raw) = raw {
+            if let Some(raw) = NonNull::new(raw) {
                 return Some(Column {
                     raw,
                     _t: PhantomData,

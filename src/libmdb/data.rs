@@ -141,7 +141,7 @@ pub unsafe fn mdb_bind_column(
     let col: *mut MdbColumn;
     let t = &*table;
 
-    if t.columns.is_null() {
+    if t.columns.is_empty() {
         return -1;
     }
     /*
@@ -150,7 +150,7 @@ pub unsafe fn mdb_bind_column(
     col_num -= 1;
 
     if col_num >= 0 && col_num < t.num_cols as i32 {
-        col = g_ptr_array_item::<MdbColumn>(t.columns, col_num as usize);
+        col = mdb_column(&t.columns, col_num as usize);
 
         if !col.is_null() {
             let c = &mut *col;
@@ -178,12 +178,12 @@ pub unsafe fn mdb_bind_column_by_name(
     let mut col_num: i32 = -1;
     let t = &*table;
 
-    if t.columns.is_null() {
+    if t.columns.is_empty() {
         return -1;
     }
 
     for i in 0..t.num_cols {
-        let col = g_ptr_array_item::<MdbColumn>(t.columns, i as usize);
+        let col = mdb_column(&t.columns, i as usize);
         let c = &mut *col;
         if ascii_str_eq_ignore_case(c.name(), CStr::from_ptr(col_name)) {
             col_num = i as i32 + 1;
@@ -423,15 +423,13 @@ pub unsafe fn mdb_read_row(table: *mut MdbTableDef, row: u32) -> i32 {
     let num_fields: i32;
 
     let num_cols;
-    let columns;
     let noskip_del;
     {
         let t = &*table;
-        if t.num_cols == 0 || t.columns.is_null() {
+        if t.num_cols == 0 || t.columns.is_empty() {
             return 0;
         }
         num_cols = t.num_cols;
-        columns = t.columns;
         noskip_del = t.noskip_del;
     }
 
@@ -469,7 +467,7 @@ pub unsafe fn mdb_read_row(table: *mut MdbTableDef, row: u32) -> i32 {
     /* use num_cols instead of num_fields -- bsb 03/04/02 */
     for i in 0..num_cols {
         let f = &*fields.add(i as usize);
-        col = g_ptr_array_item::<MdbColumn>(columns, f.colnum as usize);
+        col = mdb_column(&(*table).columns, f.colnum as usize);
         _mdb_attempt_bind(mdb, col, f.is_null, f.start, f.siz);
     }
 

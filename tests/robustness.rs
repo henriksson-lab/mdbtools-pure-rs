@@ -46,8 +46,7 @@ unsafe fn open_customers() -> (*mut MdbHandle, *mut MdbTableDef) {
     let tname = CString::new("Customers").unwrap();
     let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE);
     assert!(!table.is_null(), "mdb_read_table_by_name(Customers) NULL");
-    let cols = mdb_read_columns(table);
-    assert!(!cols.is_null(), "mdb_read_columns(Customers) NULL");
+    assert!(mdb_read_columns(table), "mdb_read_columns(Customers) NULL");
     (mdb, table)
 }
 

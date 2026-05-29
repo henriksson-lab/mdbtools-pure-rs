@@ -7,7 +7,7 @@ use crate::libmdb::file::{
 use crate::libmdb::iconv::mdb_unicode2ascii;
 use crate::libmdb::options::mdb_get_option;
 use crate::libmdb::sargs::{mdb_test_sarg, mdb_test_string};
-use crate::libmdb::table::{read_pg_if_16, read_pg_if_32, read_pg_if_8, read_pg_if_n};
+use crate::libmdb::table::{mdb_column, read_pg_if_16, read_pg_if_32, read_pg_if_8, read_pg_if_n};
 use crate::mdbtools::*;
 use std::ffi::CStr;
 use std::os::raw::c_char;
@@ -101,8 +101,18 @@ pub static idx_to_text_ling: [u8; 256] = [
     b'd', b'o', b'o', b'o', b'o', b'v', b'm', b'v', /* 248-255  0xF8-0xFF */
 ];
 
+/// Index a table's index list, returning the raw `*mut MdbIndex` element
+/// (the `Vec<*mut _>` replacement for `g_ptr_array_item::<MdbIndex>(idxs, i)`).
+#[inline]
+pub unsafe fn mdb_index(idxs: &[*mut MdbIndex], i: usize) -> *mut MdbIndex {
+    idxs[i]
+}
+
 /// GPtrArray *mdb_read_indices(MdbTableDef *table)
-pub unsafe fn mdb_read_indices(table: *mut MdbTableDef) -> *mut GPtrArray {
+///
+/// Returns `true` on success, `false` on read failure (no caller inspects the
+/// result; the old C API returned the index array pointer / NULL).
+pub unsafe fn mdb_read_indices(table: *mut MdbTableDef) -> bool {
     let entry: *mut MdbCatalogEntry = (*table).entry;
     let mdb: *mut MdbHandle = (*entry).mdb;
     let fmt: *const MdbFormatConstants = (*mdb).fmt;
@@ -117,7 +127,7 @@ pub unsafe fn mdb_read_indices(table: *mut MdbTableDef) -> *mut GPtrArray {
     let type_offset: i32;
     let index_start_pg: i32 = (*mdb).cur_pg as i32;
 
-    (*table).indices = g_ptr_array_new();
+    (*table).indices.clear();
 
     if IS_JET3(&*mdb) {
         cur_pos = (*table).index_start + 39 * (*table).num_real_idxs as i32;
@@ -148,15 +158,14 @@ pub unsafe fn mdb_read_indices(table: *mut MdbTableDef) -> *mut GPtrArray {
         .is_null()
         {
             g_free(tmpbuf as *mut std::os::raw::c_void);
-            mdb_free_indices((*table).indices);
-            (*table).indices = std::ptr::null_mut();
-            return (*table).indices;
+            mdb_free_indices(&mut (*table).indices);
+            return false;
         }
         pidx = g_new0::<MdbIndex>();
         (*pidx).table = table;
         (*pidx).index_num = mdb_get_int16(tmpbuf as *mut std::os::raw::c_void, 4);
         (*pidx).index_type = *tmpbuf.add(type_offset as usize) as u8;
-        g_ptr_array_add((*table).indices, pidx as *mut std::os::raw::c_void);
+        (*table).indices.push(pidx);
         if (*pidx).index_type != 2 {
             num_idxs_type_other_than_2 += 1;
         }
@@ -171,7 +180,7 @@ pub unsafe fn mdb_read_indices(table: *mut MdbTableDef) -> *mut GPtrArray {
     /* Pick up the names of each index */
     i = 0;
     while i < (*table).num_idxs {
-        pidx = g_ptr_array_item::<MdbIndex>((*table).indices, i as usize);
+        pidx = mdb_index(&(*table).indices, i as usize);
         if IS_JET3(&*mdb) {
             name_sz = read_pg_if_8(mdb, &mut cur_pos) as i32;
         } else {
@@ -214,7 +223,7 @@ pub unsafe fn mdb_read_indices(table: *mut MdbTableDef) -> *mut GPtrArray {
         /* look for index number i */
         j = 0;
         while j < (*table).num_idxs {
-            pidx = g_ptr_array_item::<MdbIndex>((*table).indices, j as usize);
+            pidx = mdb_index(&(*table).indices, j as usize);
             if (*pidx).index_type != 2 && (*pidx).index_num as u32 == i {
                 break;
             }
@@ -246,7 +255,7 @@ pub unsafe fn mdb_read_indices(table: *mut MdbTableDef) -> *mut GPtrArray {
                 cleaned_col_num = -1;
                 let mut k: u32 = 0;
                 while k < (*table).num_cols {
-                    let col = g_ptr_array_item::<MdbColumn>((*table).columns, k as usize);
+                    let col = mdb_column(&(*table).columns, k as usize);
                     if (*col).col_num == col_num {
                         cleaned_col_num = k as i32;
                         break;
@@ -288,7 +297,7 @@ pub unsafe fn mdb_read_indices(table: *mut MdbTableDef) -> *mut GPtrArray {
         }
         i += 1;
     }
-    std::ptr::null_mut()
+    true
 }
 
 /// Hash NUL-terminated text bytes for index comparisons.
@@ -379,10 +388,7 @@ pub unsafe fn mdb_index_test_sargs(
 
     let mut i: u32 = 0;
     while i < (*idx).num_keys {
-        col = g_ptr_array_item::<MdbColumn>(
-            (*table).columns,
-            ((*idx).key_col_num[i as usize] - 1) as usize,
-        );
+        col = mdb_column(&(*table).columns, ((*idx).key_col_num[i as usize] - 1) as usize);
         /*
          * This will go away eventually
          */
@@ -395,24 +401,23 @@ pub unsafe fn mdb_index_test_sargs(
          * If we have no cached index values for this column,
          * create them.
          */
-        if (*col).num_sargs != 0 && (*col).idx_sarg_cache.is_null() {
-            (*col).idx_sarg_cache = g_ptr_array_new();
+        if (*col).num_sargs != 0 && (*col).idx_sarg_cache.is_empty() {
             let mut j: u32 = 0;
             while j < (*col).num_sargs {
-                sarg = g_ptr_array_item::<MdbSarg>((*col).sargs, j as usize);
+                sarg = (&(*col).sargs)[j as usize];
                 idx_sarg = g_memdup(
                     sarg as *const std::os::raw::c_void,
                     std::mem::size_of::<MdbSarg>(),
                 ) as *mut MdbSarg;
                 mdb_index_cache_sarg(col, sarg, idx_sarg);
-                g_ptr_array_add((*col).idx_sarg_cache, idx_sarg as *mut std::os::raw::c_void);
+                (*col).idx_sarg_cache.push(idx_sarg);
                 j += 1;
             }
         }
 
         let mut j: u32 = 0;
         while j < (*col).num_sargs {
-            sarg = g_ptr_array_item::<MdbSarg>((*col).idx_sarg_cache, j as usize);
+            sarg = (&(*col).idx_sarg_cache)[j as usize];
             /* XXX - kludge */
             node.op = (*sarg).op;
             node.value = (*sarg).value;
@@ -802,10 +807,7 @@ pub unsafe fn mdb_index_find_next(
         ) as u32;
         *row = (pg_row & 0xff) as u16;
         *pg = pg_row >> 8;
-        col = g_ptr_array_item::<MdbColumn>(
-            (*(*idx).table).columns,
-            ((*idx).key_col_num[0] - 1) as usize,
-        );
+        col = mdb_column(&(*(*idx).table).columns, ((*idx).key_col_num[0] - 1) as usize);
         idx_sz = mdb_col_fixed_size(col);
         /* handle compressed indexes, single key indexes only? */
         if idx_sz < 0 {
@@ -954,10 +956,7 @@ pub unsafe fn mdb_index_dump(table: *mut MdbTableDef, idx: *mut MdbIndex) {
     }
     let mut i: u32 = 0;
     while i < idx_ref.num_keys {
-        let col = g_ptr_array_item::<MdbColumn>(
-            table_ref.columns,
-            (idx_ref.key_col_num[i as usize] - 1) as usize,
-        );
+        let col = mdb_column(&table_ref.columns, (idx_ref.key_col_num[i as usize] - 1) as usize);
         println!(
             "Column {}({}) Sorted {} Unique: {}",
             (*col).name_str(),
@@ -1001,12 +1000,9 @@ pub unsafe fn mdb_index_compute_cost(table: *mut MdbTableDef, idx: *mut MdbIndex
     if idx.num_keys > 1 {
         let mut i: u32 = 0;
         while i < idx.num_keys {
-            col = g_ptr_array_item::<MdbColumn>(
-                table.columns,
-                (idx.key_col_num[i as usize] - 1) as usize,
-            );
-            if !(*col).sargs.is_null() {
-                sarg = g_ptr_array_item::<MdbSarg>((*col).sargs, 0);
+            col = mdb_column(&table.columns, (idx.key_col_num[i as usize] - 1) as usize);
+            if !(*col).sargs.is_empty() {
+                sarg = (&(*col).sargs)[0];
             }
             if sarg.is_null() || (*sarg).op != MDB_EQUAL {
                 not_all_equal += 1;
@@ -1015,7 +1011,7 @@ pub unsafe fn mdb_index_compute_cost(table: *mut MdbTableDef, idx: *mut MdbIndex
         }
     }
 
-    col = g_ptr_array_item::<MdbColumn>(table.columns, (idx.key_col_num[0] - 1) as usize);
+    col = mdb_column(&table.columns, (idx.key_col_num[0] - 1) as usize);
     /*
      * if this is the first key column and there are no sargs,
      * then this index is useless.
@@ -1024,7 +1020,7 @@ pub unsafe fn mdb_index_compute_cost(table: *mut MdbTableDef, idx: *mut MdbIndex
         return 0;
     }
 
-    sarg = g_ptr_array_item::<MdbSarg>((*col).sargs, 0);
+    sarg = (&(*col).sargs)[0];
 
     /*
      * a like with a wild card first is useless as a sarg */
@@ -1093,7 +1089,7 @@ pub unsafe fn mdb_choose_index(table: *mut MdbTableDef, choice: *mut i32) -> Mdb
     // Bind once. `choice` is a single i32 writer, not aliased with `table`.
     let choice: &mut i32 = &mut *choice;
     let num_idxs = (*table).num_idxs;
-    let indices = (*table).indices;
+    let indices = &(*table).indices;
     let mut idx: *mut MdbIndex;
     let mut cost: i32;
     let mut least: i32 = 99;
@@ -1101,7 +1097,7 @@ pub unsafe fn mdb_choose_index(table: *mut MdbTableDef, choice: *mut i32) -> Mdb
     *choice = -1;
     let mut i: u32 = 0;
     while i < num_idxs {
-        idx = g_ptr_array_item::<MdbIndex>(indices, i as usize);
+        idx = mdb_index(indices, i as usize);
         cost = mdb_index_compute_cost(table, idx);
         if cost != 0 && cost < least {
             least = cost;
@@ -1125,7 +1121,7 @@ pub unsafe fn mdb_index_scan_init(mdb: *mut MdbHandle, table: *mut MdbTableDef) 
     {
         let table: &mut MdbTableDef = &mut *table;
         table.strategy = MdbStrategy::MDB_INDEX_SCAN;
-        table.scan_idx = g_ptr_array_item::<MdbIndex>(table.indices, i as usize);
+        table.scan_idx = mdb_index(&table.indices, i as usize);
         table.chain = g_new0::<MdbIndexChain>();
         table.mdbidx = mdb_clone_handle(mdb);
         mdb_read_pg(
@@ -1149,17 +1145,9 @@ pub unsafe fn mdb_index_scan_free(table: *mut MdbTableDef) {
 }
 
 /// void mdb_free_indices(GPtrArray *indices)
-pub unsafe fn mdb_free_indices(indices: *mut GPtrArray) {
-    if indices.is_null() {
-        return;
+pub unsafe fn mdb_free_indices(indices: &mut Vec<*mut MdbIndex>) {
+    for &idx in indices.iter() {
+        g_free(idx as *mut std::os::raw::c_void);
     }
-    let len: u32 = (*indices).len;
-    let mut i: u32 = 0;
-    while i < len {
-        g_free(g_ptr_array_item::<std::os::raw::c_void>(
-            indices, i as usize,
-        ));
-        i += 1;
-    }
-    g_ptr_array_free(indices, TRUE);
+    indices.clear();
 }

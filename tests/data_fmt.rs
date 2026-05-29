@@ -42,13 +42,12 @@ unsafe fn open_table(mdb: *mut MdbHandle, name: &str) -> *mut MdbTableDef {
     let tname = CString::new(name).unwrap();
     let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE);
     assert!(!table.is_null(), "table `{name}` not found");
-    let cols = mdb_read_columns(table);
-    assert!(!cols.is_null(), "columns for `{name}` not read");
+    assert!(mdb_read_columns(table), "columns for `{name}` not read");
     table
 }
 
 unsafe fn col_at(table: *mut MdbTableDef, i: usize) -> *mut MdbColumn {
-    g_ptr_array_index((*table).columns, i) as *mut MdbColumn
+    (&(*table).columns)[i]
 }
 
 /// Find a column index by name.
@@ -110,7 +109,7 @@ fn test_col_size_helpers() {
         ];
 
         for &(ct, csize, exp_disp, exp_fixed) in cases {
-            let mut col: MdbColumn = std::mem::zeroed();
+            let mut col: MdbColumn = MdbColumn::default();
             col.col_type = ct;
             col.col_size = csize;
             let disp = mdb_col_disp_size(&mut col);

@@ -78,8 +78,7 @@ fn test_all_user_tables_parse() {
             let name = (*entry).name_str().into_owned();
             let table = mdb_read_table(entry);
             assert!(!table.is_null(), "read_table failed for `{name}`");
-            let cols = mdb_read_columns(table);
-            assert!(!cols.is_null(), "read_columns failed for `{name}`");
+            assert!(mdb_read_columns(table), "read_columns failed for `{name}`");
             let ncols = (*table).num_cols;
             assert!(ncols > 0, "table `{name}` has no columns");
 
@@ -118,9 +117,9 @@ fn test_read_indices() {
             (*table).num_idxs,
             (*table).num_real_idxs
         );
-        assert!(!(*table).indices.is_null(), "indices array not populated");
+        assert!(!(*table).indices.is_empty(), "indices array not populated");
         assert_eq!(
-            (*(*table).indices).len,
+            (&(*table).indices).len() as u32,
             (*table).num_idxs,
             "indices array length disagrees with num_idxs"
         );
@@ -142,13 +141,14 @@ fn test_datatype_conversion() {
         let tname = CString::new("Orders").unwrap();
         let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE);
         assert!(!table.is_null());
-        let cols = mdb_read_columns(table);
+        let _ = mdb_read_columns(table);
+        let cols = &(*table).columns;
 
         // map column name -> (index, type)
         let ncols = (*table).num_cols as usize;
         let mut colmeta = Vec::new();
         for i in 0..ncols {
-            let c = g_ptr_array_index(cols, i) as *mut MdbColumn;
+            let c = cols[i];
             colmeta.push(((*c).name_str().into_owned(), (*c).col_type));
         }
         eprintln!("Orders columns: {:?}", colmeta);
@@ -198,8 +198,7 @@ fn test_accdb_format() {
             let name = (*entry).name_str().into_owned();
             let table = mdb_read_table(entry);
             assert!(!table.is_null(), "read_table failed for accdb `{name}`");
-            let cols = mdb_read_columns(table);
-            assert!(!cols.is_null());
+            assert!(mdb_read_columns(table));
             eprintln!("accdb table `{name}`: {} cols", (*table).num_cols);
             let _ = read_all_rows(table, 3);
             found_user = true;

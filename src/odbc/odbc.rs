@@ -1029,7 +1029,7 @@ pub unsafe fn SQLDescribeCol(
     let mut col: *mut MdbColumn = std::ptr::null_mut();
     let mut i: i32 = 0;
     while (i as u32) < table_ref.num_cols {
-        col = g_ptr_array_item::<MdbColumn>(table_ref.columns, i as usize);
+        col = mdb_column(&table_ref.columns, i as usize);
         if bytes_eq_cstr_ignore_ascii_case(sqlcol.name_bytes(), (*col).name().as_ptr()) {
             break;
         }
@@ -1115,7 +1115,7 @@ pub unsafe fn SQLColAttributes(
     let mut col: *mut MdbColumn = std::ptr::null_mut();
     let mut i: i32 = 0;
     while (i as u32) < table_ref.num_cols {
-        col = g_ptr_array_item::<MdbColumn>(table_ref.columns, i as usize);
+        col = mdb_column(&table_ref.columns, i as usize);
         if bytes_eq_cstr_ignore_ascii_case(sqlcol.name_bytes(), (*col).name().as_ptr()) {
             break;
         }
@@ -1738,16 +1738,16 @@ pub unsafe fn SQLColumns(
             log_statement_error(stmt, &format!("Could not read table '{}'", s));
             return SQL_ERROR;
         }
-        if mdb_read_columns(table).is_null() {
+        if !mdb_read_columns(table) {
             let s = CStr::from_ptr(szTableName as *const c_char).to_string_lossy();
             log_statement_error(stmt, &format!("Could not read columns of table '{}'", s));
             return SQL_ERROR;
         }
         let num_cols = (*table).num_cols;
-        let table_columns = (*table).columns;
+        let table_columns = &(*table).columns;
         let table_name_ptr = (*table).name().as_ptr();
         for j in 0..num_cols {
-            col = g_ptr_array_item::<MdbColumn>(table_columns, j as usize);
+            col = mdb_column(table_columns, j as usize);
 
             ts2 = mdb_ascii2unicode(
                 mdb,
@@ -1855,7 +1855,7 @@ pub unsafe fn SQLGetData(
     let mut col: *mut MdbColumn = std::ptr::null_mut();
     let mut i: i32 = 0;
     while (i as u32) < table_ref.num_cols {
-        col = g_ptr_array_item::<MdbColumn>(table_ref.columns, i as usize);
+        col = mdb_column(&table_ref.columns, i as usize);
         if bytes_eq_cstr_ignore_ascii_case(sqlcol.name_bytes(), (*col).name().as_ptr()) {
             break;
         }

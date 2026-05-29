@@ -287,7 +287,10 @@ pub struct MdbCatalogEntry {
     pub object_name: [u8; MDB_MAX_OBJ_NAME + 1],
     pub object_type: i32,
     pub table_pg: u64, /* misnomer since object may not be a table */
-    pub props: *mut GPtrArray,           /* GPtrArray of MdbProperties */
+    /// Property blocks for this catalog object. Container owned; elements are
+    /// `g_new0`-allocated `MdbProperties` raw pointers freed via
+    /// `mdb_free_props`. Requires `MdbCatalogEntry` to be `Box`-allocated.
+    pub props: Vec<*mut MdbProperties>,
     pub flags: i32,
 }
 
@@ -298,8 +301,23 @@ impl Default for MdbCatalogEntry {
             object_name: [0; MDB_MAX_OBJ_NAME + 1],
             object_type: 0,
             table_pg: 0,
-            props: std::ptr::null_mut(),
+            props: Vec::new(),
             flags: 0,
+        }
+    }
+}
+
+impl Clone for MdbCatalogEntry {
+    /// Shallow copy with a fresh-empty `props` (the C `g_memdup` of an entry in
+    /// `mdb_clone_handle` always reset `props` to NULL afterwards anyway).
+    fn clone(&self) -> Self {
+        Self {
+            mdb: self.mdb,
+            object_name: self.object_name,
+            object_type: self.object_type,
+            table_pg: self.table_pg,
+            props: Vec::new(),
+            flags: self.flags,
         }
     }
 }
@@ -334,8 +352,11 @@ pub struct MdbColumn {
     pub len_ptr: *mut i32,
     pub properties: *mut GHashTable,
     pub num_sargs: u32,
-    pub sargs: *mut GPtrArray,
-    pub idx_sarg_cache: *mut GPtrArray,
+    /// Query sargs for this column. Container owned; elements are `g_malloc`'d
+    /// `MdbSarg` raw pointers freed in `mdb_free_columns`. Requires `MdbColumn`
+    /// to be `Box`-allocated (never `g_new0`/`zeroed`).
+    pub sargs: Vec<*mut MdbSarg>,
+    pub idx_sarg_cache: Vec<*mut MdbSarg>,
     pub is_fixed: u8,
     pub query_order: i32,
     /// current column order, does not include deletes
@@ -369,8 +390,8 @@ impl Default for MdbColumn {
             len_ptr: std::ptr::null_mut(),
             properties: std::ptr::null_mut(),
             num_sargs: 0,
-            sargs: std::ptr::null_mut(),
-            idx_sarg_cache: std::ptr::null_mut(),
+            sargs: Vec::new(),
+            idx_sarg_cache: Vec::new(),
             is_fixed: 0,
             query_order: 0,
             col_num: 0,
@@ -386,6 +407,42 @@ impl Default for MdbColumn {
             fixed_offset: 0,
             var_col_num: 0,
             row_col_num: 0,
+        }
+    }
+}
+
+impl Clone for MdbColumn {
+    /// Shallow copy: scalar/pointer fields are duplicated verbatim, but the
+    /// owned sarg caches start fresh-empty (the C code's `g_memdup` of a column
+    /// was only ever used for freshly-built temp columns, which carry no
+    /// sargs). This avoids two `MdbColumn`s owning the same `MdbSarg` pointers.
+    fn clone(&self) -> Self {
+        Self {
+            table: self.table,
+            name: self.name,
+            col_type: self.col_type,
+            col_size: self.col_size,
+            bind_ptr: self.bind_ptr,
+            len_ptr: self.len_ptr,
+            properties: self.properties,
+            num_sargs: 0,
+            sargs: Vec::new(),
+            idx_sarg_cache: Vec::new(),
+            is_fixed: self.is_fixed,
+            query_order: self.query_order,
+            col_num: self.col_num,
+            cur_value_start: self.cur_value_start,
+            cur_value_len: self.cur_value_len,
+            cur_blob_pg_row: self.cur_blob_pg_row,
+            chunk_size: self.chunk_size,
+            col_prec: self.col_prec,
+            col_scale: self.col_scale,
+            is_long_auto: self.is_long_auto,
+            is_uuid_auto: self.is_uuid_auto,
+            props: self.props,
+            fixed_offset: self.fixed_offset,
+            var_col_num: self.var_col_num,
+            row_col_num: self.row_col_num,
         }
     }
 }
@@ -464,12 +521,18 @@ pub struct MdbTableDef {
     pub entry: *mut MdbCatalogEntry,
     pub name: [u8; MDB_MAX_OBJ_NAME + 1],
     pub num_cols: u32,
-    pub columns: *mut GPtrArray,
+    /// Column list. The `Vec` (the container) is owned by this struct; each
+    /// element is still a `g_malloc`-allocated `MdbColumn` freed in
+    /// `mdb_free_columns`. (`Vec<*mut _>` keeps element addresses stable across
+    /// growth, so raw `*mut MdbColumn` borrows elsewhere stay valid.)
+    pub columns: Vec<*mut MdbColumn>,
     pub num_rows: u32,
     pub index_start: i32,
     pub num_real_idxs: u32,
     pub num_idxs: u32,
-    pub indices: *mut GPtrArray,
+    /// Index list. Container owned by this struct; elements are still
+    /// `g_new0`-allocated `MdbIndex` raw pointers freed in `mdb_free_indices`.
+    pub indices: Vec<*mut MdbIndex>,
     pub first_data_pg: u32,
     pub cur_pg_num: u32,
     pub cur_phys_pg: u32,
@@ -506,12 +569,12 @@ impl Default for MdbTableDef {
             entry: std::ptr::null_mut(),
             name: [0; MDB_MAX_OBJ_NAME + 1],
             num_cols: 0,
-            columns: std::ptr::null_mut(),
+            columns: Vec::new(),
             num_rows: 0,
             index_start: 0,
             num_real_idxs: 0,
             num_idxs: 0,
-            indices: std::ptr::null_mut(),
+            indices: Vec::new(),
             first_data_pg: 0,
             cur_pg_num: 0,
             cur_phys_pg: 0,

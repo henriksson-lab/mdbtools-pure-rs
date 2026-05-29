@@ -75,8 +75,7 @@ unsafe fn open_table(name: &str) -> (*mut MdbHandle, *mut MdbTableDef) {
         !table.is_null(),
         "mdb_read_table_by_name({name}) returned NULL"
     );
-    let cols = mdb_read_columns(table);
-    assert!(!cols.is_null(), "mdb_read_columns({name}) returned NULL");
+    assert!(mdb_read_columns(table), "mdb_read_columns({name}) returned NULL");
     (mdb, table)
 }
 

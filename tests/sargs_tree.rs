@@ -48,7 +48,7 @@ unsafe fn cstr(p: *const c_char) -> String {
 unsafe fn find_col(table: *mut MdbTableDef, name: &str) -> *mut MdbColumn {
     let ncols = (*table).num_cols as usize;
     for i in 0..ncols {
-        let col = g_ptr_array_index((*table).columns, i) as *mut MdbColumn;
+        let col = (&(*table).columns)[i];
         if (*col).name_str() == name {
             return col;
         }
@@ -390,7 +390,7 @@ fn test_end_to_end_and_filter() {
             *buf = 0;
             bufs.push(buf);
             mdb_bind_column(table, (i + 1) as c_int, buf as *mut c_void, &mut lens[i]);
-            let col = g_ptr_array_index((*table).columns, i) as *mut MdbColumn;
+            let col = (&(*table).columns)[i];
             match (*col).name_str().as_ref() {
                 "Country" => ci = i,
                 "City" => ti = i,
@@ -475,7 +475,7 @@ fn test_end_to_end_or_filter_is_union() {
             *buf = 0;
             bufs.push(buf);
             mdb_bind_column(table, (i + 1) as c_int, buf as *mut c_void, &mut lens[i]);
-            let col = g_ptr_array_index((*table).columns, i) as *mut MdbColumn;
+            let col = (&(*table).columns)[i];
             if (*col).name_str() == "Country" {
                 ci = i;
             }
@@ -633,9 +633,9 @@ fn test_find_indexable_sargs_adds_to_indexed_column() {
             1,
             "indexable relational sarg should be added"
         );
-        assert!(!(*pk).sargs.is_null());
-        assert_eq!((*(*pk).sargs).len, 1);
-        let added = g_ptr_array_index((*pk).sargs, 0) as *mut MdbSarg;
+        assert!(!(*pk).sargs.is_empty());
+        assert_eq!((&(*pk).sargs).len(), 1);
+        let added = (&(*pk).sargs)[0];
         assert_eq!((*added).op, MDB_EQUAL, "added sarg op preserved");
 
         // A logical OR node returns 1 (not indexable) and adds nothing.

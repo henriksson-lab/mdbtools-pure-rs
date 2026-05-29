@@ -87,7 +87,7 @@ fn test_kkd_to_props_customers_lvprop() {
         while mdb_fetch_row(table) != 0 {
             if libc::strcmp(name, wanted.as_ptr()) == 0 {
                 let col =
-                    g_ptr_array_index((*table).columns, (col_num - 1) as usize) as *mut MdbColumn;
+                    (&(*table).columns)[(col_num - 1) as usize];
                 let mut s: usize = 0;
                 let blob = mdb_ole_read_full(mdb, col, &mut s);
                 if s != 0 && !blob.is_null() {
@@ -107,18 +107,18 @@ fn test_kkd_to_props_customers_lvprop() {
         eprintln!("Customers LvProp blob: {size} bytes");
 
         let aprops = mdb_kkd_to_props(mdb, kkd, size);
-        assert!(!aprops.is_null(), "mdb_kkd_to_props returned NULL");
+        assert!(!aprops.is_empty(), "mdb_kkd_to_props returned empty");
         assert!(
-            (*aprops).len >= 1,
+            aprops.len() >= 1,
             "expected >=1 MdbProperties, got {}",
-            (*aprops).len
+            aprops.len()
         );
 
         // Inspect each property block: name may be empty/NULL, but hash must
         // be non-null and well-formed.
         let mut all_pairs: Vec<(String, String)> = Vec::new();
-        for i in 0..(*aprops).len {
-            let props = g_ptr_array_index(aprops, i as usize) as *mut MdbProperties;
+        for i in 0..aprops.len() {
+            let props = aprops[i];
             assert!(!props.is_null(), "MdbProperties #{i} is NULL");
             assert!(!(*props).hash.is_null(), "MdbProperties #{i} has NULL hash");
             let pname = cstr((*props).name); // possibly empty
@@ -135,8 +135,8 @@ fn test_kkd_to_props_customers_lvprop() {
 
         // Dump to a Vec<u8> via the &mut dyn Write port and read the text back.
         let mut dump_buf: Vec<u8> = Vec::new();
-        for i in 0..(*aprops).len {
-            let props = g_ptr_array_index(aprops, i as usize) as *mut MdbProperties;
+        for i in 0..aprops.len() {
+            let props = aprops[i];
             mdb_dump_props(props, &mut dump_buf, true);
         }
         let dump = String::from_utf8_lossy(&dump_buf).into_owned();
@@ -150,12 +150,10 @@ fn test_kkd_to_props_customers_lvprop() {
             "dump missing the `Description` property token"
         );
 
-        // Free every property block, then the array.
-        for i in 0..(*aprops).len {
-            let props = g_ptr_array_index(aprops, i as usize) as *mut MdbProperties;
+        // Free every property block; the `Vec` itself drops at scope end.
+        for &props in &aprops {
             mdb_free_props(props);
         }
-        g_ptr_array_free(aprops, TRUE);
 
         libc::free(name as *mut c_void);
         libc::free(buf);
@@ -180,8 +178,8 @@ fn test_table_and_column_props_well_formed() {
 
         let table = mdb_read_table_by_name(mdb, c"Customers".as_ptr() as *mut c_char, MDB_TABLE);
         assert!(!table.is_null(), "mdb_read_table_by_name(Customers) NULL");
-        let cols = mdb_read_columns(table);
-        assert!(!cols.is_null());
+        assert!(mdb_read_columns(table), "mdb_read_columns failed");
+        let cols = &(*table).columns;
 
         // Table-level props: may or may not be present, but if present must be
         // well-formed and walkable.
@@ -215,7 +213,7 @@ fn test_table_and_column_props_well_formed() {
         let ncols = (*table).num_cols as usize;
         let mut cols_with_props = 0usize;
         for i in 0..ncols {
-            let col = g_ptr_array_index(cols, i) as *mut MdbColumn;
+            let col = cols[i];
             let cname = (*col).name_str().into_owned();
             if (*col).props.is_null() {
                 continue;
@@ -252,7 +250,7 @@ fn test_table_and_column_props_well_formed() {
 
         // Concrete checks on the CustomerID column (stable in nwind.mdb).
         let cid = (0..ncols)
-            .map(|i| g_ptr_array_index(cols, i) as *mut MdbColumn)
+            .map(|i| cols[i])
             .find(|c| (**c).name_str() == "CustomerID")
             .expect("CustomerID column not found");
         assert!(!(*cid).props.is_null(), "CustomerID has no props");
@@ -303,7 +301,7 @@ fn test_concrete_description_property_value() {
             if libc::strcmp(name, wanted.as_ptr()) != 0 {
                 continue;
             }
-            let col = g_ptr_array_index((*table).columns, (col_num - 1) as usize) as *mut MdbColumn;
+            let col = (&(*table).columns)[(col_num - 1) as usize];
             let mut s: usize = 0;
             let kkd = mdb_ole_read_full(mdb, col, &mut s);
             if s == 0 || kkd.is_null() {
@@ -313,20 +311,18 @@ fn test_concrete_description_property_value() {
                 continue;
             }
             let aprops = mdb_kkd_to_props(mdb, kkd, s);
-            if !aprops.is_null() {
+            if !aprops.is_empty() {
                 let key = c"Description";
-                for i in 0..(*aprops).len {
-                    let props = g_ptr_array_index(aprops, i as usize) as *mut MdbProperties;
+                for &props in &aprops {
                     let v = g_hash_table_lookup((*props).hash, key.as_ptr() as *const c_void)
                         as *const c_char;
                     if !v.is_null() {
                         description = Some(cstr(v));
                     }
                 }
-                for i in 0..(*aprops).len {
-                    mdb_free_props(g_ptr_array_index(aprops, i as usize) as *mut MdbProperties);
+                for &props in &aprops {
+                    mdb_free_props(props);
                 }
-                g_ptr_array_free(aprops, TRUE);
             }
             libc::free(kkd);
             if description.is_some() {

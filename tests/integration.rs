@@ -84,14 +84,14 @@ fn test_read_columns() {
         let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE);
         assert!(!table.is_null(), "mdb_read_table_by_name(Customers) NULL");
 
-        let cols = mdb_read_columns(table);
-        assert!(!cols.is_null(), "mdb_read_columns returned NULL");
+        assert!(mdb_read_columns(table), "mdb_read_columns returned NULL");
+        let cols = &(*table).columns;
         let ncols = (*table).num_cols;
         assert!(ncols > 0, "Customers has zero columns");
 
         let mut colnames = Vec::new();
         for i in 0..ncols {
-            let col = g_ptr_array_index(cols, i as usize) as *mut MdbColumn;
+            let col = cols[i as usize];
             colnames.push((*col).name_str().into_owned());
         }
         eprintln!("Customers columns ({ncols}): {:?}", colnames);

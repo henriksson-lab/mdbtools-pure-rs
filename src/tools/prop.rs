@@ -87,9 +87,10 @@ pub fn run(args: Args) -> i32 {
             println!("Column {} not found in MSysObjects!", s);
             return 1;
         }
-        let Some(prop_col) =
-            GPtrArrayIter::<MdbColumn>::new((*table).columns, (*table).num_cols as usize)
-                .find(|&col| !col.is_null() && (*col).name() == prop_col_name.as_c_str())
+        let Some(prop_col) = (&(*table).columns)
+            .iter()
+            .copied()
+            .find(|&col| !col.is_null() && (*col).name() == prop_col_name.as_c_str())
         else {
             let s = prop_col_name.to_string_lossy();
             println!("Column {} not found in MSysObjects!", s);
@@ -125,17 +126,13 @@ pub fn run(args: Args) -> i32 {
 
 /// void dump_kkd(MdbHandle *mdb, void *kkd, size_t len)
 unsafe fn dump_kkd(mdb: *mut MdbHandle, kkd: *mut c_void, len: usize) {
-    let aprops: *mut GPtrArray = mdb_kkd_to_props(mdb, kkd, len);
-    if aprops.is_null() {
+    let aprops = mdb_kkd_to_props(mdb, kkd, len);
+    if aprops.is_empty() {
         return;
     }
     let stdout = std::io::stdout();
     let mut lock = stdout.lock();
-    for props in props_array(aprops) {
+    for &props in &aprops {
         mdb_dump_props(props, &mut lock, true);
     }
-}
-
-unsafe fn props_array(aprops: *mut GPtrArray) -> impl Iterator<Item = *mut MdbProperties> {
-    GPtrArrayIter::new(aprops, (*aprops).len as usize)
 }

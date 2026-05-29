@@ -76,12 +76,14 @@ pub fn run(args: Args) -> i32 {
     }
 }
 
-unsafe fn table_indices(table: *mut MdbTableDef) -> GPtrArrayIter<MdbIndex> {
-    GPtrArrayIter::new((*table).indices, (*table).num_idxs as usize)
+unsafe fn table_indices(table: *mut MdbTableDef) -> std::vec::IntoIter<*mut MdbIndex> {
+    (&(*table).indices).to_vec().into_iter()
 }
 
 unsafe fn table_column(table: *mut MdbTableDef, one_based_idx: usize) -> Option<*mut MdbColumn> {
-    GPtrArrayIter::new((*table).columns, (*table).num_cols as usize)
+    (&(*table).columns)
+        .iter()
+        .copied()
         .nth(one_based_idx.checked_sub(1)?)
 }
 

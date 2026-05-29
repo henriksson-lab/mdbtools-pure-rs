@@ -34,12 +34,12 @@ unsafe fn cstr(p: *const c_char) -> String {
 
 /// Find a column of a given `col_type` in a table's columns array.
 unsafe fn find_col_of_type(
-    cols: *mut GPtrArray,
+    cols: &[*mut MdbColumn],
     ncols: usize,
     want: c_int,
 ) -> Option<*mut MdbColumn> {
     for i in 0..ncols {
-        let c = g_ptr_array_index(cols, i) as *mut MdbColumn;
+        let c = cols[i];
         if (*c).col_type == want {
             return Some(c);
         }
@@ -59,8 +59,7 @@ unsafe fn open_table(mdb: *mut MdbHandle, catalog: *mut GPtrArray, name: &str) -
         if (*entry).name_str() == name {
             let table = mdb_read_table(entry);
             assert!(!table.is_null(), "read_table failed for `{name}`");
-            let cols = mdb_read_columns(table);
-            assert!(!cols.is_null(), "read_columns failed for `{name}`");
+            assert!(mdb_read_columns(table), "read_columns failed for `{name}`");
             return table;
         }
     }
@@ -90,21 +89,21 @@ fn test_per_backend_type_mapping() {
 
         // Customers: CustomerID is TEXT in Northwind. Find a TEXT column.
         let customers = open_table(mdb, catalog, "Customers");
-        let cust_cols = (*customers).columns;
+        let cust_cols = &(*customers).columns;
         let cust_n = (*customers).num_cols as usize;
         let text_col =
             find_col_of_type(cust_cols, cust_n, MDB_TEXT).expect("no TEXT column in Customers");
 
         // Orders: OrderID is LONGINT, OrderDate is DATETIME, Freight is MONEY.
         let orders = open_table(mdb, catalog, "Orders");
-        let ord_cols = (*orders).columns;
+        let ord_cols = &(*orders).columns;
         let ord_n = (*orders).num_cols as usize;
         // A plain (non-autonumber) LONGINT, so postgres/mysql map it to the
         // ordinary integer type rather than the SERIAL/auto_increment type.
         let long_col = {
             let mut found = None;
             for i in 0..ord_n {
-                let c = g_ptr_array_index(ord_cols, i) as *mut MdbColumn;
+                let c = ord_cols[i];
                 if (*c).col_type == MDB_LONGINT && (*c).is_long_auto == 0 {
                     found = Some(c);
                     break;

@@ -1262,7 +1262,7 @@ pub unsafe fn mdb_sql_describe_table(sql: *mut MdbSQL) {
         return;
     }
 
-    if mdb_read_columns(table).is_null() {
+    if !mdb_read_columns(table) {
         mdb_sql_set_error(
             sql,
             &format!("Could not read columns of table {}", sql_tab.name_string()),
@@ -1303,9 +1303,9 @@ pub unsafe fn mdb_sql_describe_table(sql: *mut MdbSQL) {
     );
 
     let num_cols = (*table).num_cols;
-    let columns_arr = (*table).columns;
+    let columns_arr = &(*table).columns;
     for i in 0..num_cols {
-        let col: *mut MdbColumn = g_ptr_array_item::<MdbColumn>(columns_arr, i as usize);
+        let col: *mut MdbColumn = mdb_column(columns_arr, i as usize);
         let mut tmpsiz: i32 = mdb_ascii2unicode(
             mdb,
             (*col).name().as_ptr(),
@@ -1391,7 +1391,7 @@ pub unsafe fn mdb_sql_find_colbyname(table: *mut MdbTableDef, name: *mut c_char)
 unsafe fn mdb_sql_find_colbyname_bytes(table: *mut MdbTableDef, name: &[u8]) -> *mut MdbColumn {
     let t: &MdbTableDef = &*table;
     for i in 0..t.num_cols {
-        let col = g_ptr_array_item::<MdbColumn>(t.columns, i as usize);
+        let col = mdb_column(&t.columns, i as usize);
         if (*col).name().to_bytes().eq_ignore_ascii_case(name) {
             return col;
         }
@@ -1481,7 +1481,7 @@ pub unsafe fn mdb_sql_select(sql: *mut MdbSQL) {
         mdb_sql_reset(sql);
         return;
     }
-    if mdb_read_columns(table).is_null() {
+    if !mdb_read_columns(table) {
         mdb_sql_set_error(
             sql,
             &format!(
@@ -1548,7 +1548,7 @@ pub unsafe fn mdb_sql_select(sql: *mut MdbSQL) {
 
     if (*sql).all_columns != 0 {
         for i in 0..(*table).num_cols {
-            col = g_ptr_array_item::<MdbColumn>((*table).columns, i as usize);
+            col = mdb_column(&(*table).columns, i as usize);
             mdb_sql_add_column(sql, (*col).name.as_mut_ptr() as *mut c_char);
         }
     }
@@ -1557,7 +1557,7 @@ pub unsafe fn mdb_sql_select(sql: *mut MdbSQL) {
         sqlcol = g_ptr_array_item::<MdbSQLColumn>((*sql).columns, i as usize);
         found = 0;
         for j in 0..(*table).num_cols {
-            col = g_ptr_array_item::<MdbColumn>((*table).columns, j as usize);
+            col = mdb_column(&(*table).columns, j as usize);
             if (*sqlcol)
                 .name_bytes()
                 .eq_ignore_ascii_case((*col).name().to_bytes())
