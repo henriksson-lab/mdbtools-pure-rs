@@ -225,7 +225,7 @@ unsafe fn capture_print_col(
     escape_char: Option<&CStr>,
     flags: c_int,
 ) -> Vec<u8> {
-    // mdb_print_col expects a mutable gchar* buffer; make a NUL-terminated copy.
+    // mdb_print_col expects a mutable c_char* buffer; make a NUL-terminated copy.
     let mut buf: Vec<c_char> = col_val.iter().map(|&b| b as c_char).collect();
     buf.push(0);
 

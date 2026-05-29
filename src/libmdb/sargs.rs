@@ -156,7 +156,7 @@ pub unsafe fn mdb_test_sarg(
     node: *mut MdbSargNode,
     field: *mut MdbField,
 ) -> c_int {
-    let mut tmpbuf: [c_char; 256] = [0; 256];
+    let mut tmpbuf: [u8; 256] = [0; 256];
     let val: *mut c_char;
     let mut ret: c_int = 1;
     let col_ref = &*col;
@@ -173,7 +173,7 @@ pub unsafe fn mdb_test_sarg(
             ret = mdb_test_int(node, (field_ref.is_null == 0) as gint32);
         }
         MDB_BYTE => {
-            ret = mdb_test_int(node, *(field_ref.value as *mut c_char).add(0) as gint32);
+            ret = mdb_test_int(node, *(field_ref.value as *const u8) as gint32);
         }
         MDB_INT => {
             ret = mdb_test_int(node, mdb_get_int16(field_ref.value, 0) as gint32);
@@ -208,10 +208,10 @@ pub unsafe fn mdb_test_sarg(
                 mdb,
                 field_ref.value as *const c_char,
                 field_ref.siz as usize,
-                tmpbuf.as_mut_ptr(),
+                tmpbuf.as_mut_ptr().cast::<c_char>(),
                 std::mem::size_of_val(&tmpbuf),
             );
-            ret = mdb_test_string(node, tmpbuf.as_mut_ptr());
+            ret = mdb_test_string(node, tmpbuf.as_mut_ptr().cast::<c_char>());
         }
         MDB_MEMO | MDB_REPID => {
             val = mdb_col_to_string(

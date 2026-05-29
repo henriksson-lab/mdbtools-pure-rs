@@ -229,38 +229,38 @@ pub unsafe fn FreeConnectParams(params: *mut ConnectParams) {
     }
 }
 
-/// gchar* GetConnectParam (ConnectParams* params, const gchar* paramName);
-pub unsafe fn GetConnectParam(params: *mut ConnectParams, paramName: *const gchar) -> *mut gchar {
+/// c_char* GetConnectParam (ConnectParams* params, const c_char* paramName);
+pub unsafe fn GetConnectParam(params: *mut ConnectParams, paramName: *const c_char) -> *mut c_char {
     /* use old servername */
     /* static TLS char tmp[FILENAME_MAX]; */
     thread_local! {
-        static TMP: std::cell::UnsafeCell<[c_char; FILENAME_MAX]> =
+        static TMP: std::cell::UnsafeCell<[u8; FILENAME_MAX]> =
             const { std::cell::UnsafeCell::new([0; FILENAME_MAX]) };
     }
 
     TMP.with(|cell| {
-        let tmp = (*cell).get() as *mut c_char;
-        *tmp = b'\0' as c_char;
+        let tmp = (*cell).get() as *mut u8;
+        *tmp = b'\0';
         let dsn_str = (*(*params).dsnName).str_;
         if SQLGetPrivateProfileString(
             dsn_str,
             paramName,
             c"".as_ptr(),
-            tmp,
+            tmp.cast::<c_char>(),
             FILENAME_MAX as c_int,
             c"odbc.ini".as_ptr(),
         ) > 0
         {
-            return tmp;
+            return tmp.cast::<c_char>();
         }
         std::ptr::null_mut()
     })
 }
 
-/// void SetConnectString (ConnectParams* params, const gchar* connectString);
+/// void SetConnectString (ConnectParams* params, const c_char* connectString);
 ///
 /// Apply a connection string to the ODBC Parameter Settings
-pub unsafe fn SetConnectString(params: *mut ConnectParams, connectString: *const gchar) {
+pub unsafe fn SetConnectString(params: *mut ConnectParams, connectString: *const c_char) {
     let cs: *mut c_char;
     let mut s: *mut c_char;
     let mut p: *mut c_char;
@@ -393,10 +393,10 @@ pub unsafe fn DumpParams(params: *mut ConnectParams) {
     g_hash_table_foreach(p.table, Some(visit), std::ptr::null_mut());
 }
 
-/// gchar* ExtractDSN (ConnectParams* params, const gchar* connectString);
+/// c_char* ExtractDSN (ConnectParams* params, const c_char* connectString);
 ///
 /// Return the value of the DSN from the conneciton string
-pub unsafe fn ExtractDSN(params: *mut ConnectParams, connectString: *const gchar) -> *mut gchar {
+pub unsafe fn ExtractDSN(params: *mut ConnectParams, connectString: *const c_char) -> *mut c_char {
     if params.is_null() {
         return std::ptr::null_mut();
     }
@@ -431,8 +431,8 @@ pub unsafe fn ExtractDSN(params: *mut ConnectParams, connectString: *const gchar
     (*(*params).dsnName).str_
 }
 
-/// gchar* ExtractDBQ (ConnectParams* params, const gchar* connectString);
-pub unsafe fn ExtractDBQ(params: *mut ConnectParams, connectString: *const gchar) -> *mut gchar {
+/// c_char* ExtractDBQ (ConnectParams* params, const c_char* connectString);
+pub unsafe fn ExtractDBQ(params: *mut ConnectParams, connectString: *const c_char) -> *mut c_char {
     if params.is_null() {
         return std::ptr::null_mut();
     }

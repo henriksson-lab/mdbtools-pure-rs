@@ -5,7 +5,7 @@
 
 use std::ffi::CStr;
 use std::io::Write;
-use std::os::raw::{c_char, c_int};
+use std::os::raw::c_char;
 
 use crate::libmdb::data::*;
 use crate::libmdb::index::*;
@@ -18,7 +18,7 @@ use crate::tools::util::{
 
 /// Lenient C-style atoi: skip leading whitespace, accept optional sign, then
 /// read decimal digits until non-digit.
-fn cstr_atoi(s: &[u8]) -> c_int {
+fn cstr_atoi(s: &[u8]) -> i32 {
     let mut i = 0usize;
     while i < s.len() && s[i].is_ascii_whitespace() {
         i += 1;
@@ -28,9 +28,9 @@ fn cstr_atoi(s: &[u8]) -> c_int {
         neg = s[i] == b'-';
         i += 1;
     }
-    let mut n: c_int = 0;
+    let mut n: i32 = 0;
     while i < s.len() && s[i].is_ascii_digit() {
-        n = n.wrapping_mul(10).wrapping_add((s[i] - b'0') as c_int);
+        n = n.wrapping_mul(10).wrapping_add((s[i] - b'0') as i32);
         i += 1;
     }
     if neg {
@@ -71,7 +71,7 @@ pub fn run(args: Args) -> i32 {
         let mut c_updstr = MutCString::new(&args.updstr);
 
         let mut data = RawBuffer::new(255);
-        let mut len: c_int = 0;
+        let mut len: i32 = 0;
 
         let mut db = match Db::open_writable(&args.database) {
             Ok(db) => db,
@@ -121,11 +121,11 @@ pub fn run(args: Args) -> i32 {
 
             if !colval.is_null() {
                 let colval_bytes = cstr_bytes(colval);
-                len = colval_bytes.len() as c_int;
-                cstr_copy(data.as_mut_c_chars(), colval_bytes);
+                len = colval_bytes.len() as i32;
+                cstr_copy(data.as_mut_bytes(), colval_bytes);
             } else {
                 len = 0;
-                cstr_copy(data.as_mut_c_chars(), b"");
+                cstr_copy(data.as_mut_bytes(), b"");
             }
             mdb_update_row(table);
         }

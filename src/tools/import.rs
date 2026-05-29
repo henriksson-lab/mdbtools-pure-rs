@@ -5,7 +5,7 @@
 use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
-use std::os::raw::{c_char, c_int, c_void};
+use std::os::raw::{c_char, c_void};
 
 use crate::libmdb::data::*;
 use crate::libmdb::fakeglib::*;
@@ -54,7 +54,7 @@ const USAGE_LINE: &str =
 
 pub fn run(args: Args) -> i32 {
     unsafe {
-        let header_rows: c_int = args.header;
+        let header_rows: i32 = args.header;
 
         // -d delimiter; default ",".
         let delimiter_cs = CString::new(args.delimiter.as_deref().unwrap_or(",")).unwrap();
@@ -67,7 +67,7 @@ pub fn run(args: Args) -> i32 {
             .iter()
             .map(|a| CString::new(a.as_str()).unwrap())
             .collect();
-        let argc: c_int = positionals.len() as c_int + 1;
+        let argc: i32 = positionals.len() as i32 + 1;
 
         if args.version {
             if argc > 1 {
@@ -127,7 +127,7 @@ pub fn run(args: Args) -> i32 {
             }
         }
 
-        let row: c_int = 1; // Mirrors the original, which reports a constant row number.
+        let row: i32 = 1; // Mirrors the original, which reports a constant row number.
         let table_num_cols = (*table).num_cols;
         let mut row_fields = ImportRow::new(table_num_cols as usize);
 
@@ -169,9 +169,9 @@ struct ImportRow {
 
 struct ImportColumn {
     raw: *mut MdbColumn,
-    col_num: c_int,
+    col_num: i32,
     is_fixed: u8,
-    col_type: c_int,
+    col_type: i32,
 }
 
 impl ImportRow {
@@ -199,7 +199,7 @@ impl ImportRow {
         &mut self.fields[idx]
     }
 
-    fn push_value(&mut self, field_idx: usize, bytes: Vec<u8>, size: c_int) {
+    fn push_value(&mut self, field_idx: usize, bytes: Vec<u8>, size: i32) {
         let mut bytes = bytes.into_boxed_slice();
         let field = self.field_mut(field_idx);
         field.value = bytes.as_mut_ptr().cast::<c_void>();
@@ -283,7 +283,7 @@ unsafe fn convert_field(
     s: *mut c_char,
     row: &mut ImportRow,
     field_idx: usize,
-) -> c_int {
+) -> i32 {
     {
         let field = row.field_mut(field_idx);
         field.colnum = col.col_num;
@@ -295,25 +295,25 @@ unsafe fn convert_field(
             row.push_value(
                 field_idx,
                 cstr.to_bytes_with_nul().to_vec(),
-                cstr.to_bytes().len() as c_int,
+                cstr.to_bytes().len() as i32,
             );
         }
         MDB_BYTE => {
             let s_bytes = CStr::from_ptr(s).to_bytes_with_nul();
             let (v, end) = strtol_hex(s_bytes);
-            let int_value = v as c_int;
+            let int_value = v as i32;
             if s_bytes[end] != 0 {
                 return 1;
             }
             let size = mdb_col_fixed_size(col.raw);
             let mut bytes = vec![0u8; size as usize];
-            bytes[0] = int_value as std::os::raw::c_uchar;
+            bytes[0] = int_value as u8;
             row.push_value(field_idx, bytes, size);
         }
         MDB_INT => {
             let s_bytes = CStr::from_ptr(s).to_bytes_with_nul();
             let (v, end) = strtol_hex(s_bytes);
-            let int_value = v as c_int;
+            let int_value = v as i32;
             if s_bytes[end] != 0 {
                 return 1;
             }
@@ -325,7 +325,7 @@ unsafe fn convert_field(
         MDB_LONGINT => {
             let s_bytes = CStr::from_ptr(s).to_bytes_with_nul();
             let (v, end) = strtol_hex(s_bytes);
-            let int_value = v as c_int;
+            let int_value = v as i32;
             if s_bytes[end] != 0 {
                 return 1;
             }
@@ -359,7 +359,7 @@ unsafe fn prep_row(
     line: *mut c_char,
     delim: *mut c_char,
     row: &mut ImportRow,
-) -> c_int {
+) -> i32 {
     let mut i: u32;
 
     /*
@@ -394,7 +394,7 @@ unsafe fn prep_row(
         println!("field = {}", s_str);
         let col = &columns[i as usize];
         if convert_field(col, s, row, i as usize) != 0 {
-            eprintln!("Format error in column {}", i as c_int + 1);
+            eprintln!("Format error in column {}", i as i32 + 1);
             return 0;
         }
         i += 1;
@@ -407,5 +407,5 @@ unsafe fn prep_row(
         eprintln!("Row has {} columns, but table has {}", i, num_cols);
         return 0;
     }
-    (i - 1) as c_int
+    (i - 1) as i32
 }

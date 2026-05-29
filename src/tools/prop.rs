@@ -7,7 +7,7 @@
 //! Positionals: `<database> <object name> [<prop col>]` (propcol default "LvProp").
 
 use std::ffi::CStr;
-use std::os::raw::{c_char, c_int, c_void};
+use std::os::raw::{c_char, c_void};
 
 use crate::libmdb::data::*;
 use crate::libmdb::fakeglib::GPtrArray;
@@ -42,7 +42,7 @@ pub fn run(args: Args) -> i32 {
         let print_mdbver = args.version;
         // The original counts argc (program name + remaining args). With clap,
         // the program name is dropped, so argc == positional count + 1.
-        let argc: c_int = args.args.len() as c_int + 1;
+        let argc: i32 = args.args.len() as i32 + 1;
 
         if print_mdbver {
             if argc > 1 {
@@ -80,7 +80,7 @@ pub fn run(args: Args) -> i32 {
         let mut name = RawBuffer::new(bind_size);
         let mut prop = RawBuffer::new(bind_size);
         name.bind_by_cstr(table, c"Name", None);
-        let col_num: c_int = prop.bind_by_cstr(table, prop_col_name.as_c_str(), None);
+        let col_num: i32 = prop.bind_by_cstr(table, prop_col_name.as_c_str(), None);
         if col_num < 1 {
             // "Column %s not found in MSysObjects!\n"
             let s = prop_col_name.to_string_lossy();

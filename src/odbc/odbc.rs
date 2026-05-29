@@ -533,8 +533,8 @@ pub unsafe fn SQLDriverConnect(
         dbc.params
     };
 
-    if !ExtractDSN(params, szConnStrIn as *const gchar).is_null() {
-        SetConnectString(params, szConnStrIn as *const gchar);
+    if !ExtractDSN(params, szConnStrIn as *const c_char).is_null() {
+        SetConnectString(params, szConnStrIn as *const c_char);
         let database: *mut c_char = GetConnectParam(params, c"Database".as_ptr());
         if database.is_null() {
             let s = CStr::from_ptr(szConnStrIn as *const c_char).to_string_lossy();
@@ -546,7 +546,7 @@ pub unsafe fn SQLDriverConnect(
         }
         return do_connect(hdbc, database);
     }
-    let database: *mut c_char = ExtractDBQ(params, szConnStrIn as *const gchar);
+    let database: *mut c_char = ExtractDBQ(params, szConnStrIn as *const c_char);
     if !database.is_null() {
         return do_connect(hdbc, database);
     }
@@ -968,7 +968,7 @@ pub unsafe fn SQLConnect(
         dbc.params
     };
 
-    (*params).dsnName = g_string_assign((*params).dsnName, szDSN as *const gchar);
+    (*params).dsnName = g_string_assign((*params).dsnName, szDSN as *const c_char);
 
     let database: *mut c_char = GetConnectParam(params, c"Database".as_ptr());
     if database.is_null() {
@@ -3076,9 +3076,9 @@ pub unsafe fn SQLDataSources(
 
 /// static int _odbc_fix_literals(struct _hstmt *stmt);
 unsafe fn _odbc_fix_literals(stmt: &mut _hstmt) -> c_int {
-    let mut tmp: [c_char; 4096] = [0; 4096];
+    let mut tmp: [u8; 4096] = [0; 4096];
     let mut s: *mut c_char;
-    let mut d: *mut c_char;
+    let mut d: *mut u8;
     let mut p: *mut c_char;
     let mut i: c_int;
     let mut quoted: c_int = 0;
@@ -3105,7 +3105,7 @@ unsafe fn _odbc_fix_literals(stmt: &mut _hstmt) -> c_int {
             }
             if i > 10 {
                 /* garbage */
-                *d = *s;
+                *d = *s as u8;
                 d = d.add(1);
                 s = s.add(1);
             } else {
@@ -3114,7 +3114,7 @@ unsafe fn _odbc_fix_literals(stmt: &mut _hstmt) -> c_int {
                 find_end = 1;
             }
         } else {
-            *d = *s;
+            *d = *s as u8;
             d = d.add(1);
             s = s.add(1);
         }
@@ -3125,7 +3125,7 @@ unsafe fn _odbc_fix_literals(stmt: &mut _hstmt) -> c_int {
         stmt.query.as_mut_ptr(),
         size,
         (d as isize - tmp.as_mut_ptr() as isize) as c_int,
-        tmp.as_ptr(),
+        tmp.as_ptr().cast::<c_char>(),
     );
 
     0

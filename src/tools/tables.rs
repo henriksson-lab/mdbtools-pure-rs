@@ -2,8 +2,6 @@
 //!
 //! Lists tables (and other catalog entries) in an MDB database.
 
-use std::os::raw::c_int;
-
 use crate::mdbtools::*;
 use crate::safe::Db;
 
@@ -13,7 +11,7 @@ const MDB_FULL_VERSION: &str = "mdbtools v1.0.1";
 /// struct type_struct { char *name; int value; }
 struct TypeStruct {
     name: &'static str,
-    value: c_int,
+    value: i32,
 }
 
 static TYPES: &[TypeStruct] = &[
@@ -73,7 +71,7 @@ fn valid_types() -> String {
 }
 
 /// int get_obj_type(char *typename, int *ret) -> Some(value) if found.
-fn get_obj_type(typename: &str) -> Option<c_int> {
+fn get_obj_type(typename: &str) -> Option<i32> {
     let lower = typename.to_lowercase();
     // C loops over the whole table, so the *last* match wins; preserve that.
     TYPES

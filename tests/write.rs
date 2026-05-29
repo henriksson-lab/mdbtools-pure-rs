@@ -428,7 +428,7 @@ fn test_update_row_guard_does_not_corrupt() {
             let colname = cstr("ContactName");
             let colnum = mdb_bind_column_by_name(
                 table,
-                colname.as_ptr() as *mut gchar,
+                colname.as_ptr() as *mut c_char,
                 data.as_mut_ptr() as *mut c_void,
                 &mut len,
             );

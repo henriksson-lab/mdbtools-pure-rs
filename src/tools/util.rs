@@ -1,6 +1,6 @@
 use std::ffi::{CStr, CString};
 use std::io::Write;
-use std::os::raw::{c_char, c_int, c_void};
+use std::os::raw::{c_char, c_void};
 
 use crate::libmdb::data::{mdb_bind_column, mdb_bind_column_by_name};
 use crate::libmdb::fakeglib::{g_free, g_ptr_array_item, g_strfreev, GPtrArray};
@@ -91,7 +91,7 @@ impl Drop for GStrv {
 
 pub(super) struct BindBuffers {
     values: Vec<Box<[u8]>>,
-    lens: Vec<c_int>,
+    lens: Vec<i32>,
 }
 
 impl BindBuffers {
@@ -104,16 +104,16 @@ impl BindBuffers {
         }
     }
 
-    pub(super) unsafe fn bind_all(&mut self, table: *mut MdbTableDef) -> Result<(), c_int> {
+    pub(super) unsafe fn bind_all(&mut self, table: *mut MdbTableDef) -> Result<(), i32> {
         for (idx, (value, len)) in self.values.iter_mut().zip(&mut self.lens).enumerate() {
             let ret = mdb_bind_column(
                 table,
-                idx as c_int + 1,
+                idx as i32 + 1,
                 value.as_mut_ptr().cast::<c_void>(),
                 std::ptr::from_mut(len),
             );
             if ret == -1 {
-                return Err(idx as c_int + 1);
+                return Err(idx as i32 + 1);
             }
         }
         Ok(())
@@ -122,22 +122,22 @@ impl BindBuffers {
     pub(super) unsafe fn bind_all_values_only(
         &mut self,
         table: *mut MdbTableDef,
-    ) -> Result<(), c_int> {
+    ) -> Result<(), i32> {
         for (idx, value) in self.values.iter_mut().enumerate() {
             let ret = mdb_bind_column(
                 table,
-                idx as c_int + 1,
+                idx as i32 + 1,
                 value.as_mut_ptr().cast::<c_void>(),
                 std::ptr::null_mut(),
             );
             if ret == -1 {
-                return Err(idx as c_int + 1);
+                return Err(idx as i32 + 1);
             }
         }
         Ok(())
     }
 
-    pub(super) fn len(&self, idx: usize) -> c_int {
+    pub(super) fn len(&self, idx: usize) -> i32 {
         self.lens[idx]
     }
 
@@ -157,7 +157,7 @@ impl BindBuffers {
 pub(super) struct OutputColumn {
     raw: *mut crate::mdbtools::MdbColumn,
     name: CString,
-    col_type: c_int,
+    col_type: i32,
 }
 
 impl OutputColumn {
@@ -177,7 +177,7 @@ impl OutputColumn {
         self.name.as_ptr().cast_mut()
     }
 
-    pub(super) fn col_type(&self) -> c_int {
+    pub(super) fn col_type(&self) -> i32 {
         self.col_type
     }
 }
@@ -209,8 +209,8 @@ impl RawBuffer {
         &mut self,
         table: *mut MdbTableDef,
         name: *mut c_char,
-        len: Option<&mut c_int>,
-    ) -> c_int {
+        len: Option<&mut i32>,
+    ) -> i32 {
         let len_ptr = len.map_or(std::ptr::null_mut(), std::ptr::from_mut);
         mdb_bind_column_by_name(table, name, self.as_mut_c_void(), len_ptr)
     }
@@ -219,8 +219,8 @@ impl RawBuffer {
         &mut self,
         table: *mut MdbTableDef,
         name: &CStr,
-        len: Option<&mut c_int>,
-    ) -> c_int {
+        len: Option<&mut i32>,
+    ) -> i32 {
         self.bind_by_name(table, name.as_ptr().cast_mut(), len)
     }
 
@@ -228,10 +228,8 @@ impl RawBuffer {
         self.data.as_ptr().cast::<c_void>()
     }
 
-    pub(super) fn as_mut_c_chars(&mut self) -> &mut [c_char] {
-        unsafe {
-            std::slice::from_raw_parts_mut(self.data.as_mut_ptr().cast::<c_char>(), self.data.len())
-        }
+    pub(super) fn as_mut_bytes(&mut self) -> &mut [u8] {
+        &mut self.data
     }
 
     pub(super) fn is_empty_cstr(&self) -> bool {
@@ -262,19 +260,53 @@ pub(super) fn cstring_ptr_or_null(value: &Option<CString>) -> *mut c_char {
         .map_or(std::ptr::null_mut(), |s| s.as_ptr().cast_mut())
 }
 
-pub(super) fn cstr_copy(dst: &mut [c_char], src: &[u8]) {
-    for (i, &b) in src.iter().enumerate() {
-        dst[i] = b as c_char;
-    }
-    dst[src.len()] = 0;
+pub(super) trait CStrByte: Copy {
+    fn nul() -> Self;
+    fn from_byte(b: u8) -> Self;
+    fn is_nul(self) -> bool;
 }
 
-pub(super) fn cstr_append(dst: &mut [c_char], src: &[u8]) {
-    let dlen = dst.iter().position(|&b| b == 0).unwrap_or(dst.len());
-    for (i, &b) in src.iter().enumerate() {
-        dst[dlen + i] = b as c_char;
+impl CStrByte for u8 {
+    fn nul() -> Self {
+        0
     }
-    dst[dlen + src.len()] = 0;
+
+    fn from_byte(b: u8) -> Self {
+        b
+    }
+
+    fn is_nul(self) -> bool {
+        self == 0
+    }
+}
+
+impl CStrByte for c_char {
+    fn nul() -> Self {
+        0
+    }
+
+    fn from_byte(b: u8) -> Self {
+        b as c_char
+    }
+
+    fn is_nul(self) -> bool {
+        self == 0
+    }
+}
+
+pub(super) fn cstr_copy<T: CStrByte>(dst: &mut [T], src: &[u8]) {
+    for (i, &b) in src.iter().enumerate() {
+        dst[i] = T::from_byte(b);
+    }
+    dst[src.len()] = T::nul();
+}
+
+pub(super) fn cstr_append<T: CStrByte>(dst: &mut [T], src: &[u8]) {
+    let dlen = dst.iter().position(|&b| b.is_nul()).unwrap_or(dst.len());
+    for (i, &b) in src.iter().enumerate() {
+        dst[dlen + i] = T::from_byte(b);
+    }
+    dst[dlen + src.len()] = T::nul();
 }
 
 /// Slice view of a NUL-terminated C string. Returns "(null)" bytes for null

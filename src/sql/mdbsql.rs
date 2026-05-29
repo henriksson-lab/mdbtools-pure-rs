@@ -242,8 +242,8 @@ pub unsafe fn mdb_sql_init() -> *mut MdbSQL {
     sql
 }
 
-/// MdbSQL* mdb_sql_run_query (MdbSQL* sql, const gchar* querystr)
-pub unsafe fn mdb_sql_run_query(sql: *mut MdbSQL, querystr: *const gchar) -> *mut MdbSQL {
+/// MdbSQL* mdb_sql_run_query (MdbSQL* sql, const c_char* querystr)
+pub unsafe fn mdb_sql_run_query(sql: *mut MdbSQL, querystr: *const c_char) -> *mut MdbSQL {
     if sql.is_null() {
         return std::ptr::null_mut();
     }
@@ -1059,7 +1059,7 @@ pub unsafe fn mdb_sql_listtables(sql: *mut MdbSQL) {
     let mdb: *mut MdbHandle = (*sql).mdb;
     let mut fields: [MdbField; 1] = std::array::from_fn(|_| MdbField::default());
     let mut row_buffer: [c_uchar; MDB_PGSIZE] = [0; MDB_PGSIZE];
-    let mut tmpstr: [gchar; 100] = [0; 100];
+    let mut tmpstr: [u8; 100] = [0; 100];
 
     if mdb.is_null() {
         mdb_sql_set_error(sql, "You must connect to a database first");
@@ -1090,7 +1090,7 @@ pub unsafe fn mdb_sql_listtables(sql: *mut MdbSQL) {
                 mdb,
                 (*entry).name().as_ptr(),
                 0,
-                tmpstr.as_mut_ptr(),
+                tmpstr.as_mut_ptr().cast::<c_char>(),
                 std::mem::size_of_val(&tmpstr),
             );
             mdb_fill_temp_field(
@@ -1136,11 +1136,11 @@ pub unsafe fn mdb_sql_add_temp_col(
 pub unsafe fn mdb_sql_describe_table(sql: *mut MdbSQL) {
     let mdb: *mut MdbHandle = (*sql).mdb;
     let mut fields: [MdbField; 3] = std::array::from_fn(|_| MdbField::default());
-    let mut tmpstr: [c_char; 256] = [0; 256];
+    let mut tmpstr: [u8; 256] = [0; 256];
     let mut row_buffer: [c_uchar; MDB_PGSIZE] = [0; MDB_PGSIZE];
-    let mut col_name: [gchar; 100] = [0; 100];
-    let mut col_type: [gchar; 100] = [0; 100];
-    let mut col_size: [gchar; 100] = [0; 100];
+    let mut col_name: [u8; 100] = [0; 100];
+    let mut col_type: [u8; 100] = [0; 100];
+    let mut col_size: [u8; 100] = [0; 100];
 
     if mdb.is_null() {
         mdb_sql_set_error(sql, "You must connect to a database first");
@@ -1214,7 +1214,7 @@ pub unsafe fn mdb_sql_describe_table(sql: *mut MdbSQL) {
             mdb,
             (*col).name().as_ptr(),
             0,
-            col_name.as_mut_ptr(),
+            col_name.as_mut_ptr().cast::<c_char>(),
             std::mem::size_of_val(&col_name),
         );
         mdb_fill_temp_field(
@@ -1231,16 +1231,16 @@ pub unsafe fn mdb_sql_describe_table(sql: *mut MdbSQL) {
         {
             let src = mdb_get_colbacktype_string(col);
             write_into_cbuf(
-                tmpstr.as_mut_ptr(),
+                tmpstr.as_mut_ptr().cast::<c_char>(),
                 std::mem::size_of_val(&tmpstr),
                 &cstr_lossy(src),
             );
         }
         tmpsiz = mdb_ascii2unicode(
             mdb,
-            tmpstr.as_ptr(),
+            tmpstr.as_ptr().cast::<c_char>(),
             0,
-            col_type.as_mut_ptr(),
+            col_type.as_mut_ptr().cast::<c_char>(),
             std::mem::size_of_val(&col_type),
         );
         mdb_fill_temp_field(
@@ -1255,15 +1255,15 @@ pub unsafe fn mdb_sql_describe_table(sql: *mut MdbSQL) {
 
         // C: snprintf(tmpstr, sizeof, "%d", col->col_size)
         write_into_cbuf(
-            tmpstr.as_mut_ptr(),
+            tmpstr.as_mut_ptr().cast::<c_char>(),
             std::mem::size_of_val(&tmpstr),
             &(*col).col_size.to_string(),
         );
         tmpsiz = mdb_ascii2unicode(
             mdb,
-            tmpstr.as_ptr(),
+            tmpstr.as_ptr().cast::<c_char>(),
             0,
-            col_size.as_mut_ptr(),
+            col_size.as_mut_ptr().cast::<c_char>(),
             std::mem::size_of_val(&col_size),
         );
         mdb_fill_temp_field(
@@ -1391,8 +1391,8 @@ pub unsafe fn mdb_sql_select(sql: *mut MdbSQL) {
     if (*sql).sel_count != 0 && (*sql).sarg_tree.is_null() {
         let ttable: *mut MdbTableDef =
             mdb_create_temp_table(mdb, c"#count".as_ptr() as *mut c_char);
-        let mut tmpstr: [c_char; 32] = [0; 32];
-        let mut row_cnt: [gchar; 32] = [0; 32];
+        let mut tmpstr: [u8; 32] = [0; 32];
+        let mut row_cnt: [u8; 32] = [0; 32];
         let mut row_buffer: [c_uchar; MDB_PGSIZE] = [0; MDB_PGSIZE];
         let mut fields: [MdbField; 1] = std::array::from_fn(|_| MdbField::default());
         let row_size: c_int;
@@ -1409,15 +1409,15 @@ pub unsafe fn mdb_sql_select(sql: *mut MdbSQL) {
         );
         // C: snprintf(tmpstr, sizeof, "%d", table->num_rows)
         write_into_cbuf(
-            tmpstr.as_mut_ptr(),
+            tmpstr.as_mut_ptr().cast::<c_char>(),
             std::mem::size_of_val(&tmpstr),
             &(*table).num_rows.to_string(),
         );
         tmpsiz = mdb_ascii2unicode(
             mdb,
-            tmpstr.as_ptr(),
+            tmpstr.as_ptr().cast::<c_char>(),
             0,
-            row_cnt.as_mut_ptr(),
+            row_cnt.as_mut_ptr().cast::<c_char>(),
             std::mem::size_of_val(&row_cnt),
         );
         mdb_fill_temp_field(
@@ -1619,13 +1619,13 @@ pub unsafe fn mdb_sql_alloc_sarg() -> *mut MdbSQLSarg {
     g_new0::<MdbSQLSarg>()
 }
 
-/// int parse_sql(MdbSQL * mdb, const gchar* str)
+/// int parse_sql(MdbSQL * mdb, const c_char* str)
 ///
 /// Faithful port of the C epilogue body in parser.y: set up the (reentrant)
 /// scanner over `str`, run `yyparse`, tear the scanner down, return the code.
 /// Here the scanner (`Lexer`) is owned by the parser, so we hand it over to
 /// `yyparse`, which consumes (and thereby destroys) it on return.
-pub unsafe fn parse_sql(mdb: *mut MdbSQL, str: *const gchar) -> c_int {
+pub unsafe fn parse_sql(mdb: *mut MdbSQL, str: *const c_char) -> c_int {
     let lexer = crate::sql::lexer::Lexer::new(str);
     crate::sql::parser::yyparse(mdb, lexer)
 }

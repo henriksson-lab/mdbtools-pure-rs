@@ -5,7 +5,7 @@
 
 use std::ffi::{CStr, CString};
 use std::io::Write;
-use std::os::raw::{c_char, c_int};
+use std::os::raw::c_char;
 
 use crate::libmdb::data::*;
 use crate::libmdb::dump::*;
@@ -58,7 +58,7 @@ pub fn run(args: Args) -> i32 {
 /// void dump_ole(MdbTableDef *table, char *colname, char *sargname)
 unsafe fn dump_ole(table: *mut MdbTableDef, colname: *mut c_char, sargname: *mut c_char) {
     let mut ole_data = RawBuffer::new(200000);
-    let mut len: c_int = 0;
+    let mut len: i32 = 0;
     let mut sarg = MdbSarg::default();
 
     ole_data.bind_by_name(table, colname, Some(&mut len));

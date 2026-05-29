@@ -34,8 +34,8 @@ unsafe extern "C" fn g_str_equal_g(a: gconstpointer, b: gconstpointer) -> gboole
     g_str_equal(a as *const c_void, b as *const c_void) as gboolean
 }
 
-/// static GPtrArray *mdb_read_props_list(MdbHandle *mdb, gchar *kkd, int len)
-unsafe fn mdb_read_props_list(mdb: *mut MdbHandle, kkd: *mut gchar, len: c_int) -> *mut GPtrArray {
+/// static GPtrArray *mdb_read_props_list(MdbHandle *mdb, c_char *kkd, int len)
+unsafe fn mdb_read_props_list(mdb: *mut MdbHandle, kkd: *mut c_char, len: c_int) -> *mut GPtrArray {
     let mut i: c_int = 0;
 
     let names: *mut GPtrArray = g_ptr_array_new();
@@ -57,7 +57,7 @@ unsafe fn mdb_read_props_list(mdb: *mut MdbHandle, kkd: *mut gchar, len: c_int) 
             );
         }
         /* worst case scenario is 3 bytes out per byte in */
-        let name = g_malloc((3 * record_len + 1) as usize) as *mut gchar;
+        let name = g_malloc((3 * record_len + 1) as usize) as *mut c_char;
         mdb_unicode2ascii(
             mdb,
             kkd.add(pos as usize) as *const c_char,
@@ -113,11 +113,11 @@ pub unsafe fn mdb_alloc_props() -> *mut MdbProperties {
     g_new0::<MdbProperties>()
 }
 
-/// static MdbProperties *mdb_read_props(MdbHandle *mdb, GPtrArray *names, gchar *kkd, int len)
+/// static MdbProperties *mdb_read_props(MdbHandle *mdb, GPtrArray *names, c_char *kkd, int len)
 unsafe fn mdb_read_props(
     mdb: *mut MdbHandle,
     names: *mut GPtrArray,
-    kkd: *mut gchar,
+    kkd: *mut c_char,
     len: c_int,
 ) -> *mut MdbProperties {
     let mut i: c_int = 0;
@@ -130,7 +130,7 @@ unsafe fn mdb_read_props(
     pos += 2;
     let props: *mut MdbProperties = mdb_alloc_props();
     if name_len != 0 {
-        (*props).name = g_malloc((3 * name_len + 1) as usize) as *mut gchar;
+        (*props).name = g_malloc((3 * name_len + 1) as usize) as *mut c_char;
         mdb_unicode2ascii(
             mdb,
             kkd.add(pos as usize) as *const c_char,
@@ -170,7 +170,7 @@ unsafe fn mdb_read_props(
             let slice = std::slice::from_raw_parts(src, n);
             rust_string_to_c(&String::from_utf8_lossy(slice))
         };
-        let name = g_ptr_array_item::<gchar>(names, elem as usize);
+        let name = g_ptr_array_item::<c_char>(names, elem as usize);
         if mdb_get_option(MDB_DEBUG_PROPS as std::os::raw::c_ulong) != 0 {
             eprint!("{:02} ", i);
             i += 1;
@@ -327,7 +327,7 @@ pub unsafe fn mdb_kkd_to_props(
                 }
                 names = mdb_read_props_list(
                     mdb,
-                    (buffer as *mut c_char).add(pos + 6) as *mut gchar,
+                    (buffer as *mut c_char).add(pos + 6) as *mut c_char,
                     (record_len - 6) as c_int,
                 );
             }
@@ -338,7 +338,7 @@ pub unsafe fn mdb_kkd_to_props(
                     let props = mdb_read_props(
                         mdb,
                         names,
-                        (buffer as *mut c_char).add(pos + 6) as *mut gchar,
+                        (buffer as *mut c_char).add(pos + 6) as *mut c_char,
                         (record_len - 6) as c_int,
                     );
                     g_ptr_array_add(result, props as *mut c_void);

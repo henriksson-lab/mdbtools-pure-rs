@@ -2,7 +2,7 @@
 //!
 //! Dumps a CREATE TABLE schema for an existing database.
 
-use std::os::raw::{c_char, c_int};
+use std::os::raw::c_char;
 
 use crate::libmdb::backend::*;
 use crate::libmdb::fakeglib::*;
@@ -139,7 +139,7 @@ impl SchemaExportOptions {
         .fold(0, |bits, bit| bits | bit)
     }
 
-    fn resolve(pos: bool, neg: bool, default_bit: c_int) -> bool {
+    fn resolve(pos: bool, neg: bool, default_bit: i32) -> bool {
         if pos {
             true
         } else if neg {
@@ -213,6 +213,6 @@ pub fn run(args: Args) -> i32 {
             eprintln!("Error: No table named \"{}\" found in the database", name);
         }
 
-        (success == 0) as c_int
+        (success == 0) as i32
     }
 }

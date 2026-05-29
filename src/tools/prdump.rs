@@ -21,7 +21,6 @@
 //! byte-for-byte.
 
 use std::io::Write;
-use std::os::raw::c_int;
 
 use crate::safe::Db;
 
@@ -30,7 +29,7 @@ use crate::safe::Db;
 /// were seen, matching the original C behavior — `sscanf` would leave `out`
 /// untouched, but the C callers zero-init their out vars, so the observable
 /// effect is the same).
-fn c_sscanf_int(bytes: &[u8]) -> c_int {
+fn c_sscanf_int(bytes: &[u8]) -> i32 {
     let mut i = 0usize;
     while i < bytes.len() && bytes[i].is_ascii_whitespace() {
         i += 1;
@@ -40,9 +39,9 @@ fn c_sscanf_int(bytes: &[u8]) -> c_int {
         neg = bytes[i] == b'-';
         i += 1;
     }
-    let mut n: c_int = 0;
+    let mut n: i32 = 0;
     while i < bytes.len() && bytes[i].is_ascii_digit() {
-        n = n.wrapping_mul(10).wrapping_add((bytes[i] - b'0') as c_int);
+        n = n.wrapping_mul(10).wrapping_add((bytes[i] - b'0') as i32);
         i += 1;
     }
     if neg {
@@ -87,7 +86,7 @@ pub fn run(args: Args) -> i32 {
     let stderr = std::io::stderr();
     let mut stderr = stderr.lock();
     for j in start..stop {
-        let byte = page_buf[j as usize] as c_int;
+        let byte = page_buf[j as usize] as i32;
         // C `%4x` treats its argument as unsigned (twos-complement on
         // negative ints) and right-justifies into a 4-wide field.
         // C `%c` emits the raw byte verbatim regardless of printability.

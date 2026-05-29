@@ -59,7 +59,7 @@ fn test_kkd_to_props_customers_lvprop() {
         assert!(!mdb.is_null(), "mdb_open returned NULL");
 
         // Open MSysObjects directly (as mdb-prop does), bind Name + LvProp.
-        let table = mdb_read_table_by_name(mdb, c"MSysObjects".as_ptr() as *mut gchar, MDB_ANY);
+        let table = mdb_read_table_by_name(mdb, c"MSysObjects".as_ptr() as *mut c_char, MDB_ANY);
         assert!(!table.is_null(), "could not read MSysObjects");
         mdb_read_columns(table);
         mdb_rewind_table(table);
@@ -68,13 +68,13 @@ fn test_kkd_to_props_customers_lvprop() {
         let buf = libc::malloc((*mdb).bind_size);
         mdb_bind_column_by_name(
             table,
-            c"Name".as_ptr() as *mut gchar,
+            c"Name".as_ptr() as *mut c_char,
             name as *mut c_void,
             std::ptr::null_mut(),
         );
         let col_num = mdb_bind_column_by_name(
             table,
-            c"LvProp".as_ptr() as *mut gchar,
+            c"LvProp".as_ptr() as *mut c_char,
             buf,
             std::ptr::null_mut(),
         );
@@ -178,7 +178,7 @@ fn test_table_and_column_props_well_formed() {
         let catalog = mdb_read_catalog(mdb, MDB_TABLE);
         assert!(!catalog.is_null());
 
-        let table = mdb_read_table_by_name(mdb, c"Customers".as_ptr() as *mut gchar, MDB_TABLE);
+        let table = mdb_read_table_by_name(mdb, c"Customers".as_ptr() as *mut c_char, MDB_TABLE);
         assert!(!table.is_null(), "mdb_read_table_by_name(Customers) NULL");
         let cols = mdb_read_columns(table);
         assert!(!cols.is_null());
@@ -276,7 +276,7 @@ fn test_concrete_description_property_value() {
         let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS);
         assert!(!mdb.is_null());
 
-        let table = mdb_read_table_by_name(mdb, c"MSysObjects".as_ptr() as *mut gchar, MDB_ANY);
+        let table = mdb_read_table_by_name(mdb, c"MSysObjects".as_ptr() as *mut c_char, MDB_ANY);
         assert!(!table.is_null());
         mdb_read_columns(table);
         mdb_rewind_table(table);
@@ -285,13 +285,13 @@ fn test_concrete_description_property_value() {
         let buf = libc::malloc((*mdb).bind_size);
         mdb_bind_column_by_name(
             table,
-            c"Name".as_ptr() as *mut gchar,
+            c"Name".as_ptr() as *mut c_char,
             name as *mut c_void,
             std::ptr::null_mut(),
         );
         let col_num = mdb_bind_column_by_name(
             table,
-            c"LvProp".as_ptr() as *mut gchar,
+            c"LvProp".as_ptr() as *mut c_char,
             buf,
             std::ptr::null_mut(),
         );

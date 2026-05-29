@@ -947,18 +947,21 @@ unsafe extern "C" fn mdb_drop_backend(_key: gpointer, value: gpointer, _data: gp
     }
 }
 
-/// static gchar *passthrough_unchanged(const gchar *str)
-unsafe extern "C" fn passthrough_unchanged(str_: *const gchar) -> *mut gchar {
-    str_ as *mut gchar
+/// static c_char *passthrough_unchanged(const c_char *str)
+unsafe extern "C" fn passthrough_unchanged(str_: *const c_char) -> *mut c_char {
+    str_ as *mut c_char
 }
 
-/// static gchar *to_lower_case(const gchar *str)
-unsafe extern "C" fn to_lower_case(str_: *const gchar) -> *mut gchar {
+/// static c_char *to_lower_case(const c_char *str)
+unsafe extern "C" fn to_lower_case(str_: *const c_char) -> *mut c_char {
     g_utf8_strdown(str_, -1)
 }
 
-/// gchar *mdb_normalise_and_replace(MdbHandle *mdb, gchar **str)
-pub unsafe fn mdb_normalise_and_replace(mdb: *mut MdbHandle, str_: *mut *mut gchar) -> *mut gchar {
+/// c_char *mdb_normalise_and_replace(MdbHandle *mdb, c_char **str)
+pub unsafe fn mdb_normalise_and_replace(
+    mdb: *mut MdbHandle,
+    str_: *mut *mut c_char,
+) -> *mut c_char {
     let normalise_case = (*(*mdb).default_backend).normalise_case.unwrap();
     let normalised_str = normalise_case(*str_);
     if normalised_str != *str_ {
@@ -971,13 +974,13 @@ pub unsafe fn mdb_normalise_and_replace(mdb: *mut MdbHandle, str_: *mut *mut gch
     *str_
 }
 
-/// static gchar* quote_generic(const gchar *value, gchar quote_char, gchar escape_char)
+/// static c_char* quote_generic(const c_char *value, c_char quote_char, c_char escape_char)
 unsafe fn quote_generic(
-    mut value: *const gchar,
-    quote_char: gchar,
-    escape_char: gchar,
-) -> *mut gchar {
-    let result = g_malloc(1 + 4 * CStr::from_ptr(value).to_bytes().len() + 2) as *mut gchar; // worst case scenario
+    mut value: *const c_char,
+    quote_char: c_char,
+    escape_char: c_char,
+) -> *mut c_char {
+    let result = g_malloc(1 + 4 * CStr::from_ptr(value).to_bytes().len() + 2) as *mut c_char; // worst case scenario
     let mut pr = result;
 
     *pr = quote_char;
@@ -990,10 +993,10 @@ unsafe fn quote_generic(
         }
         if c < 32 {
             // emit '\\NNN' (3 octal digits) + NUL like `sprintf("\\%03o", c)`.
-            *pr = b'\\' as gchar;
-            *pr.add(1) = (b'0' + ((c >> 6) & 0x7)) as gchar;
-            *pr.add(2) = (b'0' + ((c >> 3) & 0x7)) as gchar;
-            *pr.add(3) = (b'0' + (c & 0x7)) as gchar;
+            *pr = b'\\' as c_char;
+            *pr.add(1) = (b'0' + ((c >> 6) & 0x7)) as c_char;
+            *pr.add(2) = (b'0' + ((c >> 3) & 0x7)) as c_char;
+            *pr.add(3) = (b'0' + (c & 0x7)) as c_char;
             *pr.add(4) = 0;
             pr = pr.add(4);
             continue;
@@ -1001,22 +1004,22 @@ unsafe fn quote_generic(
             *pr = escape_char;
             pr = pr.add(1);
         }
-        *pr = c as gchar;
+        *pr = c as c_char;
         pr = pr.add(1);
     }
     *pr = quote_char;
     pr = pr.add(1);
-    *pr = b'\0' as gchar;
+    *pr = b'\0' as c_char;
     pr = pr.add(1);
     let _ = pr;
     result
 }
 
-/// static gchar* quote_schema_name_bracket_merge(const gchar* schema, const gchar *name)
+/// static c_char* quote_schema_name_bracket_merge(const c_char* schema, const c_char *name)
 unsafe extern "C" fn quote_schema_name_bracket_merge(
-    schema: *const gchar,
-    name: *const gchar,
-) -> *mut gchar {
+    schema: *const c_char,
+    name: *const c_char,
+) -> *mut c_char {
     if !schema.is_null() {
         g_strconcat(
             c"[".as_ptr(),
@@ -1027,39 +1030,39 @@ unsafe extern "C" fn quote_schema_name_bracket_merge(
     }
 }
 
-/// static gchar* quote_schema_name_dquote(const gchar* schema, const gchar *name)
+/// static c_char* quote_schema_name_dquote(const c_char* schema, const c_char *name)
 unsafe extern "C" fn quote_schema_name_dquote(
-    schema: *const gchar,
-    name: *const gchar,
-) -> *mut gchar {
+    schema: *const c_char,
+    name: *const c_char,
+) -> *mut c_char {
     if !schema.is_null() {
-        let frag1 = quote_generic(schema, b'"' as gchar, b'"' as gchar);
-        let frag2 = quote_generic(name, b'"' as gchar, b'"' as gchar);
-        let result = g_strconcat(frag1, &[c".".as_ptr(), frag2 as *const gchar, ptr::null()]);
+        let frag1 = quote_generic(schema, b'"' as c_char, b'"' as c_char);
+        let frag2 = quote_generic(name, b'"' as c_char, b'"' as c_char);
+        let result = g_strconcat(frag1, &[c".".as_ptr(), frag2 as *const c_char, ptr::null()]);
         g_free(frag1 as *mut c_void);
         g_free(frag2 as *mut c_void);
         return result;
     }
-    quote_generic(name, b'"' as gchar, b'"' as gchar)
+    quote_generic(name, b'"' as c_char, b'"' as c_char)
 }
 
-/// static gchar* quote_schema_name_rquotes_merge(const gchar* schema, const gchar *name)
+/// static c_char* quote_schema_name_rquotes_merge(const c_char* schema, const c_char *name)
 unsafe extern "C" fn quote_schema_name_rquotes_merge(
-    schema: *const gchar,
-    name: *const gchar,
-) -> *mut gchar {
+    schema: *const c_char,
+    name: *const c_char,
+) -> *mut c_char {
     if !schema.is_null() {
         let combined = g_strconcat(schema, &[c"_".as_ptr(), name, ptr::null()]);
-        let result = quote_generic(combined, b'`' as gchar, b'`' as gchar);
+        let result = quote_generic(combined, b'`' as c_char, b'`' as c_char);
         g_free(combined as *mut c_void);
         return result;
     }
-    quote_generic(name, b'`' as gchar, b'`' as gchar)
+    quote_generic(name, b'`' as c_char, b'`' as c_char)
 }
 
-/// static gchar* quote_with_squotes(const gchar* value)
-unsafe fn quote_with_squotes(value: *const gchar) -> *mut gchar {
-    quote_generic(value, b'\'' as gchar, b'\'' as gchar)
+/// static c_char* quote_with_squotes(const c_char* value)
+unsafe fn quote_with_squotes(value: *const c_char) -> *mut c_char {
+    quote_generic(value, b'\'' as c_char, b'\'' as c_char)
 }
 
 /// const MdbBackendType* mdb_get_colbacktype(const MdbColumn *col)
@@ -1096,23 +1099,23 @@ pub unsafe fn mdb_get_colbacktype_string(col: *const MdbColumn) -> *const c_char
     if type_.is_null() {
         // return NULL;
         thread_local! {
-            static BUF: std::cell::UnsafeCell<[c_char; 16]> = const { std::cell::UnsafeCell::new([0; 16]) };
+            static BUF: std::cell::UnsafeCell<[u8; 16]> = const { std::cell::UnsafeCell::new([0; 16]) };
         }
         return BUF.with(|b| {
-            let buf = b.get() as *mut c_char;
+            let buf = b.get() as *mut u8;
             // sprintf-equivalent of "Unknown_%04x" into a 16-byte buffer.
             let prefix = b"Unknown_";
             for i in 0..prefix.len() {
-                *buf.add(i) = prefix[i] as c_char;
+                *buf.add(i) = prefix[i];
             }
             let v = (*col).col_type as u16;
             let hex = b"0123456789abcdef";
-            *buf.add(8) = hex[((v >> 12) & 0xf) as usize] as c_char;
-            *buf.add(9) = hex[((v >> 8) & 0xf) as usize] as c_char;
-            *buf.add(10) = hex[((v >> 4) & 0xf) as usize] as c_char;
-            *buf.add(11) = hex[(v & 0xf) as usize] as c_char;
+            *buf.add(8) = hex[((v >> 12) & 0xf) as usize];
+            *buf.add(9) = hex[((v >> 8) & 0xf) as usize];
+            *buf.add(10) = hex[((v >> 4) & 0xf) as usize];
+            *buf.add(11) = hex[(v & 0xf) as usize];
             *buf.add(12) = 0;
-            buf as *const c_char
+            buf.cast::<c_char>()
         });
     }
     (*type_).name.map_or(ptr::null(), |c| c.as_ptr())
@@ -1323,8 +1326,8 @@ pub unsafe fn mdbi_register_backend2(
     per_column_comment_statement: Option<&'static CStr>,
     table_comment_statement: Option<&'static CStr>,
     per_table_comment_statement: Option<&'static CStr>,
-    quote_schema_name: Option<unsafe extern "C" fn(*const gchar, *const gchar) -> *mut gchar>,
-    normalise_case: Option<unsafe extern "C" fn(*const gchar) -> *mut gchar>,
+    quote_schema_name: Option<unsafe extern "C" fn(*const c_char, *const c_char) -> *mut c_char>,
+    normalise_case: Option<unsafe extern "C" fn(*const c_char) -> *mut c_char>,
 ) -> *mut MdbBackend {
     // Use Box::into_raw so the reference fields are properly initialised
     // (zeroed allocation would produce invalid null references).
@@ -1375,7 +1378,7 @@ pub unsafe fn mdb_register_backend(
     per_column_comment_statement: Option<&'static CStr>,
     table_comment_statement: Option<&'static CStr>,
     per_table_comment_statement: Option<&'static CStr>,
-    quote_schema_name: Option<unsafe extern "C" fn(*const gchar, *const gchar) -> *mut gchar>,
+    quote_schema_name: Option<unsafe extern "C" fn(*const c_char, *const c_char) -> *mut c_char>,
 ) {
     mdbi_register_backend2(
         mdb,
@@ -1665,13 +1668,13 @@ unsafe fn mdb_print_indexes(
     g_free(quoted_table_name as *mut c_void);
 }
 
-/// static char *mdb_get_relationships(MdbHandle *mdb, const gchar *dbnamespace, const char* tablename)
+/// static char *mdb_get_relationships(MdbHandle *mdb, const c_char *dbnamespace, const char* tablename)
 unsafe fn mdb_get_relationships(
     mdb: *mut MdbHandle,
-    dbnamespace: *const gchar,
+    dbnamespace: *const c_char,
     tablename: *const c_char,
 ) -> *mut c_char {
-    let mut text: *mut gchar = ptr::null_mut(); /* String to be returned */
+    let mut text: *mut c_char = ptr::null_mut(); /* String to be returned */
     let bound = (*mdb).relationships_values.as_mut_ptr(); /* Bound values */
     let mut backend: c_int = 0;
     let quoted_column_1: *mut c_char;
@@ -1693,7 +1696,7 @@ unsafe fn mdb_get_relationships(
 
     if (*mdb).relationships_table.is_null() {
         (*mdb).relationships_table =
-            mdb_read_table_by_name(mdb, c"MSysRelationships".as_ptr() as *mut gchar, MDB_TABLE);
+            mdb_read_table_by_name(mdb, c"MSysRelationships".as_ptr() as *mut c_char, MDB_TABLE);
         if (*mdb).relationships_table.is_null() || (*(*mdb).relationships_table).num_rows == 0 {
             eprintln!("No MSysRelationships");
             return ptr::null_mut();
@@ -1709,31 +1712,31 @@ unsafe fn mdb_get_relationships(
         let rt = (*mdb).relationships_table;
         mdb_bind_column_by_name(
             rt,
-            c"szColumn".as_ptr() as *mut gchar,
+            c"szColumn".as_ptr() as *mut c_char,
             *bound.add(0) as *mut c_void,
             ptr::null_mut(),
         );
         mdb_bind_column_by_name(
             rt,
-            c"szObject".as_ptr() as *mut gchar,
+            c"szObject".as_ptr() as *mut c_char,
             *bound.add(1) as *mut c_void,
             ptr::null_mut(),
         );
         mdb_bind_column_by_name(
             rt,
-            c"szReferencedColumn".as_ptr() as *mut gchar,
+            c"szReferencedColumn".as_ptr() as *mut c_char,
             *bound.add(2) as *mut c_void,
             ptr::null_mut(),
         );
         mdb_bind_column_by_name(
             rt,
-            c"szReferencedObject".as_ptr() as *mut gchar,
+            c"szReferencedObject".as_ptr() as *mut c_char,
             *bound.add(3) as *mut c_void,
             ptr::null_mut(),
         );
         mdb_bind_column_by_name(
             rt,
-            c"grbit".as_ptr() as *mut gchar,
+            c"grbit".as_ptr() as *mut c_char,
             *bound.add(4) as *mut c_void,
             ptr::null_mut(),
         );
@@ -2069,14 +2072,14 @@ unsafe fn generate_table_schema(
             if !c.props.is_null() {
                 let defval =
                     g_hash_table_lookup((*c.props).hash, c"DefaultValue".as_ptr() as *const c_void)
-                        as *mut gchar;
+                        as *mut c_char;
                 if !defval.is_null() {
                     let def_len = CStr::from_ptr(defval).to_bytes().len();
                     let _ = write!(outfile, " DEFAULT ");
                     /* ugly hack to detect the type */
                     if *defval == b'"' as c_char && *defval.add(def_len - 1) == b'"' as c_char {
                         /* this is a string */
-                        let output_default = g_malloc(def_len - 1) as *mut gchar;
+                        let output_default = g_malloc(def_len - 1) as *mut c_char;
                         std::ptr::copy_nonoverlapping(
                             defval.add(1) as *const u8,
                             output_default as *mut u8,
@@ -2292,10 +2295,10 @@ fn is_quote_type(x: c_int) -> bool {
     is_binary_type(x) || x == MDB_TEXT || x == MDB_MEMO || x == MDB_DATETIME
 }
 
-/// void mdb_print_col(FILE *outfile, gchar *col_val, int quote_text, int col_type, int bin_len, char *quote_char, char *escape_char, int flags)
+/// void mdb_print_col(FILE *outfile, c_char *col_val, int quote_text, int col_type, int bin_len, char *quote_char, char *escape_char, int flags)
 pub unsafe fn mdb_print_col(
     outfile: &mut dyn Write,
-    mut col_val: *mut gchar,
+    mut col_val: *mut c_char,
     quote_text: c_int,
     col_type: c_int,
     mut bin_len: c_int,

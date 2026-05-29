@@ -22,7 +22,7 @@ use std::ffi::{CStr, CString};
 use std::io;
 use std::iter::FusedIterator;
 use std::marker::PhantomData;
-use std::os::raw::{c_char, c_int, c_void};
+use std::os::raw::{c_char, c_void};
 use std::path::Path;
 use std::ptr::NonNull;
 
@@ -61,7 +61,7 @@ fn ptr_array_item<T>(array: NonNull<GPtrArray>, idx: usize) -> Option<NonNull<T>
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CatalogObject {
     pub name: String,
-    pub object_type: c_int,
+    pub object_type: i32,
     pub page: u64,
     pub is_system: bool,
 }
@@ -76,8 +76,8 @@ impl CatalogObject {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ColumnInfo {
     pub name: String,
-    pub col_type: c_int,
-    pub size: c_int,
+    pub col_type: i32,
+    pub size: i32,
     pub is_fixed: bool,
 }
 
@@ -296,7 +296,7 @@ impl Db {
     ///
     /// The returned `Catalog` borrows from `self`; you can iterate its
     /// entries, look up by name, etc.
-    pub fn read_catalog(&mut self, obj_type: c_int) -> Option<Catalog<'_>> {
+    pub fn read_catalog(&mut self, obj_type: i32) -> Option<Catalog<'_>> {
         let entries = NonNull::new(unsafe { mdb_read_catalog(self.raw_ptr(), obj_type) })?;
         Some(Catalog {
             entries,
@@ -305,7 +305,7 @@ impl Db {
     }
 
     /// Read catalog objects into owned Rust metadata.
-    pub fn catalog_objects(&mut self, obj_type: c_int) -> io::Result<Vec<CatalogObject>> {
+    pub fn catalog_objects(&mut self, obj_type: i32) -> io::Result<Vec<CatalogObject>> {
         let catalog = self
             .read_catalog(obj_type)
             .ok_or_else(|| io::Error::other("mdb_read_catalog returned NULL"))?;
@@ -527,7 +527,7 @@ impl<'a> CatalogEntry<'a> {
     }
 
     /// One of the `MDB_TABLE`/`MDB_FORM`/`MDB_QUERY`/... constants.
-    pub fn object_type(&self) -> c_int {
+    pub fn object_type(&self) -> i32 {
         self.entry().object_type
     }
 
@@ -643,7 +643,7 @@ impl<'a> Table<'a> {
     pub fn rows(&mut self) -> Rows<'_> {
         let ncols = self.num_cols() as usize;
         let mut bufs: Vec<Box<[u8]>> = Vec::with_capacity(ncols);
-        let mut lens: Vec<c_int> = vec![0; ncols];
+        let mut lens: Vec<i32> = vec![0; ncols];
         for _ in 0..ncols {
             bufs.push(vec![0u8; MDB_BIND_SIZE].into_boxed_slice());
         }
@@ -651,7 +651,7 @@ impl<'a> Table<'a> {
             for (i, (buf, len)) in bufs.iter_mut().zip(lens.iter_mut()).enumerate() {
                 mdb_bind_column(
                     self.raw_ptr(),
-                    (i + 1) as c_int,
+                    (i + 1) as i32,
                     buf.as_mut_ptr().cast::<c_void>(),
                     std::ptr::from_mut(len),
                 );
@@ -745,17 +745,17 @@ impl<'a> Column<'a> {
     }
 
     /// Column type — one of the `MDB_BOOL`/`MDB_INT`/`MDB_TEXT`/... constants.
-    pub fn col_type(&self) -> c_int {
+    pub fn col_type(&self) -> i32 {
         self.column().col_type
     }
 
     /// Column storage size (in bytes for fixed types, max chars for text).
-    pub fn size(&self) -> c_int {
+    pub fn size(&self) -> i32 {
         self.column().col_size
     }
 
     /// Current column number in table order, excluding deleted columns.
-    pub fn col_num(&self) -> c_int {
+    pub fn col_num(&self) -> i32 {
         self.column().col_num
     }
 
@@ -793,7 +793,7 @@ impl<'a> Column<'a> {
 pub struct Rows<'a> {
     raw: NonNull<MdbTableDef>,
     bufs: Vec<Box<[u8]>>,
-    lens: Vec<c_int>,
+    lens: Vec<i32>,
     exhausted: bool,
     _t: PhantomData<&'a mut Table<'a>>,
 }
@@ -845,7 +845,7 @@ impl FusedIterator for Rows<'_> {}
 #[derive(Debug)]
 pub struct Row<'a> {
     bufs: &'a [Box<[u8]>],
-    lens: &'a [c_int],
+    lens: &'a [i32],
 }
 
 impl<'a> Row<'a> {

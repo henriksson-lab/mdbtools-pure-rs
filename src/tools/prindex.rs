@@ -22,10 +22,9 @@
 //! Positionals: `<database> <table> <index>`.
 
 use std::ffi::CString;
-use std::os::raw::{c_int, c_uint};
 
 use crate::libmdb::data::*;
-use crate::libmdb::fakeglib::{gchar, guint16, guint32};
+use crate::libmdb::fakeglib::{guint16, guint32};
 use crate::libmdb::file::{mdb_clone_handle, mdb_read_pg};
 use crate::libmdb::index::*;
 use crate::libmdb::write::*;
@@ -88,7 +87,7 @@ unsafe fn table_column(table: *mut MdbTableDef, one_based_idx: usize) -> Option<
 }
 
 /// char *page_name(int page_type)
-pub fn page_name(page_type: c_int) -> &'static str {
+pub fn page_name(page_type: i32) -> &'static str {
     match page_type {
         0x00 => "Database Properties",
         0x01 => "Data",
@@ -101,12 +100,12 @@ pub fn page_name(page_type: c_int) -> &'static str {
 }
 
 /// void check_row(MdbHandle *mdb, MdbIndex *idx, guint32 pg, int row)
-pub unsafe fn check_row(mdb: *mut MdbHandle, idx: *mut MdbIndex, pg: guint32, row: c_int) {
+pub unsafe fn check_row(mdb: *mut MdbHandle, idx: *mut MdbIndex, pg: guint32, row: i32) {
     let mut fields: [MdbField; 256] = std::array::from_fn(|_| MdbField::default());
-    let mut row_start: c_int = 0;
+    let mut row_start: i32 = 0;
     let mut row_size: usize = 0;
-    let mut buf: [gchar; 256] = [0; 256];
-    let mut key: [gchar; 256] = [0; 256];
+    let mut buf: [u8; 256] = [0; 256];
+    let mut key: [u8; 256] = [0; 256];
     let table: *mut MdbTableDef = (*idx).table;
 
     mdb_read_pg(mdb, pg as std::os::raw::c_ulong);
@@ -117,24 +116,24 @@ pub unsafe fn check_row(mdb: *mut MdbHandle, idx: *mut MdbIndex, pg: guint32, ro
     // every other caller, e.g. data.c's mdb_read_row, uses it). The upstream
     // form double-counts row_start and yields a bogus row_end, reading past the
     // row (UB in C; a crash here). Pass the actual row size. (Fix preserved.)
-    let num_fields = mdb_crack_row(table, row_start, row_size, fields.as_mut_ptr()) as c_uint;
+    let num_fields = mdb_crack_row(table, row_start, row_size, fields.as_mut_ptr()) as u32;
     let num_keys = (*idx).num_keys;
     for i in 0..num_keys {
         let key_col = (*idx).key_col_num[i as usize];
         let Some(col) = table_column(table, key_col as usize) else {
-            eprintln!("ERROR Lost column {}", key_col as c_int);
+            eprintln!("ERROR Lost column {}", key_col as i32);
             continue;
         };
         let col_ref: &MdbColumn = &*col;
         if col_ref.col_type == MDB_TEXT {
             mdb_index_hash_text(mdb, buf.as_mut_ptr(), key.as_mut_ptr());
         }
-        let elem = (0..num_fields).find(|&j| fields[j as usize].colnum + 1 == key_col as c_int);
+        let elem = (0..num_fields).find(|&j| fields[j as usize].colnum + 1 == key_col as i32);
         let elem = match elem {
             Some(j) => j as usize,
             None => {
                 // C: fprintf(stderr, "ERROR Lost field #%d\n", key_col);
-                eprintln!("ERROR Lost field #{}", key_col as c_int);
+                eprintln!("ERROR Lost field #{}", key_col as i32);
                 continue;
             }
         };
@@ -153,7 +152,7 @@ pub unsafe fn check_row(mdb: *mut MdbHandle, idx: *mut MdbIndex, pg: guint32, ro
                 buf[k] = 0;
             } else {
                 let b = *src.add(k);
-                buf[k] = b as gchar;
+                buf[k] = b;
                 if b == 0 {
                     hit_nul = true;
                 }
@@ -198,10 +197,7 @@ pub unsafe fn walk_index(mdb: *mut MdbHandle, idx: *mut MdbIndex) {
     //printf("page type %02x %s\n", mdbidx->pg_buf[0], page_name(mdbidx->pg_buf[0]));
     while mdb_index_find_next(mdbidx, idx, &mut chain, &mut pg, &mut row) != 0 {
         // C: printf("row = %d pg = %lu\n", row, (unsigned long)pg);
-        println!(
-            "row = {} pg = {}",
-            row as c_int, pg as std::os::raw::c_ulong
-        );
-        check_row(mdb, idx, pg, row as c_int);
+        println!("row = {} pg = {}", row as i32, pg as std::os::raw::c_ulong);
+        check_row(mdb, idx, pg, row as i32);
     }
 }

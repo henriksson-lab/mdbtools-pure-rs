@@ -193,25 +193,25 @@ pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: c_int) -> *mut GPtr
 
         if mdb_bind_column_by_name(
             table,
-            c"Id".as_ptr() as *mut gchar,
+            c"Id".as_ptr() as *mut c_char,
             obj_id as *mut c_void,
             ptr::null_mut(),
         ) == -1
             || mdb_bind_column_by_name(
                 table,
-                c"Name".as_ptr() as *mut gchar,
+                c"Name".as_ptr() as *mut c_char,
                 obj_name as *mut c_void,
                 ptr::null_mut(),
             ) == -1
             || mdb_bind_column_by_name(
                 table,
-                c"Type".as_ptr() as *mut gchar,
+                c"Type".as_ptr() as *mut c_char,
                 obj_type as *mut c_void,
                 ptr::null_mut(),
             ) == -1
             || mdb_bind_column_by_name(
                 table,
-                c"Flags".as_ptr() as *mut gchar,
+                c"Flags".as_ptr() as *mut c_char,
                 obj_flags as *mut c_void,
                 ptr::null_mut(),
             ) == -1
@@ -227,7 +227,7 @@ pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: c_int) -> *mut GPtr
         }
         let i = mdb_bind_column_by_name(
             table,
-            c"LvProp".as_ptr() as *mut gchar,
+            c"LvProp".as_ptr() as *mut c_char,
             obj_props as *mut c_void,
             ptr::addr_of_mut!(kkd_size_ole),
         );
@@ -295,10 +295,10 @@ pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: c_int) -> *mut GPtr
     (*mdb).catalog
 }
 
-/// MdbCatalogEntry *mdb_get_catalogentry_by_name(MdbHandle *mdb, const gchar* name)
+/// MdbCatalogEntry *mdb_get_catalogentry_by_name(MdbHandle *mdb, const c_char* name)
 pub unsafe fn mdb_get_catalogentry_by_name(
     mdb: *mut MdbHandle,
-    name: *const gchar,
+    name: *const c_char,
 ) -> *mut MdbCatalogEntry {
     let mdb_ref = &*mdb;
     for i in 0..mdb_ref.num_catalog {

@@ -239,10 +239,10 @@ pub unsafe fn mdb_read_table(entry: *mut MdbCatalogEntry) -> *mut MdbTableDef {
     table
 }
 
-/// MdbTableDef *mdb_read_table_by_name(MdbHandle *mdb, gchar *table_name, int obj_type)
+/// MdbTableDef *mdb_read_table_by_name(MdbHandle *mdb, c_char *table_name, int obj_type)
 pub unsafe fn mdb_read_table_by_name(
     mdb: *mut MdbHandle,
-    table_name: *mut gchar,
+    table_name: *mut c_char,
     obj_type: c_int,
 ) -> *mut MdbTableDef {
     mdb_read_catalog(mdb, obj_type);
@@ -260,18 +260,18 @@ pub unsafe fn mdb_read_table_by_name(
 
 /// guint32 read_pg_if_32(MdbHandle *mdb, int *cur_pos)
 pub unsafe fn read_pg_if_32(mdb: *mut MdbHandle, cur_pos: *mut c_int) -> guint32 {
-    let mut c: [c_char; 4] = [0; 4];
+    let mut c: [u8; 4] = [0; 4];
 
-    read_pg_if_n(mdb, c.as_mut_ptr() as *mut c_void, cur_pos, 4);
-    mdb_get_int32(c.as_mut_ptr() as *mut c_void, 0) as guint32
+    read_pg_if_n(mdb, c.as_mut_ptr().cast::<c_void>(), cur_pos, 4);
+    mdb_get_int32(c.as_mut_ptr().cast::<c_void>(), 0) as guint32
 }
 
 /// guint16 read_pg_if_16(MdbHandle *mdb, int *cur_pos)
 pub unsafe fn read_pg_if_16(mdb: *mut MdbHandle, cur_pos: *mut c_int) -> guint16 {
-    let mut c: [c_char; 2] = [0; 2];
+    let mut c: [u8; 2] = [0; 2];
 
-    read_pg_if_n(mdb, c.as_mut_ptr() as *mut c_void, cur_pos, 2);
-    mdb_get_int16(c.as_mut_ptr() as *mut c_void, 0) as guint16
+    read_pg_if_n(mdb, c.as_mut_ptr().cast::<c_void>(), cur_pos, 2);
+    mdb_get_int16(c.as_mut_ptr().cast::<c_void>(), 0) as guint16
 }
 
 /// guint8 read_pg_if_8(MdbHandle *mdb, int *cur_pos)
@@ -621,8 +621,8 @@ pub unsafe fn mdb_is_system_table(entry: *mut MdbCatalogEntry) -> c_int {
     (e.object_type == MDB_TABLE && (e.flags & 0x80000002u32 as c_int) != 0) as c_int
 }
 
-/// const char *mdb_table_get_prop(const MdbTableDef *table, const gchar *key)
-pub unsafe fn mdb_table_get_prop(table: *const MdbTableDef, key: *const gchar) -> *const c_char {
+/// const char *mdb_table_get_prop(const MdbTableDef *table, const c_char *key)
+pub unsafe fn mdb_table_get_prop(table: *const MdbTableDef, key: *const c_char) -> *const c_char {
     let t = &*table;
     if t.props.is_null() {
         return ptr::null();
@@ -630,8 +630,8 @@ pub unsafe fn mdb_table_get_prop(table: *const MdbTableDef, key: *const gchar) -
     g_hash_table_lookup((*t.props).hash, key as *const c_void) as *const c_char
 }
 
-/// const char *mdb_col_get_prop(const MdbColumn *col, const gchar *key)
-pub unsafe fn mdb_col_get_prop(col: *const MdbColumn, key: *const gchar) -> *const c_char {
+/// const char *mdb_col_get_prop(const MdbColumn *col, const c_char *key)
+pub unsafe fn mdb_col_get_prop(col: *const MdbColumn, key: *const c_char) -> *const c_char {
     let c = &*col;
     if c.props.is_null() {
         return ptr::null();

@@ -226,7 +226,6 @@ pub type guint16 = u16;
 pub type guint32 = u32;
 pub type guint64 = u64;
 pub type gint32 = i32;
-pub type gchar = c_char;
 pub type gboolean = c_int;
 pub type gint = c_int;
 pub type guint = std::os::raw::c_uint;
@@ -257,7 +256,7 @@ pub type GHRFunc = Option<unsafe extern "C" fn(gpointer, gpointer, gpointer) -> 
 /* ------------------------------------------------------------------ */
 #[repr(C)]
 pub struct GString {
-    pub str_: *mut gchar,
+    pub str_: *mut c_char,
     pub len: usize,
     pub allocated_len: usize,
 }
@@ -285,7 +284,7 @@ pub struct GHashTable {
 pub struct GError {
     pub domain: GQuark,
     pub code: gint,
-    pub message: *mut gchar,
+    pub message: *mut c_char,
 }
 
 /* ------------------------------------------------------------------ */
@@ -393,27 +392,22 @@ pub unsafe fn g_strndup(src: *const c_char, len: usize) -> *mut c_char {
     result
 }
 pub unsafe fn g_strdelimit(
-    string: *mut gchar,
-    delimiters: *const gchar,
-    new_delimiter: gchar,
-) -> *mut gchar {
+    string: *mut c_char,
+    delimiters: *const c_char,
+    new_delimiter: c_char,
+) -> *mut c_char {
     let orig = string;
     // G_STR_DELIMITERS as the default set, matching GLib's behaviour when
     // `delimiters` is NULL.
     const DEFAULT_DELIMS: &[u8] = b"_-|> <.";
-    let delims: &[gchar] = if delimiters.is_null() {
-        // Reinterpret the static ASCII byte slice as a `[gchar]`.
-        std::slice::from_raw_parts(
-            DEFAULT_DELIMS.as_ptr() as *const gchar,
-            DEFAULT_DELIMS.len(),
-        )
+    let delims: &[u8] = if delimiters.is_null() {
+        DEFAULT_DELIMS
     } else {
-        let n = CStr::from_ptr(delimiters).to_bytes().len();
-        std::slice::from_raw_parts(delimiters, n)
+        CStr::from_ptr(delimiters).to_bytes()
     };
     let mut p = string;
     while *p != 0 {
-        if delims.contains(&*p) {
+        if delims.contains(&(*p as u8)) {
             *p = new_delimiter;
         }
         p = p.add(1);
@@ -424,32 +418,32 @@ pub unsafe fn g_strdelimit(
 /* ------------------------------------------------------------------ */
 /* conversion                                                          */
 /* ------------------------------------------------------------------ */
-pub unsafe fn g_unichar_to_utf8(u: gunichar, dst: *mut gchar) -> gint {
+pub unsafe fn g_unichar_to_utf8(u: gunichar, dst: *mut c_char) -> gint {
     let mut d = dst;
     if u >= 0x0800 {
-        *d = (0xE0 | ((u & 0xF000) >> 12)) as gchar;
+        *d = (0xE0 | ((u & 0xF000) >> 12)) as c_char;
         d = d.add(1);
-        *d = (0x80 | ((u & 0x0FC0) >> 6)) as gchar;
+        *d = (0x80 | ((u & 0x0FC0) >> 6)) as c_char;
         d = d.add(1);
-        *d = (0x80 | (u & 0x003F)) as gchar;
+        *d = (0x80 | (u & 0x003F)) as c_char;
         return 3;
     }
     if u >= 0x0080 {
-        *d = (0xC0 | ((u & 0x07C0) >> 6)) as gchar;
+        *d = (0xC0 | ((u & 0x07C0) >> 6)) as c_char;
         d = d.add(1);
-        *d = (0x80 | (u & 0x003F)) as gchar;
+        *d = (0x80 | (u & 0x003F)) as c_char;
         return 2;
     }
-    *d = (u & 0x7F) as gchar;
+    *d = (u & 0x7F) as c_char;
     1
 }
 pub unsafe fn g_locale_to_utf8(
-    opsysstring: *const gchar,
+    opsysstring: *const c_char,
     mut len: usize,
     _bytes_read: *mut usize,
     _bytes_written: *mut usize,
     _error: *mut *mut GError,
-) -> *mut gchar {
+) -> *mut c_char {
     // The project standardises on UTF-8 (no `setlocale` calls), so this is
     // effectively an identity duplication of the input string up to `len`
     // bytes. We don't attempt to validate UTF-8 — the original GLib
@@ -458,12 +452,12 @@ pub unsafe fn g_locale_to_utf8(
     if len == usize::MAX {
         len = CStr::from_ptr(opsysstring).to_bytes().len();
     }
-    let out = rust_alloc(len + 1) as *mut gchar;
+    let out = rust_alloc(len + 1) as *mut c_char;
     std::ptr::copy_nonoverlapping(opsysstring as *const u8, out as *mut u8, len);
     *out.add(len) = 0;
     out
 }
-pub unsafe fn g_utf8_casefold(str_: *const gchar, len: gssize) -> *mut gchar {
+pub unsafe fn g_utf8_casefold(str_: *const c_char, len: gssize) -> *mut c_char {
     g_utf8_strdown(str_, len)
 }
 /// ASCII-range lowercase fold over a UTF-8 string. The function is used by
@@ -474,13 +468,13 @@ pub unsafe fn g_utf8_casefold(str_: *const gchar, len: gssize) -> *mut gchar {
 /// Non-ASCII codepoints (>= U+0080) are decoded from UTF-8 to a `u32`
 /// codepoint and re-encoded unchanged via [`g_unichar_to_utf8`]. ASCII
 /// codepoints `A`..=`Z` are mapped to `a`..=`z`.
-pub unsafe fn g_utf8_strdown(str_: *const gchar, mut len: gssize) -> *mut gchar {
+pub unsafe fn g_utf8_strdown(str_: *const c_char, mut len: gssize) -> *mut c_char {
     let mut i: gssize = 0;
     if len == -1 {
         len = CStr::from_ptr(str_).to_bytes().len() as gssize;
     }
     // Worst case: every codepoint stays the same width; allocate `len + 1`.
-    let lower = rust_alloc(len as usize + 1) as *mut gchar;
+    let lower = rust_alloc(len as usize + 1) as *mut c_char;
     while i < len {
         let mut u: u32 = 0;
         let c = *str_.offset(i) as u8;
@@ -510,7 +504,7 @@ pub unsafe fn g_utf8_strdown(str_: *const gchar, mut len: gssize) -> *mut gchar 
 /* ------------------------------------------------------------------ */
 /* GString                                                             */
 /* ------------------------------------------------------------------ */
-pub unsafe fn g_string_new(init: *const gchar) -> *mut GString {
+pub unsafe fn g_string_new(init: *const c_char) -> *mut GString {
     let str_ = rust_alloc_zeroed(std::mem::size_of::<GString>()) as *mut GString;
     let init_bytes: &[u8] = if init.is_null() {
         &[]
@@ -522,10 +516,10 @@ pub unsafe fn g_string_new(init: *const gchar) -> *mut GString {
     (*str_).allocated_len = (*str_).len + 1;
     str_
 }
-pub unsafe fn g_string_assign(string: *mut GString, rval: *const gchar) -> *mut GString {
+pub unsafe fn g_string_assign(string: *mut GString, rval: *const c_char) -> *mut GString {
     let rval_bytes = CStr::from_ptr(rval).to_bytes();
     let len = rval_bytes.len();
-    (*string).str_ = rust_realloc((*string).str_ as *mut u8, len + 1) as *mut gchar;
+    (*string).str_ = rust_realloc((*string).str_ as *mut u8, len + 1) as *mut c_char;
     // Copy rval bytes + NUL into the (possibly resized) buffer.
     std::ptr::copy_nonoverlapping(rval_bytes.as_ptr(), (*string).str_ as *mut u8, len);
     *(*string).str_.add(len) = 0;
@@ -533,11 +527,11 @@ pub unsafe fn g_string_assign(string: *mut GString, rval: *const gchar) -> *mut 
     (*string).allocated_len = len + 1;
     string
 }
-pub unsafe fn g_string_append(string: *mut GString, val: *const gchar) -> *mut GString {
+pub unsafe fn g_string_append(string: *mut GString, val: *const c_char) -> *mut GString {
     let val_bytes = CStr::from_ptr(val).to_bytes();
     let len = val_bytes.len();
     let new_total = (*string).len + len + 1;
-    (*string).str_ = rust_realloc((*string).str_ as *mut u8, new_total) as *mut gchar;
+    (*string).str_ = rust_realloc((*string).str_ as *mut u8, new_total) as *mut c_char;
     // Append `val` bytes + NUL after the existing contents.
     std::ptr::copy_nonoverlapping(
         val_bytes.as_ptr(),
@@ -549,7 +543,7 @@ pub unsafe fn g_string_append(string: *mut GString, val: *const gchar) -> *mut G
     (*string).allocated_len = (*string).len + len + 1;
     string
 }
-pub unsafe fn g_string_free(string: *mut GString, free_segment: gboolean) -> *mut gchar {
+pub unsafe fn g_string_free(string: *mut GString, free_segment: gboolean) -> *mut c_char {
     let data = (*string).str_;
     rust_free(string as *mut u8);
     if free_segment != 0 {

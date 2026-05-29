@@ -12,7 +12,7 @@
 
 use std::ffi::{CStr, CString};
 use std::io::Write;
-use std::os::raw::{c_char, c_int};
+use std::os::raw::c_char;
 
 use crate::libmdb::backend::*;
 use crate::libmdb::data::*;
@@ -114,7 +114,7 @@ pub struct Args {
 
 /// #define is_binary_type(x) (x==MDB_OLE || x==MDB_BINARY || x==MDB_REPID)
 #[inline]
-fn is_binary_type(x: c_int) -> bool {
+fn is_binary_type(x: i32) -> bool {
     x == MDB_OLE || x == MDB_BINARY || x == MDB_REPID
 }
 
@@ -158,12 +158,12 @@ unsafe fn format_value(
     outfile: &mut dyn Write,
     value: *mut c_char,
     length: usize,
-    quote_text: c_int,
-    col_type: c_int,
+    quote_text: i32,
+    col_type: i32,
     escape_char: *mut c_char,
     quote_char: *mut c_char,
-    bin_mode: c_int,
-    export_flags: c_int,
+    bin_mode: i32,
+    export_flags: i32,
     backend_name: *mut c_char,
 ) {
     if cstr_eq(backend_name, b"sqlite")
@@ -176,7 +176,7 @@ unsafe fn format_value(
             value,
             quote_text,
             col_type,
-            length as c_int,
+            length as i32,
             c"'".as_ptr().cast_mut(),
             escape_char,
             bin_mode | export_flags,
@@ -191,7 +191,7 @@ unsafe fn format_value(
             value,
             quote_text,
             col_type,
-            length as c_int,
+            length as i32,
             c"".as_ptr().cast_mut(),
             escape_char,
             bin_mode | export_flags,
@@ -206,7 +206,7 @@ unsafe fn format_value(
             value,
             quote_text,
             col_type,
-            length as c_int,
+            length as i32,
             c"'".as_ptr().cast_mut(),
             escape_char,
             bin_mode | export_flags,
@@ -218,7 +218,7 @@ unsafe fn format_value(
             value,
             quote_text,
             col_type,
-            length as c_int,
+            length as i32,
             quote_char,
             escape_char,
             bin_mode | export_flags,
@@ -266,14 +266,14 @@ pub fn run(args: Args) -> i32 {
         let namespace = cstring_ptr_or_null(&namespace_storage);
         let null_text = cstring_ptr_or_null(&null_text_storage);
         // header_row defaults to 1; --no-header (REVERSE flag) clears it.
-        let mut header_row: c_int = !args.no_header as c_int;
+        let mut header_row: i32 = !args.no_header as i32;
         // quote_text defaults to 1; --no-quote (REVERSE flag) clears it.
-        let quote_text: c_int = !args.no_quote as c_int;
-        let boolean_words: c_int = args.boolean_words as c_int;
-        let batch_size: c_int = args.batch_size;
-        let escape_cr_lf: c_int = args.escape_invisible as c_int;
-        let mut export_flags: c_int = 0;
-        let bin_mode: c_int;
+        let quote_text: i32 = !args.no_quote as i32;
+        let boolean_words: i32 = args.boolean_words as i32;
+        let batch_size: i32 = args.batch_size;
+        let escape_cr_lf: i32 = args.escape_invisible as i32;
+        let mut export_flags: i32 = 0;
+        let bin_mode: i32;
         // Positionals: argv[1] = database, argv[2] = table.
         let table_arg = CString::new(args.table.as_str()).unwrap();
         // We standardize on UTF-8 (no setlocale calls).
@@ -365,7 +365,7 @@ pub fn run(args: Args) -> i32 {
             }
 
             if (*(*mdb).default_backend).capabilities & MDB_SHEXP_BULK_INSERT as guint32 != 0 {
-                let mut counter: c_int = 0;
+                let mut counter: i32 = 0;
                 while mdb_fetch_row(table) != 0 {
                     if counter % batch_size == 0 {
                         counter = 0;

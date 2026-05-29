@@ -6,7 +6,7 @@
 use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
-use std::os::raw::{c_char, c_int, c_ulong, c_void};
+use std::os::raw::{c_char, c_ulong, c_void};
 
 use crate::libmdb::fakeglib::*;
 use crate::libmdb::stats::*;
@@ -174,7 +174,7 @@ fn readline<R: BufRead>(stdin_in: &mut R, prompt: &str) -> Option<Vec<u8>> {
 }
 
 /// static int strlen_utf(const char *s)
-unsafe fn strlen_utf(mut s: *const c_char) -> c_int {
+unsafe fn strlen_utf(mut s: *const c_char) -> i32 {
     let mut len = 0;
     while *s != 0 {
         if (*s as u8 & 0xc0) != 0x80 {
@@ -288,7 +288,7 @@ unsafe fn run_query(
 }
 
 /// void print_value(FILE *out, char *v, int sz, int first)
-unsafe fn print_value(out: &mut dyn Write, v: *mut c_char, sz: c_int, first: c_int) {
+unsafe fn print_value(out: &mut dyn Write, v: *mut c_char, sz: i32, first: i32) {
     if first != 0 {
         let _ = out.write_all(b"|");
     }
@@ -301,7 +301,7 @@ unsafe fn print_value(out: &mut dyn Write, v: *mut c_char, sz: c_int, first: c_i
 }
 
 /// static void print_break(FILE *out, int sz, int first)
-fn print_break(out: &mut dyn Write, sz: c_int, first: c_int) {
+fn print_break(out: &mut dyn Write, sz: i32, first: i32) {
     if first != 0 {
         let _ = out.write_all(b"+");
     }
@@ -383,20 +383,15 @@ unsafe fn dump_results_pp(out: &mut dyn Write, sql: *mut MdbSQL, options: &SqlOu
             let sqlcol_ref: &mut MdbSQLColumn = &mut *sqlcol;
             let name_len = cstr_len(sqlcol_ref.name);
             if name_len > sqlcol_ref.disp_size as usize {
-                sqlcol_ref.disp_size = name_len as c_int;
+                sqlcol_ref.disp_size = name_len as i32;
             }
-            print_break(out, sqlcol_ref.disp_size, (j == 0) as c_int);
+            print_break(out, sqlcol_ref.disp_size, (j == 0) as i32);
         }
         let _ = out.write_all(b"\n");
         let _ = out.flush();
         for (j, &sqlcol) in columns.iter().enumerate() {
             let sqlcol_ref: &MdbSQLColumn = &*sqlcol;
-            print_value(
-                out,
-                sqlcol_ref.name,
-                sqlcol_ref.disp_size,
-                (j == 0) as c_int,
-            );
+            print_value(out, sqlcol_ref.name, sqlcol_ref.disp_size, (j == 0) as i32);
         }
         let _ = out.write_all(b"\n");
         let _ = out.flush();
@@ -404,7 +399,7 @@ unsafe fn dump_results_pp(out: &mut dyn Write, sql: *mut MdbSQL, options: &SqlOu
 
     for (j, &sqlcol) in columns.iter().enumerate() {
         let sqlcol_ref: &MdbSQLColumn = &*sqlcol;
-        print_break(out, sqlcol_ref.disp_size, (j == 0) as c_int);
+        print_break(out, sqlcol_ref.disp_size, (j == 0) as i32);
     }
     let _ = out.write_all(b"\n");
     let _ = out.flush();
@@ -413,7 +408,7 @@ unsafe fn dump_results_pp(out: &mut dyn Write, sql: *mut MdbSQL, options: &SqlOu
     while mdb_sql_fetch_row(sql, cur_table) != 0 {
         for (j, (&sqlcol, value)) in columns.iter().zip(sql_bound_values(sql)).enumerate() {
             let sqlcol_ref: &MdbSQLColumn = &*sqlcol;
-            print_value(out, value, sqlcol_ref.disp_size, (j == 0) as c_int);
+            print_value(out, value, sqlcol_ref.disp_size, (j == 0) as i32);
         }
         let _ = out.write_all(b"\n");
         let _ = out.flush();
@@ -422,7 +417,7 @@ unsafe fn dump_results_pp(out: &mut dyn Write, sql: *mut MdbSQL, options: &SqlOu
     /* footer */
     for (j, &sqlcol) in columns.iter().enumerate() {
         let sqlcol_ref: &MdbSQLColumn = &*sqlcol;
-        print_break(out, sqlcol_ref.disp_size, (j == 0) as c_int);
+        print_break(out, sqlcol_ref.disp_size, (j == 0) as i32);
     }
     let _ = out.write_all(b"\n");
     let _ = out.flush();
@@ -510,11 +505,11 @@ pub fn run(args: Args) -> i32 {
             noexec: false,
         };
 
-        let mut line: c_int = 0;
+        let mut line: i32 = 0;
         let sql: *mut MdbSQL;
         // Input source: None = interactive (use readline). Some = file/stdin lines.
         let mut in_lines: Option<Box<dyn LineSource>> = None;
-        let mut in_from_colon_r: c_int = 0;
+        let mut in_from_colon_r: i32 = 0;
 
         // -d delimiter
         let delimiter_cs = args
@@ -529,7 +524,7 @@ pub fn run(args: Args) -> i32 {
             .file
             .as_ref()
             .map(|f| CString::new(f.as_str()).unwrap());
-        let argc: c_int = file_cs.is_some() as c_int + 1;
+        let argc: i32 = file_cs.is_some() as i32 + 1;
 
         if args.version {
             if argc > 1 {

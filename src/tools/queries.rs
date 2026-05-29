@@ -3,7 +3,7 @@
 //! Lists the queries stored in a database, or dumps the SQL for a named query.
 
 use std::ffi::{CStr, CString};
-use std::os::raw::{c_char, c_int};
+use std::os::raw::c_char;
 
 use crate::libmdb::data::*;
 use crate::libmdb::fakeglib::*;
@@ -124,8 +124,8 @@ pub struct Args {
 
 pub fn run(args: Args) -> i32 {
     unsafe {
-        let mut list_only: c_int = if args.list { 1 } else { 0 };
-        let line_break: c_int = if args.newline { 1 } else { 0 };
+        let mut list_only: i32 = if args.list { 1 } else { 0 };
+        let line_break: i32 = if args.newline { 1 } else { 0 };
         let mut query_name_cs: Option<CString> = None;
         let bind_size: usize = QUERY_BIND_SIZE;
 
@@ -143,7 +143,7 @@ pub fn run(args: Args) -> i32 {
         let flag = fields.flag.as_mut_c_char();
         let name1 = fields.name1.as_mut_c_char();
         let objectid = fields.objectid.as_mut_c_char();
-        let mut flagint: c_int;
+        let mut flagint: i32;
 
         // The original counts argc (program name + positionals). With clap the
         // program name is dropped, so argc == 1 + number of positionals present.
@@ -155,7 +155,7 @@ pub fn run(args: Args) -> i32 {
             .query_name
             .as_ref()
             .map(|q| CString::new(q.as_str()).unwrap());
-        let argc: c_int = 1 + file_cs.is_some() as c_int + query_cs.is_some() as c_int;
+        let argc: i32 = 1 + file_cs.is_some() as i32 + query_cs.is_some() as i32;
 
         if args.version {
             if argc > 1 {
@@ -246,34 +246,34 @@ pub fn run(args: Args) -> i32 {
                         3 => {
                             // predicate
                             if flagint & 0x30 != 0 {
-                                cstr_copy(sql.predicate.as_mut_c_chars(), b" TOP ");
-                                cstr_append(sql.predicate.as_mut_c_chars(), cstr_bytes(name1));
+                                cstr_copy(sql.predicate.as_mut_bytes(), b" TOP ");
+                                cstr_append(sql.predicate.as_mut_bytes(), cstr_bytes(name1));
                                 if flagint & 0x20 != 0 {
-                                    cstr_append(sql.predicate.as_mut_c_chars(), b" PERCENT");
+                                    cstr_append(sql.predicate.as_mut_bytes(), b" PERCENT");
                                 }
                             } else if flagint & 0x8 != 0 {
-                                cstr_copy(sql.predicate.as_mut_c_chars(), b" DISTINCTROW");
+                                cstr_copy(sql.predicate.as_mut_bytes(), b" DISTINCTROW");
                             } else if flagint & 0x2 != 0 {
-                                cstr_copy(sql.predicate.as_mut_c_chars(), b" DISTINCT");
+                                cstr_copy(sql.predicate.as_mut_bytes(), b" DISTINCT");
                             }
                         }
                         5 => {
                             // table name
                             if !sql.tables.is_empty_cstr() {
-                                cstr_append(sql.tables.as_mut_c_chars(), b",");
+                                cstr_append(sql.tables.as_mut_bytes(), b",");
                             }
-                            cstr_append(sql.tables.as_mut_c_chars(), b"[");
-                            cstr_append(sql.tables.as_mut_c_chars(), cstr_bytes(name1));
-                            cstr_append(sql.tables.as_mut_c_chars(), b"]");
+                            cstr_append(sql.tables.as_mut_bytes(), b"[");
+                            cstr_append(sql.tables.as_mut_bytes(), cstr_bytes(name1));
+                            cstr_append(sql.tables.as_mut_bytes(), b"]");
                         }
                         6 => {
                             // column name
                             let expr_bytes = cstr_bytes(expression);
                             if sql.columns.is_empty_cstr() {
-                                cstr_copy(sql.columns.as_mut_c_chars(), expr_bytes);
+                                cstr_copy(sql.columns.as_mut_bytes(), expr_bytes);
                             } else {
-                                cstr_append(sql.columns.as_mut_c_chars(), b",");
-                                cstr_append(sql.columns.as_mut_c_chars(), expr_bytes);
+                                cstr_append(sql.columns.as_mut_bytes(), b",");
+                                cstr_append(sql.columns.as_mut_bytes(), expr_bytes);
                             }
                         }
                         7 => {
@@ -281,15 +281,15 @@ pub fn run(args: Args) -> i32 {
                         }
                         8 => {
                             // where clause
-                            cstr_copy(sql.where_clause.as_mut_c_chars(), cstr_bytes(expression));
+                            cstr_copy(sql.where_clause.as_mut_bytes(), cstr_bytes(expression));
                         }
                         11 => {
                             // sorting
                             if sql.sorting.is_empty_cstr() {
-                                cstr_copy(sql.sorting.as_mut_c_chars(), b"ORDER BY ");
-                                cstr_append(sql.sorting.as_mut_c_chars(), cstr_bytes(expression));
+                                cstr_copy(sql.sorting.as_mut_bytes(), b"ORDER BY ");
+                                cstr_append(sql.sorting.as_mut_bytes(), cstr_bytes(expression));
                                 if CStr::from_ptr(name1) == c"D" {
-                                    cstr_append(sql.sorting.as_mut_c_chars(), b" DESCENDING");
+                                    cstr_append(sql.sorting.as_mut_bytes(), b" DESCENDING");
                                 }
                             }
                         }
@@ -320,7 +320,7 @@ pub fn run(args: Args) -> i32 {
 }
 
 /// void mdb_list_queries(MdbHandle *mdb, int line_break, char *delimiter)
-unsafe fn list_queries(catalog: &Catalog<'_>, line_break: c_int, delimiter: *mut c_char) {
+unsafe fn list_queries(catalog: &Catalog<'_>, line_break: i32, delimiter: *mut c_char) {
     for entry in catalog
         .iter()
         .filter(|entry| entry.object_type() == MDB_QUERY)

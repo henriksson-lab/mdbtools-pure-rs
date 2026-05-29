@@ -9,7 +9,7 @@
 //! real flag here.
 
 use std::io::Write;
-use std::os::raw::{c_char, c_int};
+use std::os::raw::c_char;
 
 use crate::libmdb::data::*;
 use crate::libmdb::fakeglib::*;
@@ -44,7 +44,7 @@ pub struct Args {
 
 /// #define is_quote_type(x) (x==MDB_TEXT || x==MDB_OLE || x==MDB_MEMO || x==MDB_DATETIME || x==MDB_BINARY || x==MDB_REPID)
 #[inline]
-fn is_quote_type(x: c_int) -> bool {
+fn is_quote_type(x: i32) -> bool {
     x == MDB_TEXT
         || x == MDB_OLE
         || x == MDB_MEMO
@@ -54,7 +54,7 @@ fn is_quote_type(x: c_int) -> bool {
 }
 /// #define is_binary_type(x) (x==MDB_OLE || x==MDB_BINARY || x==MDB_REPID)
 #[inline]
-fn is_binary_type(x: c_int) -> bool {
+fn is_binary_type(x: i32) -> bool {
     x == MDB_OLE || x == MDB_BINARY || x == MDB_REPID
 }
 
@@ -116,7 +116,7 @@ fn print_quoted_bytes<W: Write + ?Sized>(outfile: &mut W, bytes: &[u8], drop_non
             if drop_nonascii {
                 outfile.write_all(b" ").ok();
             } else {
-                write!(outfile, "\\u00{:02x}", b as c_int).ok();
+                write!(outfile, "\\u00{:02x}", b as i32).ok();
             }
         } else {
             outfile.write_all(&[b]).ok();
@@ -141,13 +141,13 @@ fn print_binary_value<W: Write + ?Sized>(outfile: &mut W, value: &[u8]) {
     outfile.write_all(b"\", \"$type\": \"00\"}").ok();
 }
 
-/// static void print_col(FILE *outfile, char* col_name, gchar *col_val, int col_type, int bin_len)
+/// static void print_col(FILE *outfile, char* col_name, c_char *col_val, int col_type, int bin_len)
 unsafe fn print_col<W: Write + ?Sized>(
     outfile: &mut W,
     col_name: *mut c_char,
-    col_val: *mut gchar,
-    col_type: c_int,
-    bin_len: c_int,
+    col_val: *mut c_char,
+    col_type: i32,
+    bin_len: i32,
     drop_nonascii: bool,
 ) {
     print_quoted_cstr(outfile, col_name, drop_nonascii);
@@ -243,7 +243,7 @@ pub fn run(args: Args) -> i32 {
                             col.name_ptr(),
                             value.as_ptr(),
                             col.col_type(),
-                            length as c_int,
+                            length as i32,
                             drop_nonascii,
                         );
                     } else {

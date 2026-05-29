@@ -27,26 +27,13 @@ static noleap_cal: [c_int; 13] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 3
 static leap_cal: [c_int; 13] = [0, 31, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335, 366];
 
 /// static const char boolean_false_number[] = "0";
-static boolean_false_number: [c_char; 2] = [b'0' as c_char, 0];
+static boolean_false_number: &[u8] = b"0\0";
 /// static const char boolean_true_number[] = "1";
-static boolean_true_number: [c_char; 2] = [b'1' as c_char, 0];
+static boolean_true_number: &[u8] = b"1\0";
 /// static const char boolean_false_word[] = "FALSE";
-static boolean_false_word: [c_char; 6] = [
-    b'F' as c_char,
-    b'A' as c_char,
-    b'L' as c_char,
-    b'S' as c_char,
-    b'E' as c_char,
-    0,
-];
+static boolean_false_word: &[u8] = b"FALSE\0";
 /// static const char boolean_true_word[] = "TRUE";
-static boolean_true_word: [c_char; 5] = [
-    b'T' as c_char,
-    b'R' as c_char,
-    b'U' as c_char,
-    b'E' as c_char,
-    0,
-];
+static boolean_true_word: &[u8] = b"TRUE\0";
 
 /// static void *reallocf(void *ptr, size_t len)
 unsafe fn reallocf(ptr: *mut c_void, len: usize) -> *mut c_void {
@@ -130,15 +117,15 @@ pub unsafe fn mdb_set_repid_fmt(mdb: *mut MdbHandle, format: MdbUuidFormat) {
 /// void mdb_set_boolean_fmt_numbers(MdbHandle *mdb)
 pub unsafe fn mdb_set_boolean_fmt_numbers(mdb: *mut MdbHandle) {
     let mdb = &mut *mdb;
-    mdb.boolean_false_value = boolean_false_number.as_ptr();
-    mdb.boolean_true_value = boolean_true_number.as_ptr();
+    mdb.boolean_false_value = boolean_false_number.as_ptr().cast::<c_char>();
+    mdb.boolean_true_value = boolean_true_number.as_ptr().cast::<c_char>();
 }
 
 /// void mdb_set_boolean_fmt_words(MdbHandle *mdb)
 pub unsafe fn mdb_set_boolean_fmt_words(mdb: *mut MdbHandle) {
     let mdb = &mut *mdb;
-    mdb.boolean_false_value = boolean_false_word.as_ptr();
-    mdb.boolean_true_value = boolean_true_word.as_ptr();
+    mdb.boolean_false_value = boolean_false_word.as_ptr().cast::<c_char>();
+    mdb.boolean_true_value = boolean_true_word.as_ptr().cast::<c_char>();
 }
 
 /// int mdb_bind_column(MdbTableDef *table, int col_num, void *bind_ptr, int *len_ptr)
@@ -178,10 +165,10 @@ pub unsafe fn mdb_bind_column(
     -1
 }
 
-/// int mdb_bind_column_by_name(MdbTableDef *table, gchar *col_name, void *bind_ptr, int *len_ptr)
+/// int mdb_bind_column_by_name(MdbTableDef *table, c_char *col_name, void *bind_ptr, int *len_ptr)
 pub unsafe fn mdb_bind_column_by_name(
     table: *mut MdbTableDef,
-    col_name: *mut gchar,
+    col_name: *mut c_char,
     bind_ptr: *mut c_void,
     len_ptr: *mut c_int,
 ) -> c_int {
@@ -899,7 +886,7 @@ pub unsafe fn mdb_ole_read_full(
     col: *mut MdbColumn,
     size: *mut usize,
 ) -> *mut c_void {
-    let mut ole_ptr: [c_char; MDB_MEMO_OVERHEAD as usize] = [0; MDB_MEMO_OVERHEAD as usize];
+    let mut ole_ptr: [u8; MDB_MEMO_OVERHEAD as usize] = [0; MDB_MEMO_OVERHEAD as usize];
     let mut result: *mut c_char = g_malloc(OLE_BUFFER_SIZE) as *mut c_char;
     let mut result_buffer_size: usize = OLE_BUFFER_SIZE;
     let mut len: usize;
@@ -908,20 +895,20 @@ pub unsafe fn mdb_ole_read_full(
     let bind_ptr = (*col).bind_ptr;
     std::ptr::copy_nonoverlapping(
         bind_ptr as *const u8,
-        ole_ptr.as_mut_ptr() as *mut u8,
+        ole_ptr.as_mut_ptr(),
         MDB_MEMO_OVERHEAD as usize,
     );
 
     len = mdb_ole_read(
         mdb,
         col,
-        ole_ptr.as_mut_ptr() as *mut c_void,
+        ole_ptr.as_mut_ptr().cast::<c_void>(),
         OLE_BUFFER_SIZE,
     );
     std::ptr::copy_nonoverlapping(bind_ptr as *const u8, result as *mut u8, len);
     pos = len;
     loop {
-        len = mdb_ole_read_next(mdb, col, ole_ptr.as_mut_ptr() as *mut c_void);
+        len = mdb_ole_read_next(mdb, col, ole_ptr.as_mut_ptr().cast::<c_void>());
         if len == 0 {
             break;
         }
