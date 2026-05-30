@@ -163,8 +163,6 @@ pub type MdbSargNode = mdbsargtree;
 /// `struct S_MdbTableDef` forward declaration in C.
 pub type S_MdbTableDef = MdbTableDef;
 
-/// `typedef int (*MdbSargTreeFunc)(MdbSargNode *, void *data);`
-pub type MdbSargTreeFunc = Option<unsafe extern "C" fn(*mut MdbSargNode, *mut c_void) -> i32>;
 
 /// Backend name-quoting callback: `(schema, name) -> quoted`. `schema` is
 /// `None` when there's no namespace. Returns owned bytes (no UTF-8 assumption).
@@ -603,11 +601,11 @@ pub struct MdbTableDef {
     /* object allocation map */
     pub map_base_pg: u32,
     pub map_sz: usize,
-    pub usage_map: *mut u8,
+    pub usage_map: Vec<u8>,
     /* pages with free space left */
     pub freemap_base_pg: u32,
     pub freemap_sz: usize,
-    pub free_usage_map: *mut u8,
+    pub free_usage_map: Vec<u8>,
     /* query planner */
     pub sarg_tree: *mut MdbSargNode,
     pub strategy: MdbStrategy,
@@ -622,7 +620,7 @@ pub struct MdbTableDef {
     /// struct (so `MdbTableDef` must be `Box`-allocated, not `g_new0`-zeroed);
     /// each element is a `g_malloc`-allocated page buffer still freed manually
     /// in `mdb_free_tabledef`.
-    pub temp_table_pages: Vec<*mut u8>,
+    pub temp_table_pages: Vec<Vec<u8>>,
 }
 
 impl Default for MdbTableDef {
@@ -644,10 +642,10 @@ impl Default for MdbTableDef {
             noskip_del: 0,
             map_base_pg: 0,
             map_sz: 0,
-            usage_map: std::ptr::null_mut(),
+            usage_map: Vec::new(),
             freemap_base_pg: 0,
             freemap_sz: 0,
-            free_usage_map: std::ptr::null_mut(),
+            free_usage_map: Vec::new(),
             sarg_tree: std::ptr::null_mut(),
             strategy: MdbStrategy::default(),
             scan_idx: std::ptr::null_mut(),

@@ -39,7 +39,6 @@ pub fn run(args: Args) -> i32 {
         let mut row_start: i32 = 0;
         let mut map_sz: usize = 0;
         let mut coln = 1;
-        let map_buf: *mut u8;
 
         let db = match Db::open(&args.database) {
             Ok(db) => db,
@@ -52,13 +51,13 @@ pub fn run(args: Args) -> i32 {
         let mdb = db.as_raw();
 
         mdb_find_row(&mut *mdb, 0, &mut row_start, &mut map_sz);
-        map_buf = db.page_buffer().as_ptr().add(row_start as usize) as *mut u8;
+        let map_buf: &[u8] = &db.page_buffer()[row_start as usize..];
         map_sz -= 1;
         /*
          * trim the end of a type 0 map
          */
-        if *map_buf == 0 {
-            while *map_buf.add(map_sz) == 0xff {
+        if map_buf[0] == 0 {
+            while map_buf[map_sz] == 0xff {
                 map_sz -= 1;
             }
         }

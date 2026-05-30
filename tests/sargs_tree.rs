@@ -572,26 +572,6 @@ unsafe fn count_rows(table: *mut MdbTableDef) -> usize {
 // 4. mdb_sql_walk_tree visit counting + mdb_find_indexable_sargs.
 // ---------------------------------------------------------------------------
 
-/// MdbSargTreeFunc that counts every node visited and always returns 0
-/// (so the walk descends into both children).
-unsafe extern "C" fn count_cb(_node: *mut MdbSargNode, data: *mut c_void) -> c_int {
-    let counter = data as *mut c_int;
-    *counter += 1;
-    0
-}
-
-/// MdbSargTreeFunc that returns 1 when it sees a logical OR/NOT node, otherwise
-/// counts.  Returning non-zero prunes the subtree (mirrors how
-/// mdb_find_indexable_sargs short-circuits on OR/NOT).
-unsafe extern "C" fn count_prune_or_cb(node: *mut MdbSargNode, data: *mut c_void) -> c_int {
-    let counter = data as *mut c_int;
-    *counter += 1;
-    if (*node).op == MDB_OR || (*node).op == MDB_NOT {
-        return 1;
-    }
-    0
-}
-
 #[test]
 fn test_walk_tree_visits_all_nodes() {
     unsafe {
@@ -614,21 +594,23 @@ fn test_walk_tree_visits_all_nodes() {
         and_node.right = &mut or_node;
 
         let mut count: c_int = 0;
-        mdb_sql_walk_tree(
-            &mut and_node,
-            Some(count_cb),
-            &mut count as *mut c_int as *mut c_void,
-        );
+        mdb_sql_walk_tree(&mut and_node, &mut |_n| {
+            count += 1;
+            0
+        });
         assert_eq!(count, 5, "walk should visit all 5 nodes");
 
-        // With a pruning callback that stops at OR: visits AND, leaf1, OR (then
+        // With a pruning closure that stops at OR: visits AND, leaf1, OR (then
         // prunes leaf2/leaf3) => 3 nodes.
         let mut count2: c_int = 0;
-        mdb_sql_walk_tree(
-            &mut and_node,
-            Some(count_prune_or_cb),
-            &mut count2 as *mut c_int as *mut c_void,
-        );
+        mdb_sql_walk_tree(&mut and_node, &mut |n: &mut MdbSargNode| {
+            count2 += 1;
+            if n.op == MDB_OR || n.op == MDB_NOT {
+                1
+            } else {
+                0
+            }
+        });
         assert_eq!(count2, 3, "pruning at OR should visit AND, leaf1, OR only");
     }
 }
@@ -658,11 +640,7 @@ fn test_find_indexable_sargs_adds_to_indexed_column() {
         leaf.col = pk;
 
         // Walk the (single-node) tree with mdb_find_indexable_sargs as the visitor.
-        mdb_sql_walk_tree(
-            &mut leaf,
-            Some(mdb_find_indexable_sargs_cb()),
-            std::ptr::null_mut(),
-        );
+        mdb_sql_walk_tree(&mut leaf, &mut |n| unsafe { mdb_find_indexable_sargs(n) });
         assert_eq!(
             (*pk).num_sargs,
             1,
@@ -684,7 +662,7 @@ fn test_find_indexable_sargs_adds_to_indexed_column() {
         or_node.op = MDB_OR;
         or_node.left = &mut leaf_l;
         or_node.right = &mut leaf_r;
-        let rc = mdb_find_indexable_sargs(&mut or_node, std::ptr::null_mut());
+        let rc = mdb_find_indexable_sargs(&mut or_node);
         assert_eq!(rc, 1, "OR node is not indexable (returns 1 to prune)");
         assert_eq!(
             (*other).num_sargs,
@@ -695,7 +673,7 @@ fn test_find_indexable_sargs_adds_to_indexed_column() {
         // Direct call on the relational leaf returns 0 (continue walking).
         let mut leaf2 = mk_str(MDB_GT, "B");
         leaf2.col = other;
-        let rc2 = mdb_find_indexable_sargs(&mut leaf2, std::ptr::null_mut());
+        let rc2 = mdb_find_indexable_sargs(&mut leaf2);
         assert_eq!(rc2, 0, "relational leaf returns 0");
         assert_eq!((*other).num_sargs, 1, "GT leaf registered on City");
 
@@ -703,12 +681,3 @@ fn test_find_indexable_sargs_adds_to_indexed_column() {
     }
 }
 
-/// Coerce mdb_find_indexable_sargs into the MdbSargTreeFunc fn-pointer type.
-fn mdb_find_indexable_sargs_cb() -> unsafe extern "C" fn(*mut MdbSargNode, *mut c_void) -> c_int {
-    // mdb_find_indexable_sargs has the right signature but is `pub unsafe fn`,
-    // not `extern "C"`.  Wrap it so the pointer type matches MdbSargTreeFunc.
-    unsafe extern "C" fn shim(node: *mut MdbSargNode, data: *mut c_void) -> c_int {
-        mdb_find_indexable_sargs(&mut *node, data)
-    }
-    shim
-}

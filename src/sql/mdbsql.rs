@@ -1291,8 +1291,8 @@ unsafe fn mdb_sql_find_colbyname_bytes(
 }
 
 /// Resolve a sarg node's parent name to a table column.
-pub unsafe fn mdb_sql_find_sargcol(node: &mut MdbSargNode, data: *mut c_void) -> i32 {
-    let table: *mut MdbTableDef = data as *mut MdbTableDef;
+pub unsafe fn mdb_sql_find_sargcol(node: &mut MdbSargNode, table: &mut MdbTableDef) -> i32 {
+    let table: *mut MdbTableDef = table;
     let n: &mut MdbSargNode = &mut *node;
 
     if !mdb_is_relational_op(n.op) {
@@ -1326,14 +1326,6 @@ pub unsafe fn mdb_sql_find_sargcol(node: &mut MdbSargNode, data: *mut c_void) ->
     0
 }
 
-/* extern "C" trampolines so these can be passed as MdbSargTreeFunc to
- * mdb_sql_walk_tree (which expects a C-ABI function pointer). */
-unsafe extern "C" fn mdb_sql_find_sargcol_cb(node: *mut MdbSargNode, data: *mut c_void) -> i32 {
-    mdb_sql_find_sargcol(&mut *node, data)
-}
-unsafe extern "C" fn mdb_find_indexable_sargs_cb(node: *mut MdbSargNode, data: *mut c_void) -> i32 {
-    mdb_find_indexable_sargs(&mut *node, data)
-}
 
 /// void mdb_sql_select(MdbSQL *sql)
 pub unsafe fn mdb_sql_select(sql: &mut MdbSQL) {
@@ -1468,16 +1460,10 @@ pub unsafe fn mdb_sql_select(sql: &mut MdbSQL) {
      */
     if let Some(sarg_tree) = (*sql).sarg_tree {
         let sarg_tree = sarg_tree.as_ptr();
-        mdb_sql_walk_tree(
-            &mut *sarg_tree,
-            Some(mdb_sql_find_sargcol_cb),
-            table as *mut c_void,
-        );
-        mdb_sql_walk_tree(
-            &mut *sarg_tree,
-            Some(mdb_find_indexable_sargs_cb),
-            std::ptr::null_mut(),
-        );
+        mdb_sql_walk_tree(&mut *sarg_tree, &mut |n| unsafe {
+            mdb_sql_find_sargcol(n, &mut *table)
+        });
+        mdb_sql_walk_tree(&mut *sarg_tree, &mut |n| unsafe { mdb_find_indexable_sargs(n) });
     }
     /*
      * move the sarg_tree.

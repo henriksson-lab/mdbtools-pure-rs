@@ -160,8 +160,7 @@ fn test_accessors_respect_offset() {
 fn test_put_int16_layout_and_roundtrip() {
     unsafe {
         let mut buf: [u8; 4] = [0xAA; 4];
-        let p = buf.as_mut_ptr() as *mut c_void;
-        mdb_put_int16(p, 0, 0x3412);
+        mdb_put_int16(&mut buf, 0, 0x3412);
         // Little-endian: low byte first.
         assert_eq!(buf[0], 0x12);
         assert_eq!(buf[1], 0x34);
@@ -177,8 +176,7 @@ fn test_put_int16_layout_and_roundtrip() {
 fn test_put_int32_layout_and_roundtrip() {
     unsafe {
         let mut buf: [u8; 8] = [0xAA; 8];
-        let p = buf.as_mut_ptr() as *mut c_void;
-        mdb_put_int32(p, 0, 0x78563412);
+        mdb_put_int32(&mut buf, 0, 0x78563412);
         // Little-endian byte order.
         assert_eq!(&buf[0..4], &[0x12, 0x34, 0x56, 0x78]);
         assert_eq!(&buf[4..8], &[0xAA, 0xAA, 0xAA, 0xAA]);
@@ -191,8 +189,7 @@ fn test_put_int32_layout_and_roundtrip() {
 fn test_put_int32_msb_layout_and_roundtrip() {
     unsafe {
         let mut buf: [u8; 4] = [0; 4];
-        let p = buf.as_mut_ptr() as *mut c_void;
-        mdb_put_int32_msb(p, 0, 0x12345678);
+        mdb_put_int32_msb(&mut buf, 0, 0x12345678);
         // Big-endian byte order: high byte first.
         assert_eq!(&buf[0..4], &[0x12, 0x34, 0x56, 0x78]);
         let p = buf.as_mut_ptr() as *mut c_void;
@@ -207,8 +204,7 @@ fn test_put_int32_msb_layout_and_roundtrip() {
 fn test_put_get_at_offset() {
     unsafe {
         let mut buf: [u8; 16] = [0; 16];
-        let p = buf.as_mut_ptr() as *mut c_void;
-        mdb_put_int32(p, 6, 0xDEADBEEF);
+        mdb_put_int32(&mut buf, 6, 0xDEADBEEF);
         assert_eq!(&buf[6..10], &[0xEF, 0xBE, 0xAD, 0xDE]);
         let p = buf.as_mut_ptr() as *mut c_void;
         assert_eq!(mdb_get_int32(&buf, 6) as u32, 0xDEADBEEF);

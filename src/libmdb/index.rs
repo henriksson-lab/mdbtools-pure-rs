@@ -145,24 +145,18 @@ pub unsafe fn mdb_read_indices(table: &mut MdbTableDef) -> bool {
      */
 
     let mut num_idxs_type_other_than_2: u32 = 0;
-    let mut tmpbuf = g_malloc(idx2_sz as usize) as *mut c_char;
+    let mut tmpbuf: Vec<u8> = vec![0u8; idx2_sz as usize];
     let mut i: u32 = 0;
     while i < table.num_idxs {
-        if !read_pg_if_n(
-            &mut *mdb,
-            tmpbuf as *mut std::os::raw::c_void,
-            &mut cur_pos,
-            idx2_sz as usize,
-        ) {
-            g_free(tmpbuf as *mut std::os::raw::c_void);
+        if !read_pg_if_n(&mut *mdb, Some(&mut tmpbuf), &mut cur_pos, idx2_sz as usize) {
             mdb_free_indices(&mut table.indices);
             return false;
         }
         // `g_new0` allocated zeroed memory; `zeroed()` is the value-equivalent.
         let mut idx_val: MdbIndex = std::mem::zeroed();
         idx_val.table = table_ptr;
-        idx_val.index_num = mdb_get_int16(std::slice::from_raw_parts(tmpbuf as *const u8, idx2_sz as usize), 4);
-        idx_val.index_type = *tmpbuf.add(type_offset as usize) as u8;
+        idx_val.index_num = mdb_get_int16(&tmpbuf, 4);
+        idx_val.index_type = tmpbuf[type_offset as usize] as u8;
         let index_type = idx_val.index_type;
         table.indices.push(idx_val);
         if index_type != 2 {
@@ -174,8 +168,6 @@ pub unsafe fn mdb_read_indices(table: &mut MdbTableDef) -> bool {
         table.num_real_idxs = num_idxs_type_other_than_2;
     }
 
-    g_free(tmpbuf as *mut std::os::raw::c_void);
-
     /* Pick up the names of each index */
     i = 0;
     while i < table.num_idxs {
@@ -185,22 +177,16 @@ pub unsafe fn mdb_read_indices(table: &mut MdbTableDef) -> bool {
         } else {
             name_sz = read_pg_if_16(&mut *mdb, &mut cur_pos) as i32;
         }
-        tmpbuf = g_malloc(name_sz as usize) as *mut c_char;
-        if read_pg_if_n(
-            &mut *mdb,
-            tmpbuf as *mut std::os::raw::c_void,
-            &mut cur_pos,
-            name_sz as usize,
-        ) {
+        let mut namebuf: Vec<u8> = vec![0u8; name_sz as usize];
+        if read_pg_if_n(&mut *mdb, Some(&mut namebuf), &mut cur_pos, name_sz as usize) {
             mdb_unicode2ascii(
                 &mut *mdb,
-                tmpbuf,
+                namebuf.as_ptr() as *const c_char,
                 name_sz as usize,
                 (*pidx).name.as_mut_ptr() as *mut c_char,
                 std::mem::size_of_val(&(*pidx).name),
             );
         }
-        g_free(tmpbuf as *mut std::os::raw::c_void);
         i += 1;
     }
 

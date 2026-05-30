@@ -20,9 +20,6 @@ use std::ptr::NonNull;
 /* ------------------------------------------------------------------ */
 /* local helpers (built on top of fakeglib / std)                     */
 /* ------------------------------------------------------------------ */
-unsafe fn g_memdup2(src: *const c_void, len: usize) -> *mut c_void {
-    g_memdup(src, len)
-}
 
 /// `strcasecmp(s1, s2)` — case-insensitive ASCII equality.
 fn ascii_str_eq_ignore_case(s1: &[u8], s2: &[u8]) -> bool {
@@ -58,21 +55,8 @@ unsafe fn is_jet3(mdb: &mut MdbHandle) -> bool {
     (*(*mdb).f).jet_version == MDB_VER_JET3 as u32
 }
 
-/// static gint mdb_col_comparer(MdbColumn **a, MdbColumn **b)
-///
-/// qsort-style comparator: callers pass pointers to array elements
-/// (`MdbColumn**`).
-unsafe extern "C" fn mdb_col_comparer(a: *const c_void, b: *const c_void) -> i32 {
-    let a = a as *const *const MdbColumn;
-    let b = b as *const *const MdbColumn;
-    if (**a).col_num > (**b).col_num {
-        1
-    } else if (**a).col_num < (**b).col_num {
-        -1
-    } else {
-        0
-    }
-}
+// (removed dead `mdb_col_comparer` qsort comparator — column sorting now uses
+// an idiomatic Rust closure, so the `extern "C"` / `*const c_void` shim is gone.)
 
 /// MdbTableDef *mdb_alloc_tabledef(MdbCatalogEntry *entry)
 pub unsafe fn mdb_alloc_tabledef(entry: &mut MdbCatalogEntry) -> *mut MdbTableDef {
@@ -96,19 +80,14 @@ pub unsafe fn mdb_free_tabledef(table: *mut MdbTableDef) {
     {
         let t = &mut *table;
         if t.is_temp_table != 0 {
-            /* Temp table pages are being stored in memory. The `Vec` itself is
-             * dropped with the `Box` below; the page buffers it points at were
-             * `g_malloc`'d, so free them explicitly here. */
-            for &pg in &t.temp_table_pages {
-                g_free(pg as *mut c_void);
-            }
+            /* Temp table pages are owned `Vec<u8>` buffers — dropped with the
+             * `temp_table_pages` Vec when the Box is freed below. */
             /* Temp tables use dummy (Box-allocated) entries */
             drop(Box::from_raw(t.entry));
         }
         mdb_free_columns(&mut t.columns);
         mdb_free_indices(&mut t.indices);
-        g_free(t.usage_map as *mut c_void);
-        g_free(t.free_usage_map as *mut c_void);
+        // usage_map / free_usage_map are owned `Vec<u8>` — dropped with the Box.
     }
     drop(Box::from_raw(table));
 }
@@ -123,7 +102,6 @@ pub unsafe fn mdb_read_table(entry: &mut MdbCatalogEntry) -> Option<NonNull<MdbT
     let fmt: *const MdbFormatConstants = (*mdb).fmt;
     let mut row_start: i32 = 0;
     let mut pg_row: i32;
-    let mut buf: *mut c_void = ptr::null_mut();
     let pg_buf: *mut c_void = (*mdb).pg_buf.as_mut_ptr() as *mut c_void;
 
     if mdb_read_pg(&mut *mdb, entry_ref.table_pg) == 0 {
@@ -159,7 +137,6 @@ pub unsafe fn mdb_read_table(entry: &mut MdbCatalogEntry) -> Option<NonNull<MdbT
     if mdb_find_pg_row(
         &mut *mdb,
         pg_row,
-        ptr::addr_of_mut!(buf),
         ptr::addr_of_mut!(row_start),
         ptr::addr_of_mut!((*table).map_sz),
     ) != 0
@@ -176,14 +153,12 @@ pub unsafe fn mdb_read_table(entry: &mut MdbCatalogEntry) -> Option<NonNull<MdbT
     }
     {
         let t = &mut *table;
-        t.usage_map = g_memdup2(
-            (buf as *mut c_char).add(row_start as usize) as *const c_void,
-            t.map_sz,
-        ) as *mut u8;
+        let alt = &(*mdb).alt_pg_buf;
+        t.usage_map = alt[row_start as usize..row_start as usize + t.map_sz].to_vec();
         if mdb_get_option(MDB_DEBUG_USAGE as u64) != 0 {
             let stdout = std::io::stdout();
             let mut lock = stdout.lock();
-            mdb_buffer_dump(&mut lock, buf, row_start as usize, t.map_sz);
+            mdb_buffer_dump(&mut lock, &(*mdb).alt_pg_buf, row_start as usize, t.map_sz);
         }
         mdb_debug!(
             MDB_DEBUG_USAGE,
@@ -200,7 +175,6 @@ pub unsafe fn mdb_read_table(entry: &mut MdbCatalogEntry) -> Option<NonNull<MdbT
     if mdb_find_pg_row(
         &mut *mdb,
         pg_row,
-        ptr::addr_of_mut!(buf),
         ptr::addr_of_mut!(row_start),
         ptr::addr_of_mut!((*table).freemap_sz),
     ) != 0
@@ -211,10 +185,8 @@ pub unsafe fn mdb_read_table(entry: &mut MdbCatalogEntry) -> Option<NonNull<MdbT
     }
     {
         let t = &mut *table;
-        t.free_usage_map = g_memdup2(
-            (buf as *mut c_char).add(row_start as usize) as *const c_void,
-            t.freemap_sz,
-        ) as *mut u8;
+        let alt = &(*mdb).alt_pg_buf;
+        t.free_usage_map = alt[row_start as usize..row_start as usize + t.freemap_sz].to_vec();
         mdb_debug!(
             MDB_DEBUG_USAGE,
             "free map found on page {} row {} start {} len {}",
@@ -261,7 +233,7 @@ pub unsafe fn mdb_read_table_by_name(
 pub unsafe fn read_pg_if_32(mdb: &mut MdbHandle, cur_pos: &mut i32) -> u32 {
     let mut c: [u8; 4] = [0; 4];
 
-    read_pg_if_n(mdb, c.as_mut_ptr().cast::<c_void>(), cur_pos, 4);
+    read_pg_if_n(mdb, Some(&mut c), cur_pos, 4);
     mdb_get_int32(&c, 0) as u32
 }
 
@@ -269,7 +241,7 @@ pub unsafe fn read_pg_if_32(mdb: &mut MdbHandle, cur_pos: &mut i32) -> u32 {
 pub unsafe fn read_pg_if_16(mdb: &mut MdbHandle, cur_pos: &mut i32) -> u16 {
     let mut c: [u8; 2] = [0; 2];
 
-    read_pg_if_n(mdb, c.as_mut_ptr().cast::<c_void>(), cur_pos, 2);
+    read_pg_if_n(mdb, Some(&mut c), cur_pos, 2);
     mdb_get_int16(&c, 0) as u16
 }
 
@@ -277,7 +249,7 @@ pub unsafe fn read_pg_if_16(mdb: &mut MdbHandle, cur_pos: &mut i32) -> u16 {
 pub unsafe fn read_pg_if_8(mdb: &mut MdbHandle, cur_pos: &mut i32) -> u8 {
     let mut c: u8 = 0;
 
-    read_pg_if_n(mdb, ptr::addr_of_mut!(c) as *mut c_void, cur_pos, 1);
+    read_pg_if_n(mdb, Some(std::slice::from_mut(&mut c)), cur_pos, 1);
     c
 }
 
@@ -289,16 +261,11 @@ pub unsafe fn read_pg_if_8(mdb: &mut MdbHandle, cur_pos: &mut i32) -> u8 {
 /// Read data into `buf`, advancing through chained pages as needed.
 pub unsafe fn read_pg_if_n(
     mdb: &mut MdbHandle,
-    buf: *mut c_void,
+    mut buf: Option<&mut [u8]>,
     cur_pos: &mut i32,
     mut len: usize,
 ) -> bool {
-    let mut _buf = buf as *mut c_char;
-    let end = if !buf.is_null() {
-        Some((buf as *mut c_char).add(len))
-    } else {
-        None
-    };
+    let mut written = 0usize;
 
     if *cur_pos < 0 {
         return false;
@@ -307,8 +274,7 @@ pub unsafe fn read_pg_if_n(
     /* Advance to page which contains the first byte */
     while *cur_pos as isize >= (*mdb.fmt).pg_size {
         let next_pg = mdb_get_int32(&mdb.pg_buf, 4) as u64;
-        if mdb_read_pg(mdb, next_pg) == 0
-        {
+        if mdb_read_pg(mdb, next_pg) == 0 {
             return false;
         }
         *cur_pos -= ((*mdb.fmt).pg_size - 8) as i32;
@@ -316,39 +282,31 @@ pub unsafe fn read_pg_if_n(
     /* Copy pages into buffer */
     while *cur_pos as usize + len >= (*mdb.fmt).pg_size as usize {
         let piece_len = (*mdb.fmt).pg_size as usize - *cur_pos as usize;
-        if !_buf.is_null() {
-            if let Some(end) = end {
-                if _buf.add(piece_len) > end {
-                    return false;
-                }
+        if let Some(b) = buf.as_deref_mut() {
+            if written + piece_len > b.len() {
+                return false;
             }
-            std::ptr::copy_nonoverlapping(
-                mdb.pg_buf.as_ptr().add(*cur_pos as usize),
-                _buf as *mut u8,
-                piece_len,
+            b[written..written + piece_len].copy_from_slice(
+                &mdb.pg_buf[*cur_pos as usize..*cur_pos as usize + piece_len],
             );
-            _buf = _buf.add(piece_len);
+            written += piece_len;
         }
         len -= piece_len;
         let next_pg = mdb_get_int32(&mdb.pg_buf, 4) as u64;
-        if mdb_read_pg(mdb, next_pg) == 0
-        {
+        if mdb_read_pg(mdb, next_pg) == 0 {
             return false;
         }
         *cur_pos = 8;
     }
     /* Copy into buffer from final page */
-    if len != 0 && !_buf.is_null() {
-        if let Some(end) = end {
-            if _buf.add(len) > end {
+    if len != 0 {
+        if let Some(b) = buf.as_deref_mut() {
+            if written + len > b.len() {
                 return false;
             }
+            b[written..written + len]
+                .copy_from_slice(&mdb.pg_buf[*cur_pos as usize..*cur_pos as usize + len]);
         }
-        std::ptr::copy_nonoverlapping(
-            mdb.pg_buf.as_ptr().add(*cur_pos as usize),
-            _buf as *mut u8,
-            len,
-        );
     }
     *cur_pos += len as i32;
     true
@@ -379,13 +337,12 @@ pub unsafe fn mdb_read_columns(table: &mut MdbTableDef) -> bool {
     let mdb: *mut MdbHandle = (*table.entry).mdb;
     let fmt: &MdbFormatConstants = &*(*mdb).fmt;
     let mut pcol: *mut MdbColumn;
-    let col: *mut u8;
     let mut cur_pos: i32;
     let mut name_sz: usize;
 
     table.columns.clear();
 
-    col = g_malloc(fmt.tab_col_entry_size as usize) as *mut u8;
+    let mut col: Vec<u8> = vec![0u8; fmt.tab_col_entry_size as usize];
 
     cur_pos = fmt.tab_cols_start_offset as i32
         + (table.num_real_idxs as i32 * fmt.tab_ridx_entry_size as i32);
@@ -396,13 +353,7 @@ pub unsafe fn mdb_read_columns(table: &mut MdbTableDef) -> bool {
      ** column attributes
      */
     for _i in 0..table.num_cols {
-        if !read_pg_if_n(
-            &mut *mdb,
-            col as *mut c_void,
-            &mut cur_pos,
-            fmt.tab_col_entry_size as usize,
-        ) {
-            g_free(col as *mut c_void);
+        if !read_pg_if_n(&mut *mdb, Some(&mut col), &mut cur_pos, fmt.tab_col_entry_size as usize) {
             mdb_free_columns(&mut table.columns);
             return false;
         }
@@ -411,22 +362,22 @@ pub unsafe fn mdb_read_columns(table: &mut MdbTableDef) -> bool {
             let pc = &mut *pcol;
             pc.table = table_ptr;
 
-            pc.col_type = *col.add(0) as i32;
+            pc.col_type = col[0] as i32;
 
             // col_num_offset == 1 or 5
-            pc.col_num = *col.add(fmt.col_num_offset as usize) as i32;
+            pc.col_num = col[fmt.col_num_offset as usize] as i32;
 
             //fprintf(stdout,"----- column %d -----\n",pcol->col_num);
             // col_var == 3 or 7
             pc.var_col_num = mdb_get_int16(
-                std::slice::from_raw_parts(col as *const u8, fmt.tab_col_entry_size as usize),
+                &col,
                 fmt.tab_col_offset_var as i32,
             ) as u32;
             //fprintf(stdout,"var column pos %d\n",pcol->var_col_num);
 
             // col_var == 5 or 9
             pc.row_col_num = mdb_get_int16(
-                std::slice::from_raw_parts(col as *const u8, fmt.tab_col_entry_size as usize),
+                &col,
                 fmt.tab_row_col_num_offset as i32,
             );
             //fprintf(stdout,"row column num %d\n",pcol->row_col_num);
@@ -436,19 +387,19 @@ pub unsafe fn mdb_read_columns(table: &mut MdbTableDef) -> bool {
                 || pc.col_type == MDB_FLOAT
                 || pc.col_type == MDB_DOUBLE
             {
-                pc.col_scale = *col.add(fmt.col_scale_offset as usize) as i32;
-                pc.col_prec = *col.add(fmt.col_prec_offset as usize) as i32;
+                pc.col_scale = col[fmt.col_scale_offset as usize] as i32;
+                pc.col_prec = col[fmt.col_prec_offset as usize] as i32;
             }
 
             // col_flags_offset == 13 or 15
-            let flags = *col.add(fmt.col_flags_offset as usize);
+            let flags = col[fmt.col_flags_offset as usize];
             pc.is_fixed = if flags & 0x01 != 0 { 1 } else { 0 };
             pc.is_long_auto = if flags & 0x04 != 0 { 1 } else { 0 };
             pc.is_uuid_auto = if flags & 0x40 != 0 { 1 } else { 0 };
 
             // tab_col_offset_fixed == 14 or 21
             pc.fixed_offset = mdb_get_int16(
-                std::slice::from_raw_parts(col as *const u8, fmt.tab_col_entry_size as usize),
+                &col,
                 fmt.tab_col_offset_fixed as i32,
             );
             //fprintf(stdout,"fixed column offset %d\n",pcol->fixed_offset);
@@ -457,7 +408,7 @@ pub unsafe fn mdb_read_columns(table: &mut MdbTableDef) -> bool {
             if pc.col_type != MDB_BOOL {
                 // col_size_offset == 16 or 23
                 pc.col_size = mdb_get_int16(
-                    std::slice::from_raw_parts(col as *const u8, fmt.tab_col_entry_size as usize),
+                    &col,
                     fmt.col_size_offset as i32,
                 );
             } else {
@@ -469,8 +420,7 @@ pub unsafe fn mdb_read_columns(table: &mut MdbTableDef) -> bool {
         // raw `pcol` stays valid afterward (the box keeps a stable address).
         table.columns.push(Box::from_raw(pcol));
     }
-
-    g_free(col as *mut c_void);
+    // `col` is an owned `Vec<u8>` — dropped at end of scope, no manual free.
 
     /*
      ** column names - ordered the same as the column attributes table
@@ -483,18 +433,17 @@ pub unsafe fn mdb_read_columns(table: &mut MdbTableDef) -> bool {
         } else {
             name_sz = read_pg_if_16(&mut *mdb, &mut cur_pos) as usize;
         }
-        let tmp_buf = g_malloc(name_sz) as *mut c_char;
-        if read_pg_if_n(&mut *mdb, tmp_buf as *mut c_void, &mut cur_pos, name_sz) {
+        let mut tmp_buf: Vec<u8> = vec![0u8; name_sz];
+        if read_pg_if_n(&mut *mdb, Some(&mut tmp_buf), &mut cur_pos, name_sz) {
             let pc = &mut *pcol;
             mdb_unicode2ascii(
                 &mut *mdb,
-                tmp_buf,
+                tmp_buf.as_ptr() as *const c_char,
                 name_sz,
                 pc.name.as_mut_ptr() as *mut c_char,
                 std::mem::size_of_val(&pc.name),
             );
         }
-        g_free(tmp_buf as *mut c_void);
     }
 
     /* Sort the columns by col_num */
@@ -572,20 +521,17 @@ pub unsafe fn mdb_table_dump(entry: &mut MdbCatalogEntry, outfile: &mut dyn Writ
         idx = mdb_index(&t.indices, i as usize);
         mdb_index_dump(&mut *table, &mut *idx);
     }
-    if !t.usage_map.is_null() {
+    if !t.usage_map.is_empty() {
         let _ = writeln!(outfile, "pages reserved by this object");
         let _ = writeln!(outfile, "usage map pg {}", t.map_base_pg);
         let _ = writeln!(outfile, "free map pg {}", t.freemap_base_pg);
-        pgnum = mdb_get_int32(
-            std::slice::from_raw_parts(t.usage_map as *const u8, t.map_sz as usize),
-            1,
-        ) as u32;
+        pgnum = mdb_get_int32(&t.usage_map, 1) as u32;
         /* the first 5 bytes of the usage map mean something */
         coln = 0;
         let mut i = 5usize;
         while i < t.map_sz {
             for bitn in 0..8u32 {
-                if *t.usage_map.add(i) & (1 << bitn) != 0 {
+                if t.usage_map[i] & (1 << bitn) != 0 {
                     coln += 1;
                     let _ = write!(outfile, "{:>6}", pgnum);
                     if coln == 10 {

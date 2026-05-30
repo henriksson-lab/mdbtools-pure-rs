@@ -345,8 +345,7 @@ pub unsafe fn mdb_read_pg(mdb: &mut MdbHandle, pg: u64) -> isize {
         return (*(*mdb).fmt).pg_size;
     }
 
-    let pg_buf_ptr = (*mdb).pg_buf.as_mut_ptr() as *mut c_void;
-    let len = _mdb_read_pg(mdb, pg_buf_ptr, pg);
+    let len = _mdb_read_pg(mdb, false, pg);
     //fprintf(stderr, "read page %ld type %02x\n", pg, mdb->pg_buf[0]);
     let mdb: &mut MdbHandle = &mut *mdb;
     mdb.cur_pg = pg as u32;
@@ -357,20 +356,19 @@ pub unsafe fn mdb_read_pg(mdb: &mut MdbHandle, pg: u64) -> isize {
 
 /// ssize_t mdb_read_alt_pg(MdbHandle *mdb, unsigned long pg)
 pub unsafe fn mdb_read_alt_pg(mdb: &mut MdbHandle, pg: u64) -> isize {
-    let alt_ptr = (*mdb).alt_pg_buf.as_mut_ptr() as *mut c_void;
-    _mdb_read_pg(mdb, alt_ptr, pg)
+    _mdb_read_pg(mdb, true, pg)
 }
 
 /// static ssize_t _mdb_read_pg(MdbHandle *mdb, void *pg_buf, unsigned long pg)
-unsafe fn _mdb_read_pg(mdb: &mut MdbHandle, pg_buf: *mut c_void, pg: u64) -> isize {
-    // Bind-once: turn the incoming raw pointers into references so the body
-    // can use field access (`.fmt`, `.f`, `.stats`) rather than `(*(*mdb).…)`.
-    let mdb: &mut MdbHandle = &mut *mdb;
+unsafe fn _mdb_read_pg(mdb: &mut MdbHandle, alt: bool, pg: u64) -> isize {
+    // `fmt`/`f`/`stats` are reached through raw-pointer fields of `mdb`, so
+    // binding them does NOT borrow `mdb` itself — leaving us free to take a
+    // `&mut` to the destination page buffer (`mdb.pg_buf`/`alt_pg_buf`) below.
     let fmt: &MdbFormatConstants = &*mdb.fmt;
-    let f: &MdbFile = &*mdb.f;
     let pg_size = fmt.pg_size as u64;
-    let offset: u64 = (pg as u64) * pg_size;
-    let stream: &mut MdbStream = &mut *f.stream;
+    let offset: u64 = pg * pg_size;
+    let db_key = (*mdb.f).db_key;
+    let stream: &mut MdbStream = &mut *(*mdb.f).stream;
 
     let end_pos = match stream.seek(SeekFrom::End(0)) {
         Ok(p) => p,
@@ -391,7 +389,12 @@ unsafe fn _mdb_read_pg(mdb: &mut MdbHandle, pg_buf: *mut c_void, pg: u64) -> isi
         eprintln!("Unable to seek to page {}", pg);
         return 0;
     }
-    let buf_slice = std::slice::from_raw_parts_mut(pg_buf as *mut u8, pg_size as usize);
+    // Pick the destination buffer by field (no aliased raw pointer needed).
+    let buf_slice: &mut [u8] = if alt {
+        &mut mdb.alt_pg_buf[..]
+    } else {
+        &mut mdb.pg_buf[..]
+    };
     // `fread` returns the number of bytes actually read (short read at EOF is
     // NOT an error in C; same here). Loop to fill as much as possible.
     let mut total: usize = 0;
@@ -405,17 +408,16 @@ unsafe fn _mdb_read_pg(mdb: &mut MdbHandle, pg_buf: *mut c_void, pg: u64) -> isi
             }
         }
     }
-    let len = total;
     // Zero-pad any tail beyond the short read, matching the C version.
-    for b in &mut buf_slice[len..] {
+    for b in &mut buf_slice[total..] {
         *b = 0;
     }
     /*
      * unencrypt the page if necessary.
      * it might make sense to cache the unencrypted data blocks?
      */
-    if pg != 0 && f.db_key != 0 {
-        let tmp_key_i: u32 = f.db_key ^ (pg as u32);
+    if pg != 0 && db_key != 0 {
+        let tmp_key_i: u32 = db_key ^ (pg as u32);
         let mut tmp_key: [u8; 4] = [
             (tmp_key_i & 0xFF) as u8,
             ((tmp_key_i >> 8) & 0xFF) as u8,
@@ -425,8 +427,8 @@ unsafe fn _mdb_read_pg(mdb: &mut MdbHandle, pg_buf: *mut c_void, pg: u64) -> isi
         mdbi_rc4(
             tmp_key.as_mut_ptr(),
             tmp_key.len() as u32,
-            pg_buf as *mut u8,
-            fmt.pg_size as u32,
+            buf_slice.as_mut_ptr(),
+            pg_size as u32,
         );
     }
 

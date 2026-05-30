@@ -91,7 +91,7 @@ fn test_mdb_buffer_dump_format() {
 
     let mut out_buf: Vec<u8> = Vec::new();
     unsafe {
-        mdb_buffer_dump(&mut out_buf, buf.as_ptr() as *const c_void, 0, buf.len());
+        mdb_buffer_dump(&mut out_buf, &buf, 0, buf.len());
     }
     let out = String::from_utf8_lossy(&out_buf).into_owned();
 

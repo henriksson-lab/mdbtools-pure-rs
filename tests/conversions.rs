@@ -193,7 +193,7 @@ fn test_uuid_formats() {
         //   {%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X...%02X}
         // i.e. groups of 4-2-2 then the remaining 8 bytes WITHOUT a separating
         // hyphen (4-2-2-8), so there are only 3 hyphens, not 4.
-        let braces = col_str(mdb_uuid_to_string(buf.as_ptr() as *const c_void, 0));
+        let braces = col_str(mdb_uuid_to_string(&buf, 0));
         eprintln!("braces  = {braces}");
         assert_eq!(braces, "{03020100-0504-0706-08090A0B0C0D0E0F}");
         assert_eq!(braces.len(), 37); // 32 hex + 3 hyphens + 2 braces
@@ -201,7 +201,7 @@ fn test_uuid_formats() {
 
         // Explicit braces format must match the default.
         let braces2 = col_str(mdb_uuid_to_string_fmt(
-            buf.as_ptr() as *const c_void,
+            &buf,
             0,
             MdbUuidFormat::MDB_BRACES_4_2_2_8,
         ));
@@ -209,7 +209,7 @@ fn test_uuid_formats() {
 
         // No-braces, 4-2-2-2-6 grouping.
         let nobraces = col_str(mdb_uuid_to_string_fmt(
-            buf.as_ptr() as *const c_void,
+            &buf,
             0,
             MdbUuidFormat::MDB_NOBRACES_4_2_2_2_6,
         ));
@@ -241,7 +241,7 @@ fn test_uuid_formats() {
             0x0E, 0x0F,
         ];
         let off = col_str(mdb_uuid_to_string_fmt(
-            buf2.as_ptr() as *const c_void,
+            &buf2,
             2,
             MdbUuidFormat::MDB_NOBRACES_4_2_2_2_6,
         ));

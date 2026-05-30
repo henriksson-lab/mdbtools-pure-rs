@@ -318,7 +318,7 @@ unsafe fn convert_field(
             }
             let size = mdb_col_fixed_size(&*col.raw);
             let mut bytes = vec![0u8; size as usize];
-            mdb_put_int16(bytes.as_mut_ptr().cast::<c_void>(), 0, int_value as u32);
+            mdb_put_int16(&mut bytes, 0, int_value as u32);
             row.push_value(field_idx, bytes, size);
         }
         MDB_LONGINT => {
@@ -330,7 +330,7 @@ unsafe fn convert_field(
             }
             let size = mdb_col_fixed_size(&*col.raw);
             let mut bytes = vec![0u8; size as usize];
-            mdb_put_int32(bytes.as_mut_ptr().cast::<c_void>(), 0, int_value as u32);
+            mdb_put_int32(&mut bytes, 0, int_value as u32);
             row.push_value(field_idx, bytes, size);
         }
         MDB_BOOL => {

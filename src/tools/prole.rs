@@ -83,7 +83,7 @@ unsafe fn dump_ole(table: &mut MdbTableDef, colname: &[u8], sargname: Option<&[u
     mdb_rewind_table(&mut *table);
     let mut out = std::io::stdout().lock();
     while mdb_fetch_row(&mut *table) != 0 {
-        mdb_buffer_dump(&mut out, ole_data.as_c_void(), 0, len as usize);
+        mdb_buffer_dump(&mut out, std::slice::from_raw_parts(ole_data.as_c_void() as *const u8, len as usize), 0, len as usize);
         let _ = out.write_all(b"---\n");
     }
 }

@@ -1,26 +1,23 @@
 //! Translation of `src/libmdb/dump.c`
 
 use std::io::Write;
-use std::os::raw::{c_char, c_void};
 
 /// void mdb_buffer_dump(const void* buf, off_t start, size_t len)
 ///
 /// Translated from the C `dump.c`. The original wrote to `stdout` via
 /// `fprintf`. We accept any `std::io::Write` to keep the library output
 /// redirectable from Rust callers (tests use a `Vec<u8>` writer).
-pub unsafe fn mdb_buffer_dump(
+pub fn mdb_buffer_dump(
     outfile: &mut dyn Write,
-    buf: *const c_void,
+    buf: &[u8],
     start: usize,
     len: usize,
 ) {
     let mut asc: [u8; 20] = [0; 20];
     let mut k = 0usize;
-    // SAFETY: caller passes `buf[start..start+len]` as valid bytes.
-    let bytes = std::slice::from_raw_parts((buf as *const u8).add(start), len);
 
     for j in 0..len {
-        let c: u8 = bytes[j];
+        let c: u8 = buf[start + j];
         if k == 0 {
             // C: fprintf(stdout, "%04" PRIu64 "x  ", (uint64_t)(start+j));
             //
@@ -64,7 +61,7 @@ fn cstr_from_buf(asc: &[u8]) -> String {
 /// Convenience wrapper: dump to the process stdout. Matches the historical
 /// 3-arg signature so internal debug-path callers in other libmdb files do
 /// not need to plumb a writer through.
-pub unsafe fn mdb_buffer_dump_stdout(buf: *const c_void, start: usize, len: usize) {
+pub fn mdb_buffer_dump_stdout(buf: &[u8], start: usize, len: usize) {
     let stdout = std::io::stdout();
     let mut lock = stdout.lock();
     mdb_buffer_dump(&mut lock, buf, start, len);

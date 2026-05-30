@@ -109,7 +109,7 @@ pub fn run(args: Args) -> i32 {
             let mut size: usize = 0;
             let kkd = GPtr::from_raw(mdb_ole_read_full(&mut *mdb, &mut *prop_col, &mut size));
             if size != 0 {
-                dump_kkd(&mut *mdb, kkd.as_ptr(), size);
+                dump_kkd(&mut *mdb, std::slice::from_raw_parts(kkd.as_ptr() as *const u8, size), size);
             } else {
                 println!("No properties.");
             }
@@ -125,8 +125,8 @@ pub fn run(args: Args) -> i32 {
 }
 
 /// void dump_kkd(MdbHandle *mdb, void *kkd, size_t len)
-unsafe fn dump_kkd(mdb: &mut MdbHandle, kkd: *mut c_void, len: usize) {
-    let aprops = mdb_kkd_to_props(&mut *mdb, kkd, len);
+unsafe fn dump_kkd(mdb: &mut MdbHandle, kkd: &[u8], len: usize) {
+    let aprops = mdb_kkd_to_props(&mut *mdb, kkd.as_ptr() as *mut c_void, len);
     if aprops.is_empty() {
         return;
     }

@@ -221,11 +221,11 @@ fn test_free_map_walk() {
     unsafe {
         let (mdb, table) = open_table("Customers");
 
-        let map = (*table).free_usage_map;
+        let map: &[u8] = &(*table).free_usage_map;
         let map_sz = (*table).freemap_sz;
-        assert!(!map.is_null(), "free_usage_map not populated");
+        assert!(!map.is_empty(), "free_usage_map not populated");
         assert!(map_sz > 0, "freemap_sz is zero");
-        let map_type = *map.add(0);
+        let map_type = map[0];
         eprintln!("Customers free map: type={map_type}, sz={map_sz}");
         // mdb_map_find_next only understands map types 0 and 1.
         assert!(

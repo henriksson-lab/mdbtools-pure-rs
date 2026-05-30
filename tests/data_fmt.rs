@@ -475,15 +475,17 @@ fn test_find_pg_row_in_page() {
             eprintln!("Photo blob is inline; skipping pg_row resolution");
         } else {
             let pg_row = mdb_get_int32(ole_desc, 4) as c_int;
-            let mut buf: *mut c_void = std::ptr::null_mut();
             let mut off: c_int = 0;
             let mut len: usize = 0;
-            let rc = mdb_find_pg_row(&mut *mdb, pg_row, &mut buf, &mut off, &mut len);
+            let rc = mdb_find_pg_row(&mut *mdb, pg_row, &mut off, &mut len);
             eprintln!(
                 "find_pg_row(pg_row={pg_row:#x}) -> rc={rc} off={off} len={len} pg_size={pg_size}"
             );
             assert_eq!(rc, 0, "mdb_find_pg_row failed on a real blob pointer");
-            assert!(!buf.is_null(), "find_pg_row returned NULL buffer");
+            assert!(
+                !(*mdb).alt_pg_buf.is_empty(),
+                "find_pg_row left an empty page buffer"
+            );
             assert!(
                 off >= 0 && off < pg_size,
                 "offset {off} out of page [0,{pg_size})"

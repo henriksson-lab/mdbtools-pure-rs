@@ -38,7 +38,7 @@ unsafe fn mdb_read_props_list(
             let mut lock = stdout.lock();
             mdb_buffer_dump(
                 &mut lock,
-                kkd as *const c_void,
+                std::slice::from_raw_parts(kkd as *const u8, len as usize),
                 (pos - 2) as usize,
                 (record_len + 2) as usize,
             );
@@ -157,7 +157,7 @@ unsafe fn mdb_read_props(
             );
             let stdout = std::io::stdout();
             let mut lock = stdout.lock();
-            mdb_buffer_dump(&mut lock, raw_value.as_ptr() as *const c_void, 0, dsize);
+            mdb_buffer_dump(&mut lock, raw_value, 0, dsize);
         }
         if dtype == MDB_MEMO {
             dtype = MDB_TEXT;
@@ -238,7 +238,7 @@ pub unsafe fn mdb_kkd_to_props(
         eprintln!("Unrecognized format.");
         let stdout = std::io::stdout();
         let mut lock = stdout.lock();
-        mdb_buffer_dump(&mut lock, buffer, 0, len);
+        mdb_buffer_dump(&mut lock, std::slice::from_raw_parts(buffer as *const u8, len as usize), 0, len);
         return Vec::new();
     }
 

@@ -29,17 +29,20 @@ fn mdb_is_relational_op(x: i32) -> bool {
     )
 }
 
-/// Walk an sarg tree, calling `func` for each node until it requests pruning.
-pub unsafe fn mdb_sql_walk_tree(node: &mut MdbSargNode, func: MdbSargTreeFunc, data: *mut c_void) {
-    if (func.unwrap())(node, data) != 0 {
+/// Walk an sarg tree, calling `func` for each node until it requests pruning
+/// (returns non-zero). `func` is an idiomatic Rust closure — the former
+/// `void *data` userdata is captured by the closure instead.
+pub unsafe fn mdb_sql_walk_tree(node: &mut MdbSargNode, func: &mut dyn FnMut(&mut MdbSargNode) -> i32) {
+    if func(node) != 0 {
         return;
     }
-    let node_ref = &*node;
-    if !node_ref.left.is_null() {
-        mdb_sql_walk_tree(&mut *node_ref.left, func, data);
+    let left = node.left;
+    let right = node.right;
+    if !left.is_null() {
+        mdb_sql_walk_tree(&mut *left, &mut *func);
     }
-    if !node_ref.right.is_null() {
-        mdb_sql_walk_tree(&mut *node_ref.right, func, data);
+    if !right.is_null() {
+        mdb_sql_walk_tree(&mut *right, &mut *func);
     }
 }
 
@@ -122,7 +125,7 @@ pub unsafe fn mdb_test_double(op: i32, vd: c_double, d: c_double) -> i32 {
 }
 
 /// Mark indexable sargs in an sarg tree.
-pub unsafe fn mdb_find_indexable_sargs(node: &mut MdbSargNode, _data: *mut c_void) -> i32 {
+pub unsafe fn mdb_find_indexable_sargs(node: &mut MdbSargNode) -> i32 {
     let mut sarg = MdbSarg::default();
     let node = &*node;
 
