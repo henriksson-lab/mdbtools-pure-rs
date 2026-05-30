@@ -144,10 +144,6 @@ pub unsafe fn g_malloc0(len: usize) -> *mut c_void {
     rust_alloc_zeroed(len) as *mut c_void
 }
 #[inline]
-pub unsafe fn g_new<T>() -> *mut T {
-    g_malloc(std::mem::size_of::<T>()) as *mut T
-}
-#[inline]
 pub unsafe fn g_new0<T>() -> *mut T {
     g_malloc0(std::mem::size_of::<T>()) as *mut T
 }
@@ -277,11 +273,6 @@ pub unsafe fn g_memdup(src: *const c_void, len: usize) -> *mut c_void {
     let dst = rust_alloc(len) as *mut c_void;
     std::ptr::copy_nonoverlapping(src as *const u8, dst as *mut u8, len);
     dst
-}
-pub unsafe fn g_str_equal(str1: *const c_void, str2: *const c_void) -> i32 {
-    let a = c_str_bytes(str1 as *const c_char);
-    let b = c_str_bytes(str2 as *const c_char);
-    (a == b) as i32
 }
 // max_tokens not yet implemented
 pub unsafe fn g_strsplit(

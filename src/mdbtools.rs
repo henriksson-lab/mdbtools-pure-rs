@@ -776,15 +776,6 @@ impl std::io::Seek for MdbStream {
 /* buffers (saves callers from `CStr::from_ptr(self.X.as_ptr())`)      */
 /* ------------------------------------------------------------------ */
 
-/// Helper: a `[u8; N]` field is a NUL-terminated string up to N bytes.
-/// Slice up to (and not including) the NUL terminator. No UTF-8 assumption —
-/// the bytes are returned verbatim (Access stores codepage/UCS-2-derived data).
-#[inline]
-fn cbuf_bytes<const N: usize>(buf: &[u8; N]) -> &[u8] {
-    let end = buf.iter().position(|&b| b == 0).unwrap_or(N);
-    &buf[..end]
-}
-
 /// Helper: same buffer as a borrowed `&CStr` (kept for the legacy `name()`
 /// accessors). Built directly from the byte buffer — no `CStr::from_ptr`.
 #[inline]

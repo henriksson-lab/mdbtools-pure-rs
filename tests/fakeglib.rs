@@ -111,14 +111,3 @@ fn test_g_memdup() {
         g_free(copy as *mut c_void);
     }
 }
-
-#[test]
-fn test_g_str_equal() {
-    unsafe {
-        let a = b"same\0".as_ptr() as *const c_void;
-        let b = b"same\0".as_ptr() as *const c_void;
-        let c = b"diff\0".as_ptr() as *const c_void;
-        assert_eq!(g_str_equal(a, b), TRUE, "equal strings");
-        assert_eq!(g_str_equal(a, c), FALSE, "different strings");
-    }
-}

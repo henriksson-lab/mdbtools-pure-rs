@@ -17,10 +17,6 @@ impl<T> GPtr<T> {
     pub(super) fn as_ptr(&self) -> *mut T {
         self.0
     }
-
-    pub(super) fn as_mut_raw(&mut self) -> *mut *mut T {
-        &mut self.0
-    }
 }
 
 impl<T> Drop for GPtr<T> {
@@ -283,43 +279,4 @@ pub(super) unsafe fn write_cstr(w: &mut dyn Write, p: *const c_char) {
         return;
     }
     let _ = w.write_all(c_str_bytes(p));
-}
-
-pub(super) struct StrtokState {
-    next: *mut c_char,
-}
-
-impl StrtokState {
-    pub(super) fn new() -> Self {
-        Self {
-            next: std::ptr::null_mut(),
-        }
-    }
-
-    /// Destructive tokenizer for C-string buffers. `delims` is a set of
-    /// delimiter bytes; matched delimiters are replaced with NUL.
-    pub(super) unsafe fn next(&mut self, s: Option<*mut c_char>, delims: &[u8]) -> *mut c_char {
-        let mut p = s.unwrap_or(self.next);
-        if p.is_null() {
-            return std::ptr::null_mut();
-        }
-        while *p != 0 && delims.contains(&(*p as u8)) {
-            p = p.add(1);
-        }
-        if *p == 0 {
-            self.next = std::ptr::null_mut();
-            return std::ptr::null_mut();
-        }
-        let start = p;
-        while *p != 0 && !delims.contains(&(*p as u8)) {
-            p = p.add(1);
-        }
-        if *p == 0 {
-            self.next = std::ptr::null_mut();
-        } else {
-            *p = 0;
-            self.next = p.add(1);
-        }
-        start
-    }
 }
