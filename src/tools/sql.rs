@@ -290,8 +290,8 @@ unsafe fn sql_columns(sql: &MdbSQL) -> Vec<*mut MdbSQLColumn> {
         .collect()
 }
 
-unsafe fn sql_bound_values(sql: &MdbSQL) -> std::vec::IntoIter<*mut c_char> {
-    (&(*sql).bound_values).clone().into_iter()
+unsafe fn sql_bound_values<'a>(sql: &'a MdbSQL) -> impl Iterator<Item = &'a [u8]> {
+    (*sql).bound_values.iter().map(|&p| cstr_bytes(p))
 }
 
 /// void dump_results(FILE *out, MdbSQL *sql, char *delimiter)
@@ -327,7 +327,7 @@ unsafe fn dump_results(
             if idx != 0 {
                 let _ = out.write_all(&delim_bytes);
             }
-            let _ = out.write_all(cstr_bytes(v));
+            let _ = out.write_all(v);
         }
         let _ = out.write_all(b"\n");
         let _ = out.flush();
@@ -380,7 +380,7 @@ unsafe fn dump_results_pp(out: &mut dyn Write, sql: &mut MdbSQL, options: &SqlOu
     while mdb_sql_fetch_row(&mut *sql, &mut *cur_table) != 0 {
         for (j, (&sqlcol, value)) in columns.iter().zip(sql_bound_values(&*sql)).enumerate() {
             let sqlcol_ref: &MdbSQLColumn = &*sqlcol;
-            print_value_bytes(out, cstr_bytes(value), sqlcol_ref.disp_size, (j == 0) as i32);
+            print_value_bytes(out, value, sqlcol_ref.disp_size, (j == 0) as i32);
         }
         let _ = out.write_all(b"\n");
         let _ = out.flush();

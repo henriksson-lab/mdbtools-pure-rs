@@ -324,33 +324,6 @@ pub unsafe fn g_strfreev(dir: *mut *mut c_char) {
     }
     rust_free(dir as *mut u8);
 }
-/// Variadic in C (`g_strconcat(first, ...)`, NULL-terminated). The variadic
-/// tail is not representable on stable Rust; callers should pass the remaining
-/// strings via `varargs` (NULL-terminated slice of C string pointers).
-pub unsafe fn g_strconcat(first: *const c_char, varargs: &[*const c_char]) -> *mut c_char {
-    let first_bytes = c_str_bytes(first);
-    let mut len = first_bytes.len();
-
-    for &arg in varargs.iter().take_while(|a| !a.is_null()) {
-        len += c_str_bytes(arg).len();
-    }
-
-    let ret = rust_alloc(len + 1) as *mut c_char;
-
-    // Copy `first`
-    std::ptr::copy_nonoverlapping(first_bytes.as_ptr(), ret as *mut u8, first_bytes.len());
-    let mut pos = ret.add(first_bytes.len());
-
-    for &arg in varargs.iter().take_while(|a| !a.is_null()) {
-        let abytes = c_str_bytes(arg);
-        std::ptr::copy_nonoverlapping(abytes.as_ptr(), pos as *mut u8, abytes.len());
-        pos = pos.add(abytes.len());
-    }
-
-    *ret.add(len) = 0;
-
-    ret
-}
 pub unsafe fn g_strdup(src: *const c_char) -> *mut c_char {
     r_strdup_bytes(c_str_bytes(src))
 }

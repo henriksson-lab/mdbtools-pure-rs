@@ -52,7 +52,7 @@ unsafe fn run_query(sql: *mut MdbSQL, query: &str) -> (Vec<String>, Vec<Vec<Stri
     assert!(
         res.is_some(),
         "query failed: `{query}` err=`{}`",
-        cstr(mdb_sql_last_error(&mut *sql))
+        String::from_utf8_lossy(mdb_sql_last_error(&mut *sql)).into_owned()
     );
 
     let ncols = (*sql).num_columns;
@@ -173,7 +173,7 @@ fn test_top_and_limit_conflict_reports_error() {
             0,
             "TOP+LIMIT should record an error"
         );
-        let msg = cstr(mdb_sql_last_error(&mut *sql));
+        let msg = String::from_utf8_lossy(mdb_sql_last_error(&mut *sql)).into_owned();
         assert!(
             msg.contains("TOP and LIMIT"),
             "unexpected error message: `{msg}`"

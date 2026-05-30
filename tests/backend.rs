@@ -238,11 +238,6 @@ unsafe fn capture_print_col(
     let mut buf: Vec<c_char> = col_val.iter().map(|&b| b as c_char).collect();
     buf.push(0);
 
-    let esc_ptr = match escape_char {
-        Some(e) => e.as_ptr() as *mut c_char,
-        None => std::ptr::null_mut(),
-    };
-
     let mut out: Vec<u8> = Vec::new();
     mdb_print_col(
         &mut out,
@@ -250,8 +245,8 @@ unsafe fn capture_print_col(
         quote_text,
         col_type,
         bin_len,
-        quote_char.as_ptr() as *mut c_char,
-        esc_ptr,
+        quote_char.to_bytes(),
+        escape_char.map(|e| e.to_bytes()),
         flags,
     );
     out

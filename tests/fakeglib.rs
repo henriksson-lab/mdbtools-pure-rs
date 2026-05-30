@@ -69,27 +69,6 @@ fn test_g_strdup() {
 }
 
 #[test]
-fn test_g_strconcat() {
-    unsafe {
-        let first = b"foo\0".as_ptr() as *const c_char;
-        // NULL-terminated slice of the remaining args
-        let rest = [
-            b"bar\0".as_ptr() as *const c_char,
-            b"baz\0".as_ptr() as *const c_char,
-            std::ptr::null(),
-        ];
-        let cat = g_strconcat(first, &rest);
-        assert_eq!(rstr(cat), "foobarbaz");
-        g_free(cat as *mut c_void);
-
-        // empty tail (immediate NULL) -> just the first
-        let only = g_strconcat(first, &[std::ptr::null()]);
-        assert_eq!(rstr(only), "foo");
-        g_free(only as *mut c_void);
-    }
-}
-
-#[test]
 fn test_g_strsplit() {
     unsafe {
         let haystack = b"a,bb,ccc\0".as_ptr() as *const c_char;

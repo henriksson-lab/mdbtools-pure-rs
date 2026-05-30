@@ -382,7 +382,7 @@ unsafe fn run_query(sql: *mut MdbSQL, query: &str) -> (Vec<String>, Vec<Vec<Stri
     assert!(
         res.is_some(),
         "query failed: `{query}` err=`{}`",
-        cstr(mdb_sql_last_error(&mut *sql))
+        String::from_utf8_lossy(mdb_sql_last_error(&mut *sql)).into_owned()
     );
 
     let ncols = (*sql).num_columns;

@@ -252,7 +252,7 @@ fn test_sql_list_tables() {
         assert!(
             res.is_some(),
             "list tables failed: {}",
-            cstr(mdb_sql_last_error(&mut *sql))
+            String::from_utf8_lossy(mdb_sql_last_error(&mut *sql)).into_owned()
         );
 
         // Single synthetic column named "Tables".
@@ -302,7 +302,7 @@ fn test_sql_describe_table() {
         assert!(
             res.is_some(),
             "describe table failed: {}",
-            cstr(mdb_sql_last_error(&mut *sql))
+            String::from_utf8_lossy(mdb_sql_last_error(&mut *sql)).into_owned()
         );
 
         // Three synthetic columns.

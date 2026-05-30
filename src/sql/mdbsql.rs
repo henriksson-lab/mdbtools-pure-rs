@@ -200,8 +200,10 @@ pub fn mdb_sql_has_error(sql: &MdbSQL) -> i32 {
 }
 
 /// #define mdb_sql_last_error(sql) ((sql)->error_msg)
-pub fn mdb_sql_last_error(sql: &mut MdbSQL) -> *mut c_char {
-    sql.error_msg.as_mut_ptr() as *mut c_char
+pub fn mdb_sql_last_error(sql: &mut MdbSQL) -> &[u8] {
+    let buf = &sql.error_msg[..];
+    let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    &buf[..len]
 }
 
 /// int yyparse (struct sql_context*)

@@ -168,8 +168,8 @@ unsafe fn format_value(
     length: usize,
     quote_text: i32,
     col_type: i32,
-    escape_char: *mut c_char,
-    quote_char: *mut c_char,
+    escape_char: Option<&[u8]>,
+    quote_char: &[u8],
     bin_mode: i32,
     export_flags: i32,
     backend_name: &[u8],
@@ -185,7 +185,7 @@ unsafe fn format_value(
             quote_text,
             col_type,
             length as i32,
-            c"'".as_ptr().cast_mut(),
+            b"'",
             escape_char,
             bin_mode | export_flags,
         );
@@ -200,7 +200,7 @@ unsafe fn format_value(
             quote_text,
             col_type,
             length as i32,
-            c"".as_ptr().cast_mut(),
+            b"",
             escape_char,
             bin_mode | export_flags,
         );
@@ -215,7 +215,7 @@ unsafe fn format_value(
             quote_text,
             col_type,
             length as i32,
-            c"'".as_ptr().cast_mut(),
+            b"'",
             escape_char,
             bin_mode | export_flags,
         );
@@ -267,8 +267,8 @@ pub fn run(args: Args) -> i32 {
 
         let delimiter = cstring_ptr_or_null(&delimiter_storage);
         let row_delimiter = cstring_ptr_or_null(&row_delimiter_storage);
-        let quote_char = cstring_ptr_or_null(&quote_char_storage);
-        let escape_char = cstring_ptr_or_null(&escape_char_storage);
+        let quote_char: &[u8] = quote_char_storage.as_ref().map_or(b"" as &[u8], |c| c.to_bytes());
+        let escape_char: Option<&[u8]> = escape_char_storage.as_ref().map(|c| c.to_bytes());
         let namespace = cstring_ptr_or_null(&namespace_storage);
         let null_text = cstring_ptr_or_null(&null_text_storage);
         // header_row defaults to 1; --no-header (REVERSE flag) clears it.

@@ -1370,8 +1370,7 @@ unsafe fn mdb_get_index_name(
     backend: i32,
     table: &mut MdbTableDef,
     idx: &mut MdbIndex,
-) -> *mut c_char {
-    let index_name: *mut c_char;
+) -> Vec<u8> {
     let idx_ref = &*idx;
 
     match backend {
@@ -1379,30 +1378,20 @@ unsafe fn mdb_get_index_name(
             // appending table name to index often makes it too long for mysql
             if idx_ref.index_type == 1 {
                 // for mysql name of primary key is not used
-                index_name = g_strdup(c"_pkey".as_ptr());
+                b"_pkey".to_vec()
             } else {
-                index_name = g_strdup(idx_ref.name().as_ptr());
+                idx_ref.name().to_bytes().to_vec()
             }
         }
         _ => {
             let t = &*table;
             if idx_ref.index_type == 1 {
-                index_name = g_strconcat(t.name().as_ptr(), &[c"_pkey".as_ptr(), ptr::null()]);
+                [t.name().to_bytes(), b"_pkey"].concat()
             } else {
-                index_name = g_strconcat(
-                    t.name().as_ptr(),
-                    &[
-                        c"_".as_ptr(),
-                        idx_ref.name().as_ptr(),
-                        c"_idx".as_ptr(),
-                        ptr::null(),
-                    ],
-                );
+                [t.name().to_bytes(), b"_", idx_ref.name().to_bytes(), b"_idx"].concat()
             }
         }
     }
-
-    index_name
 }
 
 /// static void mdb_print_pk_if_sqlite(FILE *outfile, MdbTableDef *table)
@@ -1500,8 +1489,8 @@ unsafe fn mdb_print_indexes(
         let index_name = mdb_get_index_name(backend, table, &mut *idx);
         let quoted_name = match backend {
             // PostgreSQL index/constraint names are never namespaced in DDL.
-            x if x == MDB_BACKEND_POSTGRES => quote_schema_name(None, c_str_bytes(index_name)),
-            _ => quote_schema_name(ns, c_str_bytes(index_name)),
+            x if x == MDB_BACKEND_POSTGRES => quote_schema_name(None, &index_name),
+            _ => quote_schema_name(ns, &index_name),
         };
         let quoted_name = mdb_normalise_and_replace(&mut *mdb, quoted_name);
         if idx_ref.num_keys == 0 {
@@ -1511,7 +1500,6 @@ unsafe fn mdb_print_indexes(
                 "-- WARNING: found no keys for index {} - ignored",
                 qn
             );
-            g_free(index_name as *mut c_void);
             continue;
         }
         if idx_ref.index_type == 1 {
@@ -1557,7 +1545,6 @@ unsafe fn mdb_print_indexes(
                 _ => {}
             }
         }
-        g_free(index_name as *mut c_void);
 
         for j in 0..idx_ref.num_keys {
             if j != 0 {
@@ -2161,29 +2148,23 @@ pub unsafe fn mdb_print_col(
     quote_text: i32,
     col_type: i32,
     mut bin_len: i32,
-    quote_char: *mut c_char,
-    mut escape_char: *mut c_char,
+    quote_char: &[u8],
+    escape_char: Option<&[u8]>,
     flags: i32,
 ) {
     /* quote_text: Don't quote if 0. */
-    let quote_len = c_str_bytes(quote_char).len(); /* multibyte */
+    let quote_len = quote_char.len(); /* multibyte */
 
-    let orig_escape_len = if !escape_char.is_null() {
-        c_str_bytes(escape_char).len()
-    } else {
-        0
-    };
+    let orig_escape_len = escape_char.map_or(0, |e| e.len());
     let quoting = quote_text != 0 && is_quote_type(col_type);
     let bin_mode = flags & MDB_BINEXPORT_MASK;
     let escape_cr_lf = (flags & MDB_EXPORT_ESCAPE_CONTROL_CHARS) != 0;
 
     /* double the quote char if no escape char passed */
-    if escape_char.is_null() {
-        escape_char = quote_char;
-    }
+    let escape_char: &[u8] = escape_char.unwrap_or(quote_char);
 
     if quoting {
-        write_cstr(outfile, c_str_bytes(quote_char));
+        write_cstr(outfile, quote_char);
     }
 
     loop {
@@ -2213,21 +2194,17 @@ pub unsafe fn mdb_print_col(
             let _ = write!(outfile, "{:02X}", v as i32);
         } else if quoting
             && quote_len != 0
-            && cstr_eq_n(c_str_bytes(col_val), c_str_bytes(quote_char), quote_len)
+            && cstr_eq_n(c_str_bytes(col_val), quote_char, quote_len)
         {
-            write_cstr(outfile, c_str_bytes(escape_char));
-            write_cstr(outfile, c_str_bytes(quote_char));
+            write_cstr(outfile, escape_char);
+            write_cstr(outfile, quote_char);
             col_val = col_val.add(quote_len);
         } else if quoting
             && orig_escape_len != 0
-            && cstr_eq_n(
-                c_str_bytes(col_val),
-                c_str_bytes(escape_char),
-                orig_escape_len,
-            )
+            && cstr_eq_n(c_str_bytes(col_val), escape_char, orig_escape_len)
         {
-            write_cstr(outfile, c_str_bytes(escape_char));
-            write_cstr(outfile, c_str_bytes(escape_char));
+            write_cstr(outfile, escape_char);
+            write_cstr(outfile, escape_char);
             col_val = col_val.add(orig_escape_len);
         } else if escape_cr_lf && is_quote_type(col_type) && *col_val == b'\r' as c_char {
             col_val = col_val.add(1);
@@ -2248,7 +2225,7 @@ pub unsafe fn mdb_print_col(
         }
     }
     if quoting {
-        write_cstr(outfile, c_str_bytes(quote_char));
+        write_cstr(outfile, quote_char);
     }
 }
 

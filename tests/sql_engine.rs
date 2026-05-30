@@ -173,7 +173,7 @@ fn test_eval_expr_mixed_is_error() {
             0,
             "mixed comparison should set error"
         );
-        let msg = cstr(mdb_sql_last_error(&mut *sql));
+        let msg = String::from_utf8_lossy(mdb_sql_last_error(&mut *sql)).into_owned();
         assert!(
             msg.contains("strings and numbers"),
             "unexpected error message: `{msg}`"
@@ -237,7 +237,7 @@ fn test_strptime_unquoted_is_error() {
         let res = mdb_sql_strptime_bytes(&mut *sql, data.to_bytes(), fmt.to_bytes());
         assert!(res.is_none(), "unquoted data should fail");
         assert_ne!(mdb_sql_has_error(&*sql), 0, "error state should be set");
-        let msg = cstr(mdb_sql_last_error(&mut *sql));
+        let msg = String::from_utf8_lossy(mdb_sql_last_error(&mut *sql)).into_owned();
         assert!(
             msg.contains("must be a string"),
             "unexpected error: `{msg}`"
@@ -338,7 +338,7 @@ fn test_programmatic_build_all_columns() {
             mdb_sql_has_error(&*sql),
             0,
             "select should not error: {}",
-            cstr(mdb_sql_last_error(&mut *sql))
+            String::from_utf8_lossy(mdb_sql_last_error(&mut *sql)).into_owned()
         );
         assert!((*sql).cur_table.is_some(), "cur_table should be set");
 
@@ -384,7 +384,7 @@ fn test_programmatic_build_specific_columns() {
             mdb_sql_has_error(&*sql),
             0,
             "select error: {}",
-            cstr(mdb_sql_last_error(&mut *sql))
+            String::from_utf8_lossy(mdb_sql_last_error(&mut *sql)).into_owned()
         );
         assert_eq!((*sql).num_columns, 2);
 
@@ -496,7 +496,7 @@ fn test_error_state_nonexistent_column() {
             0,
             "selecting a bad column should set error"
         );
-        let msg = cstr(mdb_sql_last_error(&mut *sql));
+        let msg = String::from_utf8_lossy(mdb_sql_last_error(&mut *sql)).into_owned();
         assert!(
             msg.contains("NoSuchColumn") || msg.contains("not found"),
             "error message should mention the column: `{msg}`"
@@ -544,7 +544,7 @@ fn test_error_state_nonexistent_table() {
             0,
             "selecting from a bad table should set error"
         );
-        let msg = cstr(mdb_sql_last_error(&mut *sql));
+        let msg = String::from_utf8_lossy(mdb_sql_last_error(&mut *sql)).into_owned();
         assert!(
             msg.contains("NoSuchTable") || msg.contains("not a table"),
             "error message should mention the table: `{msg}`"
