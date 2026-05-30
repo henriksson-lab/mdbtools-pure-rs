@@ -1386,7 +1386,7 @@ pub unsafe fn mdb_col_to_string(
         }
         x if x == MDB_BINARY => {
             if size < 0 {
-                text = g_strdup(c"".as_ptr());
+                return Vec::new();
             } else {
                 text = g_malloc((size + 1) as usize) as *mut c_char;
                 std::ptr::copy_nonoverlapping(
@@ -1399,7 +1399,7 @@ pub unsafe fn mdb_col_to_string(
         }
         x if x == MDB_TEXT => {
             if size < 0 {
-                text = g_strdup(c"".as_ptr());
+                return Vec::new();
             } else {
                 let bind_size = (*mdb).bind_size;
                 text = g_malloc(bind_size) as *mut c_char;
@@ -1431,7 +1431,7 @@ pub unsafe fn mdb_col_to_string(
                 "Warning: mdb_col_to_string called on unsupported data type {}.",
                 datatype
             );
-            text = g_strdup(c"".as_ptr());
+            return Vec::new();
         }
     }
     take_cstr_to_vec(text)

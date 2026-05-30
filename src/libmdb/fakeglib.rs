@@ -354,30 +354,6 @@ pub unsafe fn g_strconcat(first: *const c_char, varargs: &[*const c_char]) -> *m
 pub unsafe fn g_strdup(src: *const c_char) -> *mut c_char {
     r_strdup_bytes(c_str_bytes(src))
 }
-pub unsafe fn g_strdelimit(
-    string: *mut c_char,
-    delimiters: *const c_char,
-    new_delimiter: c_char,
-) -> *mut c_char {
-    let orig = string;
-    // G_STR_DELIMITERS as the default set, matching GLib's behaviour when
-    // `delimiters` is NULL.
-    const DEFAULT_DELIMS: &[u8] = b"_-|> <.";
-    let delims: &[u8] = if delimiters.is_null() {
-        DEFAULT_DELIMS
-    } else {
-        c_str_bytes(delimiters)
-    };
-    let mut p = string;
-    while *p != 0 {
-        if delims.contains(&(*p as u8)) {
-            *p = new_delimiter;
-        }
-        p = p.add(1);
-    }
-
-    orig
-}
 /* ------------------------------------------------------------------ */
 /* GString                                                             */
 /* ------------------------------------------------------------------ */

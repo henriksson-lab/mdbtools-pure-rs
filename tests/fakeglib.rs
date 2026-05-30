@@ -8,14 +8,6 @@ use mdbtools::libmdb::fakeglib::*;
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_void};
 
-/// Helper: build an owned C string and leak it as a `*mut c_char`. The caller
-/// must free it with libc::free (it is allocated via CString -> into_raw is
-/// NOT libc-free-compatible, so we instead strdup through libc here).
-unsafe fn cdup(s: &str) -> *mut c_char {
-    let cs = CString::new(s).unwrap();
-    libc::strdup(cs.as_ptr())
-}
-
 /// Read a `*const c_char` back into a Rust String.
 unsafe fn rstr(p: *const c_char) -> String {
     CStr::from_ptr(p).to_string_lossy().into_owned()
@@ -121,25 +113,6 @@ fn test_g_strsplit() {
         assert_eq!(rstr(*parts2.offset(0)), "whole");
         assert!((*parts2.offset(1)).is_null());
         g_strfreev(parts2);
-    }
-}
-
-#[test]
-fn test_g_strdelimit() {
-    unsafe {
-        // replace any of the given delimiters with '_'
-        let s = cdup("a-b c.d");
-        let delims = b"-. \0".as_ptr() as *const c_char;
-        let ret = g_strdelimit(s, delims, b'_' as c_char);
-        assert_eq!(ret, s, "returns the same (in-place) buffer");
-        assert_eq!(rstr(s), "a_b_c_d");
-        libc::free(s as *mut c_void);
-
-        // NULL delimiters uses the default G_STR_DELIMITERS set ("_-|> <.")
-        let s2 = cdup("x>y<z");
-        let ret2 = g_strdelimit(s2, std::ptr::null(), b'*' as c_char);
-        assert_eq!(rstr(ret2), "x*y*z", "default delimiter set applied");
-        libc::free(s2 as *mut c_void);
     }
 }
 

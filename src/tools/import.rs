@@ -364,7 +364,16 @@ unsafe fn prep_row(
     /*
      * pull apart the row and turn it into something respectable
      */
-    g_strdelimit(line, delim, b'\n' as c_char);
+    {
+        let delims = c_str_bytes(delim);
+        let mut p = line;
+        while *p != 0 {
+            if delims.contains(&(*p as u8)) {
+                *p = b'\n' as c_char;
+            }
+            p = p.add(1);
+        }
+    }
     let sarray = GStrv::from_raw(g_strsplit(line, c"\n".as_ptr(), 0));
     let num_cols = columns.len();
     i = 0;
