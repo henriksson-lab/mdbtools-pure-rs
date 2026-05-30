@@ -28,7 +28,7 @@ unsafe fn cstr(p: *const c_char) -> String {
 /// Run `query`, returning (column names, rows-as-string-vectors).
 unsafe fn run_query(sql: *mut MdbSQL, query: &str) -> (Vec<String>, Vec<Vec<String>>) {
     let q = CString::new(query).unwrap();
-    let res = mdb_sql_run_query(sql, q.as_ptr());
+    let res = mdb_sql_run_query(sql, q.to_bytes());
     assert!(
         res.is_some(),
         "query failed: `{query}` err=`{}`",
@@ -64,7 +64,7 @@ fn test_sql_select_star() {
     unsafe {
         let sql = mdb_sql_init();
         assert!(!sql.is_null());
-        let h = mdb_sql_open(&mut *sql, db_path_c().as_ptr() as *mut c_char)
+        let h = mdb_sql_open(&mut *sql, db_path_c().to_bytes())
             .expect("mdb_sql_open failed")
             .as_ptr();
         assert!(!h.is_null(), "mdb_sql_open failed");
@@ -87,7 +87,7 @@ fn test_sql_select_star() {
 fn test_sql_projection() {
     unsafe {
         let sql = mdb_sql_init();
-        let _ = mdb_sql_open(&mut *sql, db_path_c().as_ptr() as *mut c_char);
+        let _ = mdb_sql_open(&mut *sql, db_path_c().to_bytes());
 
         let (cols, rows) = run_query(sql, "select CustomerID, City from Customers");
         assert_eq!(cols, vec!["CustomerID".to_string(), "City".to_string()]);
@@ -104,7 +104,7 @@ fn test_sql_projection() {
 fn test_sql_where_clause() {
     unsafe {
         let sql = mdb_sql_init();
-        let _ = mdb_sql_open(&mut *sql, db_path_c().as_ptr() as *mut c_char);
+        let _ = mdb_sql_open(&mut *sql, db_path_c().to_bytes());
 
         let (_cols, rows) = run_query(
             sql,
@@ -126,7 +126,7 @@ fn test_sql_where_clause() {
 fn test_sql_count_star() {
     unsafe {
         let sql = mdb_sql_init();
-        let _ = mdb_sql_open(&mut *sql, db_path_c().as_ptr() as *mut c_char);
+        let _ = mdb_sql_open(&mut *sql, db_path_c().to_bytes());
 
         let (_cols, rows) = run_query(sql, "select count(*) from Customers");
         eprintln!("count(*) -> {:?}", rows);
@@ -141,10 +141,10 @@ fn test_sql_count_star() {
 fn test_sql_parse_error_is_reported() {
     unsafe {
         let sql = mdb_sql_init();
-        let _ = mdb_sql_open(&mut *sql, db_path_c().as_ptr() as *mut c_char);
+        let _ = mdb_sql_open(&mut *sql, db_path_c().to_bytes());
 
         let q = CString::new("this is not valid sql").unwrap();
-        let res = mdb_sql_run_query(sql, q.as_ptr());
+        let res = mdb_sql_run_query(sql, q.to_bytes());
         assert!(res.is_none(), "invalid SQL should fail");
         assert_ne!(mdb_sql_has_error(&*sql), 0, "error flag should be set");
         eprintln!("parse error msg: {}", cstr(mdb_sql_last_error(&mut *sql)));

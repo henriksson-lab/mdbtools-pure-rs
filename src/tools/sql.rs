@@ -144,18 +144,6 @@ fn readline<R: BufRead>(stdin_in: &mut R, prompt: &str) -> Option<Vec<u8>> {
     }
 }
 
-/// static int strlen_utf(const char *s)
-unsafe fn strlen_utf(mut s: *const c_char) -> i32 {
-    let mut len = 0;
-    while *s != 0 {
-        if (*s as u8 & 0xc0) != 0x80 {
-            len += 1;
-        }
-        s = s.add(1);
-    }
-    len
-}
-
 /// void do_set_cmd(MdbSQL *sql, char *s)
 unsafe fn do_set_cmd(sql: &mut MdbSQL, s: &[u8], options: &mut SqlOutputOptions) {
     let mut parts = s.split(|b| matches!(*b, b' ' | b'\t' | b'\n'));
@@ -229,10 +217,7 @@ unsafe fn run_query(
 ) {
     let table: *mut MdbTableDef;
 
-    let mut query = Vec::with_capacity(mybuf.len() + 1);
-    query.extend_from_slice(mybuf);
-    query.push(0);
-    mdb_sql_run_query(sql, query.as_ptr().cast::<c_char>());
+    mdb_sql_run_query(sql, mybuf);
     if mdb_sql_has_error(&*sql) == 0 {
         if options.showplan {
             let Some(cur_table) = (*sql).cur_table.map(std::ptr::NonNull::as_ptr) else {
@@ -571,7 +556,7 @@ pub fn run(args: Args) -> i32 {
         // initialize the SQL engine
         sql = mdb_sql_init();
         if argc == 2 {
-            mdb_sql_open(&mut *sql, file_cs.as_ref().unwrap().as_ptr().cast_mut());
+            mdb_sql_open(&mut *sql, file_cs.as_ref().unwrap().to_bytes());
         }
 
         /* give the buffer an initial size */

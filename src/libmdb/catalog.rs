@@ -76,26 +76,29 @@ fn copy_cstr_into(dst: &mut [u8], src: &[u8]) {
 }
 
 /// const char *mdb_get_objtype_string(int obj_type)
-pub unsafe fn mdb_get_objtype_string(obj_type: i32) -> *const c_char {
-    const type_name: [*const c_char; 12] = [
-        c"Form".as_ptr(),
-        c"Table".as_ptr(),
-        c"Macro".as_ptr(),
-        c"System Table".as_ptr(),
-        c"Report".as_ptr(),
-        c"Query".as_ptr(),
-        c"Linked Table".as_ptr(),
-        c"Module".as_ptr(),
-        c"Relationship".as_ptr(),
-        c"Unknown 0x09".as_ptr(),
-        c"User Info".as_ptr(),
-        c"Database".as_ptr(),
+///
+/// Returns the static object-type name (without a trailing NUL), or `None`
+/// when `obj_type` is out of range (the C original returned NULL here).
+pub fn mdb_get_objtype_string(obj_type: i32) -> Option<&'static [u8]> {
+    const type_name: [&[u8]; 12] = [
+        b"Form",
+        b"Table",
+        b"Macro",
+        b"System Table",
+        b"Report",
+        b"Query",
+        b"Linked Table",
+        b"Module",
+        b"Relationship",
+        b"Unknown 0x09",
+        b"User Info",
+        b"Database",
     ];
 
-    if obj_type >= type_name.len() as i32 {
-        ptr::null()
+    if obj_type < 0 || obj_type >= type_name.len() as i32 {
+        None
     } else {
-        type_name[obj_type as usize]
+        Some(type_name[obj_type as usize])
     }
 }
 
@@ -177,25 +180,25 @@ pub unsafe fn mdb_read_catalog(mdb: &mut MdbHandle, objtype: i32) -> bool {
 
         if mdb_bind_column_by_name(
             &mut *table_raw,
-            c"Id".as_ptr() as *mut c_char,
+            b"Id",
             obj_id.as_mut_ptr().cast::<c_void>(),
             ptr::null_mut(),
         ) == -1
             || mdb_bind_column_by_name(
                 &mut *table_raw,
-                c"Name".as_ptr() as *mut c_char,
+                b"Name",
                 obj_name.as_mut_ptr().cast::<c_void>(),
                 ptr::null_mut(),
             ) == -1
             || mdb_bind_column_by_name(
                 &mut *table_raw,
-                c"Type".as_ptr() as *mut c_char,
+                b"Type",
                 obj_type.as_mut_ptr().cast::<c_void>(),
                 ptr::null_mut(),
             ) == -1
             || mdb_bind_column_by_name(
                 &mut *table_raw,
-                c"Flags".as_ptr() as *mut c_char,
+                b"Flags",
                 obj_flags.as_mut_ptr().cast::<c_void>(),
                 ptr::null_mut(),
             ) == -1
@@ -211,7 +214,7 @@ pub unsafe fn mdb_read_catalog(mdb: &mut MdbHandle, objtype: i32) -> bool {
         }
         let i = mdb_bind_column_by_name(
             &mut *table_raw,
-            c"LvProp".as_ptr() as *mut c_char,
+            b"LvProp",
             obj_props.as_mut_ptr().cast::<c_void>(),
             ptr::addr_of_mut!(kkd_size_ole),
         );
@@ -299,12 +302,10 @@ pub unsafe fn mdb_dump_catalog(mdb: &mut MdbHandle, outfile: &mut dyn Write, obj
         let entry = mdb_catalog_entry(&mdb_ref.catalog, i as usize);
         let entry = &*entry;
         if obj_type == MDB_ANY || entry.object_type == obj_type {
-            let mut type_str = mdb_get_objtype_string(entry.object_type);
-            if type_str.is_null() {
-                type_str = c"Unknown".as_ptr();
-            }
             // %-12s / %-48s / %06lx
-            let type_s = String::from_utf8_lossy(c_str_bytes(type_str));
+            let type_s = String::from_utf8_lossy(
+                mdb_get_objtype_string(entry.object_type).unwrap_or(b"Unknown"),
+            );
             let name_s = entry.name_str();
             let _ = writeln!(
                 outfile,

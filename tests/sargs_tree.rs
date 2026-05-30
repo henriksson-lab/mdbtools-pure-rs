@@ -259,7 +259,7 @@ fn test_sargs_and_or_not_trees() {
         assert!(!mdb.is_null());
         let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
         let tname = CString::new("Customers").unwrap();
-        let table = mdb_read_table_by_name(&mut *mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
+        let table = mdb_read_table_by_name(&mut *mdb, tname.to_bytes(), MDB_TABLE)
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null());
@@ -367,7 +367,7 @@ fn test_end_to_end_and_filter() {
         assert!(!mdb.is_null());
         let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
         let tname = CString::new("Customers").unwrap();
-        let table = mdb_read_table_by_name(&mut *mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
+        let table = mdb_read_table_by_name(&mut *mdb, tname.to_bytes(), MDB_TABLE)
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null());
@@ -446,7 +446,7 @@ fn test_end_to_end_or_filter_is_union() {
                 .as_ptr();
             let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
             let tname = CString::new("Customers").unwrap();
-            let table = mdb_read_table_by_name(&mut *mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
+            let table = mdb_read_table_by_name(&mut *mdb, tname.to_bytes(), MDB_TABLE)
                 .expect("table not found")
                 .as_ptr();
             let _ = mdb_read_columns(&mut *table);
@@ -470,7 +470,7 @@ fn test_end_to_end_or_filter_is_union() {
             .as_ptr();
         let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
         let tname = CString::new("Customers").unwrap();
-        let table = mdb_read_table_by_name(&mut *mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
+        let table = mdb_read_table_by_name(&mut *mdb, tname.to_bytes(), MDB_TABLE)
             .expect("table not found")
             .as_ptr();
         let _ = mdb_read_columns(&mut *table);
@@ -642,7 +642,7 @@ fn test_find_indexable_sargs_adds_to_indexed_column() {
         assert!(!mdb.is_null());
         let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
         let tname = CString::new("Customers").unwrap();
-        let table = mdb_read_table_by_name(&mut *mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
+        let table = mdb_read_table_by_name(&mut *mdb, tname.to_bytes(), MDB_TABLE)
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null());

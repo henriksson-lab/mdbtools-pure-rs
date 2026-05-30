@@ -607,20 +607,18 @@ pub unsafe fn mdb_ascii2unicode(
 
 /// const char* mdb_target_charset(MdbHandle *mdb)
 ///
-/// Returns a pointer to a static C string for the target charset. Matches the
-/// HAVE_ICONV semantics of returning `$MDBICONV` if set, else "UTF-8". Because
-/// we must return a stable `*const c_char` lifetime, the environment-variable
-/// override is materialized via a `static` slot guarded by `OnceLock`.
-pub unsafe fn mdb_target_charset(_mdb: &mut MdbHandle) -> *const c_char {
+/// Returns the target-charset name as static bytes (without a trailing NUL).
+/// Matches the HAVE_ICONV semantics of returning `$MDBICONV` if set, else
+/// "UTF-8"; the environment-variable override is materialized once via a
+/// `static` slot guarded by `OnceLock`.
+pub fn mdb_target_charset(_mdb: &MdbHandle) -> &'static [u8] {
     use std::sync::OnceLock;
     static CHARSET: OnceLock<Vec<u8>> = OnceLock::new();
-    let bytes = CHARSET.get_or_init(|| {
-        let s = std::env::var("MDBICONV").unwrap_or_else(|_| "UTF-8".to_string());
-        let mut v: Vec<u8> = s.into_bytes();
-        v.push(0);
-        v
-    });
-    bytes.as_ptr() as *const c_char
+    CHARSET.get_or_init(|| {
+        std::env::var("MDBICONV")
+            .unwrap_or_else(|_| "UTF-8".to_string())
+            .into_bytes()
+    })
 }
 
 /// Choose the encoding tag for a given Jet3 code page. Returns

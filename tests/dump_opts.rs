@@ -63,14 +63,10 @@ fn run_isolated(test_name: &str) -> bool {
 #[test]
 fn test_mdb_get_version() {
     let _io = io_guard();
-    unsafe {
-        let p = mdb_get_version();
-        assert!(!p.is_null(), "mdb_get_version returned null");
-        let s = CStr::from_ptr(p).to_str().expect("version is valid UTF-8");
-        assert!(!s.is_empty(), "version string is empty");
-        // version.rs sets MDB_VERSION_NO = "1.0.1" (configure.ac AC_INIT 1.0.1).
-        assert_eq!(s, "1.0.1", "unexpected version string");
-    }
+    let s = std::str::from_utf8(mdb_get_version()).expect("version is valid UTF-8");
+    assert!(!s.is_empty(), "version string is empty");
+    // version.rs sets MDB_VERSION_NO = "1.0.1" (configure.ac AC_INIT 1.0.1).
+    assert_eq!(s, "1.0.1", "unexpected version string");
 }
 
 // ---------------------------------------------------------------------------

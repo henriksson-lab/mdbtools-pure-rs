@@ -151,7 +151,7 @@ pub unsafe fn mdb_bind_column(
 /// int mdb_bind_column_by_name(MdbTableDef *table, c_char *col_name, void *bind_ptr, int *len_ptr)
 pub unsafe fn mdb_bind_column_by_name(
     table: &mut MdbTableDef,
-    col_name: *mut c_char,
+    col_name: &[u8],
     bind_ptr: *mut c_void,
     len_ptr: *mut i32,
 ) -> i32 {
@@ -164,7 +164,7 @@ pub unsafe fn mdb_bind_column_by_name(
     for i in 0..table.num_cols {
         let col = mdb_column(&table.columns, i as usize);
         let c = &mut *col;
-        if ascii_str_eq_ignore_case(c.name().to_bytes(), c_str_bytes(col_name)) {
+        if ascii_str_eq_ignore_case(c.name().to_bytes(), col_name) {
             col_num = i as i32 + 1;
             if !bind_ptr.is_null() {
                 c.bind_ptr = bind_ptr;
@@ -969,7 +969,7 @@ unsafe fn mdb_copy_ole(mdb: &mut MdbHandle, dest: *mut c_void, start: i32, size:
 }
 
 /// static char *mdb_memo_to_string(MdbHandle *mdb, int start, int size)
-unsafe fn mdb_memo_to_string(mdb: &mut MdbHandle, start: i32, size: i32) -> *mut c_char {
+unsafe fn mdb_memo_to_string(mdb: &mut MdbHandle, start: i32, size: i32) -> Vec<u8> {
     let memo_len: u32;
     let mut row_start: i32 = 0;
     let mut pg_row: i32;
@@ -981,7 +981,7 @@ unsafe fn mdb_memo_to_string(mdb: &mut MdbHandle, start: i32, size: i32) -> *mut
 
     if size < MDB_MEMO_OVERHEAD {
         *text = 0;
-        return text;
+        return take_cstr_to_vec(text);
     }
 
     /* The 32 bit integer at offset 0 is the length of the memo field
@@ -999,13 +999,13 @@ unsafe fn mdb_memo_to_string(mdb: &mut MdbHandle, start: i32, size: i32) -> *mut
             text,
             bind_size,
         );
-        text
+        take_cstr_to_vec(text)
     } else if (memo_len & 0x40000000) != 0 {
         /* single-page memo field */
         pg_row = mdb_get_int32(pg_buf, start + 4) as i32;
         if mdb_find_pg_row(&mut *mdb, pg_row, &mut buf, &mut row_start, &mut len) != 0 {
             *text = 0;
-            return text;
+            return take_cstr_to_vec(text);
         }
         mdb_unicode2ascii(
             mdb,
@@ -1014,7 +1014,7 @@ unsafe fn mdb_memo_to_string(mdb: &mut MdbHandle, start: i32, size: i32) -> *mut
             text,
             bind_size,
         );
-        text
+        take_cstr_to_vec(text)
     } else if (memo_len & 0xff000000) == 0 {
         // assume all flags in MSB
         /* multi-page memo field */
@@ -1027,7 +1027,7 @@ unsafe fn mdb_memo_to_string(mdb: &mut MdbHandle, start: i32, size: i32) -> *mut
             if mdb_find_pg_row(&mut *mdb, pg_row, &mut buf, &mut row_start, &mut len) != 0 {
                 g_free(tmp as *mut c_void);
                 *text = 0;
-                return text;
+                return take_cstr_to_vec(text);
             }
             if tmpoff as usize + len - 4 > memo_len as usize {
                 break;
@@ -1055,11 +1055,11 @@ unsafe fn mdb_memo_to_string(mdb: &mut MdbHandle, start: i32, size: i32) -> *mut
         }
         mdb_unicode2ascii(mdb, tmp, tmpoff as usize, text, bind_size);
         g_free(tmp as *mut c_void);
-        text
+        take_cstr_to_vec(text)
     } else {
         eprintln!("Unhandled memo field flags = {:02x}", memo_len >> 24);
         *text = 0;
-        text
+        take_cstr_to_vec(text)
     }
 }
 
@@ -1166,7 +1166,7 @@ unsafe fn mdb_date_to_string(
 
     mdb_date_to_tm(td, &mut t);
 
-    rust_strftime(text, bind_size, mdb_ref.date_fmt().as_ptr(), &t);
+    rust_strftime(text, bind_size, mdb_ref.date_fmt().to_bytes(), &t);
 
     take_cstr_to_vec(text)
 }
@@ -1191,7 +1191,7 @@ unsafe fn mdb_date_to_string(
 /// Writes the formatted result into `text` as a NUL-terminated C string,
 /// using at most `max - 1` bytes plus the NUL. Returns the number of bytes
 /// written (not counting the NUL), matching `strftime`'s contract.
-unsafe fn rust_strftime(text: *mut c_char, max: usize, fmt: *const c_char, t: &Tm) -> usize {
+unsafe fn rust_strftime(text: *mut c_char, max: usize, fmt: &[u8], t: &Tm) -> usize {
     if max == 0 {
         return 0;
     }
@@ -1246,19 +1246,19 @@ unsafe fn rust_strftime(text: *mut c_char, max: usize, fmt: *const c_char, t: &T
     };
 
     let mut i = 0usize;
-    loop {
-        let c = *fmt.add(i) as u8;
-        if c == 0 {
-            break;
-        }
+    while i < fmt.len() {
+        let c = fmt[i];
         if c == b'%' {
-            let s = *fmt.add(i + 1) as u8;
-            if s == 0 {
-                out.push(b'%');
-                break;
+            match fmt.get(i + 1) {
+                None => {
+                    out.push(b'%');
+                    break;
+                }
+                Some(&s) => {
+                    render(&mut out, s, t);
+                    i += 2;
+                }
             }
-            render(&mut out, s, t);
-            i += 2;
         } else {
             out.push(c);
             i += 1;
@@ -1404,7 +1404,7 @@ pub unsafe fn mdb_col_to_string(
             return mdb_date_to_string(mdb, (*mdb).date_fmt().as_ptr(), buf, start);
         }
         x if x == MDB_MEMO => {
-            text = mdb_memo_to_string(mdb, start, size);
+            return mdb_memo_to_string(mdb, start, size);
         }
         x if x == MDB_MONEY => {
             return mdb_money_to_string(&*mdb, start);

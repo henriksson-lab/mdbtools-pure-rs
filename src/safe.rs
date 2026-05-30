@@ -323,7 +323,7 @@ impl Db {
             io::Error::new(io::ErrorKind::InvalidInput, "table name contains NUL byte")
         })?;
         let raw =
-            unsafe { mdb_read_table_by_name(&mut *self.raw_ptr(), cname.as_ptr().cast_mut(), MDB_TABLE) };
+            unsafe { mdb_read_table_by_name(&mut *self.raw_ptr(), cname.to_bytes(), MDB_TABLE) };
         let raw = raw.ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotFound, format!("table `{name}` not found"))
         })?;
@@ -949,7 +949,7 @@ impl Sql {
         if raw.is_null() {
             return Err(io::Error::other("mdb_sql_init returned NULL"));
         }
-        let h = unsafe { mdb_sql_open(&mut *raw, cpath.as_ptr().cast_mut()) };
+        let h = unsafe { mdb_sql_open(&mut *raw, cpath.to_bytes()) };
         if h.is_none() {
             unsafe { mdb_sql_exit(raw) };
             return Err(io::Error::other(format!(
@@ -983,7 +983,7 @@ impl Sql {
         let q = CString::new(sql_text).map_err(|_| {
             io::Error::new(io::ErrorKind::InvalidInput, "SQL text contains NUL byte")
         })?;
-        let res = unsafe { mdb_sql_run_query(self.raw_ptr(), q.as_ptr().cast()) };
+        let res = unsafe { mdb_sql_run_query(self.raw_ptr(), q.to_bytes()) };
         if res.is_none() {
             return Err(io::Error::other("mdb_sql_run_query returned NULL"));
         }

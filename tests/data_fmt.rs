@@ -40,7 +40,7 @@ unsafe fn cstr(p: *const c_char) -> String {
 unsafe fn open_table(mdb: *mut MdbHandle, name: &str) -> *mut MdbTableDef {
     let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
     let tname = CString::new(name).unwrap();
-    let table = mdb_read_table_by_name(&mut *(mdb), tname.as_ptr() as *mut c_char, MDB_TABLE)
+    let table = mdb_read_table_by_name(&mut *(mdb), tname.to_bytes(), MDB_TABLE)
         .expect("table not found")
         .as_ptr();
     assert!(!table.is_null(), "table `{name}` not found");

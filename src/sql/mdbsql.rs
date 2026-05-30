@@ -70,23 +70,6 @@ fn bytes_lossy(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-unsafe fn dup_bytes_nul(bytes: &[u8]) -> *mut c_char {
-    let dst = g_malloc(bytes.len() + 1) as *mut u8;
-    if dst.is_null() {
-        return std::ptr::null_mut();
-    }
-    std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len());
-    *dst.add(bytes.len()) = 0;
-    dst.cast::<c_char>()
-}
-
-fn with_nul_mut<T>(bytes: &[u8], f: impl FnOnce(*mut c_char) -> T) -> T {
-    let mut owned = Vec::with_capacity(bytes.len() + 1);
-    owned.extend_from_slice(bytes);
-    owned.push(0);
-    f(owned.as_mut_ptr().cast::<c_char>())
-}
-
 unsafe fn sarg_parent_bytes<'a>(parent: *mut c_void) -> Option<&'a [u8]> {
     if parent.is_null() {
         None
@@ -296,12 +279,9 @@ pub unsafe fn mdb_sql_init() -> *mut MdbSQL {
 /// Parse and run a SQL query, returning the SQL handle on success.
 pub unsafe fn mdb_sql_run_query(
     sql: *mut MdbSQL,
-    querystr: *const c_char,
+    querystr: &[u8],
 ) -> Option<NonNull<MdbSQL>> {
     if sql.is_null() {
-        return None;
-    }
-    if querystr.is_null() {
         return None;
     }
 
@@ -316,7 +296,7 @@ pub unsafe fn mdb_sql_run_query(
             &mut *sql,
             &format!(
                 "Could not parse '{}' command",
-                String::from_utf8_lossy(c_str_bytes(querystr))
+                String::from_utf8_lossy(querystr)
             ),
         );
         mdb_sql_reset(&mut *sql);
@@ -330,7 +310,7 @@ pub unsafe fn mdb_sql_run_query(
             &mut *sql,
             &format!(
                 "Got no result for '{}' command",
-                String::from_utf8_lossy(c_str_bytes(querystr))
+                String::from_utf8_lossy(querystr)
             ),
         );
         return None;
@@ -341,7 +321,7 @@ pub unsafe fn mdb_sql_run_query(
             &mut *sql,
             &format!(
                 "Failed to bind columns for '{}' command",
-                String::from_utf8_lossy(c_str_bytes(querystr))
+                String::from_utf8_lossy(querystr)
             ),
         );
         return None;
@@ -404,20 +384,20 @@ pub unsafe fn mdb_sql_close(sql: &mut MdbSQL) {
 }
 
 /// Open a database for a SQL session.
-pub unsafe fn mdb_sql_open(sql: &mut MdbSQL, db_name: *mut c_char) -> Option<NonNull<MdbHandle>> {
-    (*sql).mdb = mdb_open(c_str_bytes(db_name), MdbFileFlags::MDB_NOFLAGS);
-    let has_mdb_suffix = c_str_bytes(db_name).windows(4).any(|w| w == b".mdb");
+pub unsafe fn mdb_sql_open(sql: &mut MdbSQL, db_name: &[u8]) -> Option<NonNull<MdbHandle>> {
+    (*sql).mdb = mdb_open(db_name, MdbFileFlags::MDB_NOFLAGS);
+    let has_mdb_suffix = db_name.windows(4).any(|w| w == b".mdb");
     if (*sql).mdb.is_none() && !has_mdb_suffix {
-        let tmpstr = g_strconcat(db_name, &[c".mdb".as_ptr(), std::ptr::null()]);
-        (*sql).mdb = mdb_open(c_str_bytes(tmpstr), MdbFileFlags::MDB_NOFLAGS);
-        g_free(tmpstr as *mut c_void);
+        let mut with_suffix = db_name.to_vec();
+        with_suffix.extend_from_slice(b".mdb");
+        (*sql).mdb = mdb_open(&with_suffix, MdbFileFlags::MDB_NOFLAGS);
     }
     if (*sql).mdb.is_none() {
         mdb_sql_set_error(
             &mut *sql,
             &format!(
                 "Unable to locate database {}",
-                String::from_utf8_lossy(c_str_bytes(db_name))
+                String::from_utf8_lossy(db_name)
             ),
         );
     }
@@ -1060,22 +1040,6 @@ unsafe fn print_break(sz: i32, first: i32) {
 }
 
 /// static void print_value(char *v, int sz, int first)
-unsafe fn print_value(v: *mut c_char, sz: i32, first: i32) {
-    if first != 0 {
-        print!("|");
-    }
-    let vlen = cstr_len(v) as i32;
-    for i in 0..sz {
-        let ch = if i >= vlen {
-            b' '
-        } else {
-            *v.add(i as usize) as u8
-        };
-        print!("{}", ch as char);
-    }
-    print!("|");
-}
-
 fn print_value_bytes(v: &[u8], sz: i32, first: i32) {
     if first != 0 {
         print!("|");
@@ -1185,9 +1149,7 @@ pub unsafe fn mdb_sql_describe_table(sql: &mut MdbSQL) {
         &t[0] as *const MdbSQLTable
     });
 
-    let Some(table) = with_nul_mut(sql_tab.name_bytes(), |name| {
-        mdb_read_table_by_name(&mut *mdb, name, MDB_TABLE)
-    }) else {
+    let Some(table) = mdb_read_table_by_name(&mut *mdb, sql_tab.name_bytes(), MDB_TABLE) else {
         mdb_sql_set_error(
             &mut *sql,
             &format!("{} is not a table in this database", sql_tab.name_string()),
@@ -1262,7 +1224,7 @@ pub unsafe fn mdb_sql_describe_table(sql: &mut MdbSQL) {
         // C: snprintf(tmpstr, sizeof, "%s", mdb_get_colbacktype_string(col))
         {
             let src = mdb_get_colbacktype_string(&*col);
-            write_into_cbuf_bytes(&mut tmpstr, &cstr_lossy(src));
+            write_into_cbuf_bytes(&mut tmpstr, &String::from_utf8_lossy(&src));
         }
         tmpsiz = mdb_ascii2unicode(
             &mut *mdb,
@@ -1392,9 +1354,7 @@ pub unsafe fn mdb_sql_select(sql: &mut MdbSQL) {
         &mut t[0] as *mut MdbSQLTable
     };
 
-    let Some(table_ptr) = with_nul_mut((*sql_tab).name_bytes(), |name| {
-        mdb_read_table_by_name(&mut *mdb, name, MDB_TABLE)
-    }) else {
+    let Some(table_ptr) = mdb_read_table_by_name(&mut *mdb, (*sql_tab).name_bytes(), MDB_TABLE) else {
         mdb_sql_set_error(
             &mut *sql,
             &format!(
@@ -1556,9 +1516,12 @@ pub unsafe fn mdb_sql_bind_column(
     let Some(cur_table) = s.cur_table else {
         return -1;
     };
-    with_nul_mut(sqlcol.name_bytes(), |name| {
-        mdb_bind_column_by_name(&mut *cur_table.as_ptr(), name, varaddr, len_ptr)
-    })
+    mdb_bind_column_by_name(
+        &mut *cur_table.as_ptr(),
+        sqlcol.name_bytes(),
+        varaddr,
+        len_ptr,
+    )
 }
 
 /// int mdb_sql_bind_all(MdbSQL *sql)
@@ -1661,7 +1624,7 @@ pub unsafe fn mdb_sql_alloc_sarg() -> *mut MdbSQLSarg {
 /// scanner over `str`, run `yyparse`, tear the scanner down, return the code.
 /// Here the scanner (`Lexer`) is owned by the parser, so we hand it over to
 /// `yyparse`, which consumes (and thereby destroys) it on return.
-pub unsafe fn parse_sql(mdb: &mut MdbSQL, str: *const c_char) -> i32 {
+pub unsafe fn parse_sql(mdb: &mut MdbSQL, str: &[u8]) -> i32 {
     let lexer = crate::sql::lexer::Lexer::new(str);
     crate::sql::parser::yyparse(mdb, lexer)
 }

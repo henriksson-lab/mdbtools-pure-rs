@@ -52,7 +52,7 @@ pub unsafe fn mdb_money_to_string(mdb: &MdbHandle, start: i32) -> Vec<u8> {
         multiplier = [0; MAX_MONEY_PRECISION];
         multiply_byte(&mut multiplier, 256, &temp);
     }
-    take_cstr_to_vec(array_to_string(&product, product.len(), scale, neg))
+    array_to_string(&product, product.len(), scale, neg)
 }
 
 /// char *mdb_numeric_to_string(MdbHandle *mdb, int start, int scale, int prec)
@@ -87,7 +87,7 @@ pub unsafe fn mdb_numeric_to_string(
         multiplier = [0; MAX_NUMERIC_PRECISION];
         multiply_byte(&mut multiplier, 256, &temp);
     }
-    take_cstr_to_vec(array_to_string(&product, product.len(), prec as u32, neg))
+    array_to_string(&product, product.len(), prec as u32, neg)
 }
 
 /// static int multiply_byte(unsigned char *product, int num, unsigned char *multiplier, size_t len)
@@ -130,42 +130,33 @@ fn do_carry(product: &mut [u8], len: usize) {
 }
 
 /// static char *array_to_string(unsigned char *array, size_t len, unsigned int scale, int neg)
-unsafe fn array_to_string(array: &[u8], len: usize, scale: u32, neg: bool) -> *mut c_char {
-    let mut j: usize = 0;
-
+fn array_to_string(array: &[u8], len: usize, scale: u32, neg: bool) -> Vec<u8> {
     let mut top: usize = len;
     while top > 0 && (top - 1) as u32 > scale && array[top - 1] == 0 {
         top -= 1;
     }
 
-    /* allocate enough space for all digits + minus sign + decimal point + trailing NULL byte */
-    let buf_len = len + 3;
-    let s = g_malloc(buf_len) as *mut c_char;
-    let out: &mut [c_char] = std::slice::from_raw_parts_mut(s, buf_len);
+    /* space for all digits + minus sign + decimal point */
+    let mut out: Vec<u8> = Vec::with_capacity(len + 2);
 
     if neg {
-        out[j] = b'-' as c_char;
-        j += 1;
+        out.push(b'-');
     }
 
     if top == 0 {
-        out[j] = b'0' as c_char;
-        j += 1;
+        out.push(b'0');
     } else {
         let mut i: usize = top;
         while i > 0 {
             if i as u32 == scale {
-                out[j] = b'.' as c_char;
-                j += 1;
+                out.push(b'.');
             }
-            out[j] = (array[i - 1] + b'0') as c_char;
-            j += 1;
+            out.push(array[i - 1] + b'0');
             i -= 1;
         }
     }
-    out[j] = b'\0' as c_char;
 
-    s
+    out
 }
 
 /// Like `mdb_money_to_string`, but returns the formatted text as an owned

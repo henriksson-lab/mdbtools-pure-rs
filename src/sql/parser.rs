@@ -35,14 +35,6 @@
 use crate::mdbtools::*;
 use crate::sql::lexer::*;
 use crate::sql::mdbsql::*;
-use std::os::raw::c_char;
-
-fn with_nul_mut<T>(bytes: &[u8], f: impl FnOnce(*mut c_char) -> T) -> T {
-    let mut owned = Vec::with_capacity(bytes.len() + 1);
-    owned.extend_from_slice(bytes);
-    owned.push(0);
-    f(owned.as_mut_ptr().cast::<c_char>())
-}
 
 /// Operator-precedence sentinels matching bison `%left`/`%right`.
 /// (only used internally for the sarg_list expression parser)
@@ -163,7 +155,7 @@ impl Parser {
                 if self.error {
                     return;
                 }
-                with_nul_mut(&db, |db| mdb_sql_open(&mut *self.mdb, db));
+                mdb_sql_open(&mut *self.mdb, &db);
             }
             DISCONNECT => {
                 self.advance();

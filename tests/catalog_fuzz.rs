@@ -30,12 +30,7 @@ unsafe fn cstr(p: *const c_char) -> String {
 
 /// Convert the returned objtype string to an owned Rust String (or None for NULL).
 unsafe fn objtype_str(t: c_int) -> Option<String> {
-    let p = mdb_get_objtype_string(t);
-    if p.is_null() {
-        None
-    } else {
-        Some(cstr(p))
-    }
+    mdb_get_objtype_string(t).map(|b| String::from_utf8_lossy(b).into_owned())
 }
 
 /// 1. Exact object-type name strings, matching the `type_name[]` array in catalog.c.

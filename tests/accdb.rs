@@ -168,7 +168,7 @@ fn test_accdb_asset_items_table() {
         let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
 
         let tname = CString::new("Asset Items").unwrap();
-        let table = mdb_read_table_by_name(&mut *(mdb), tname.as_ptr() as *mut c_char, MDB_TABLE)
+        let table = mdb_read_table_by_name(&mut *(mdb), tname.to_bytes(), MDB_TABLE)
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null(), "mdb_read_table_by_name(Asset Items) NULL");
@@ -249,7 +249,7 @@ fn test_accdb_sql() {
         assert!(!mdb.is_null());
         let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
         let tname = CString::new("Asset Items").unwrap();
-        let table = mdb_read_table_by_name(&mut *(mdb), tname.as_ptr() as *mut c_char, MDB_TABLE)
+        let table = mdb_read_table_by_name(&mut *(mdb), tname.to_bytes(), MDB_TABLE)
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null());
@@ -267,7 +267,7 @@ fn test_accdb_sql() {
         // Now drive the SQL engine.
         let sql = mdb_sql_init();
         assert!(!sql.is_null());
-        let h = mdb_sql_open(&mut *(sql), accdb_path_c().as_ptr() as *mut c_char)
+        let h = mdb_sql_open(&mut *(sql), accdb_path_c().to_bytes())
             .expect("mdb_sql_open failed")
             .as_ptr();
         assert!(!h.is_null(), "mdb_sql_open failed on .accdb");
@@ -378,7 +378,7 @@ fn test_accdb_version_and_unicode() {
 /// Helper: run a SQL query and return (column names, rows-as-strings).
 unsafe fn run_query(sql: *mut MdbSQL, query: &str) -> (Vec<String>, Vec<Vec<String>>) {
     let q = CString::new(query).unwrap();
-    let res = mdb_sql_run_query(sql, q.as_ptr());
+    let res = mdb_sql_run_query(sql, q.to_bytes());
     assert!(
         res.is_some(),
         "query failed: `{query}` err=`{}`",

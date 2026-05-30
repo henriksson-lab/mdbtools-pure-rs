@@ -67,7 +67,7 @@ fn test_kkd_to_props_customers_lvprop() {
         assert!(!mdb.is_null(), "mdb_open returned NULL");
 
         // Open MSysObjects directly (as mdb-prop does), bind Name + LvProp.
-        let table = mdb_read_table_by_name(&mut *mdb, c"MSysObjects".as_ptr() as *mut c_char, MDB_ANY)
+        let table = mdb_read_table_by_name(&mut *mdb, b"MSysObjects", MDB_ANY)
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null(), "could not read MSysObjects");
@@ -78,13 +78,13 @@ fn test_kkd_to_props_customers_lvprop() {
         let buf = libc::malloc((*mdb).bind_size);
         mdb_bind_column_by_name(
             &mut *table,
-            c"Name".as_ptr() as *mut c_char,
+            b"Name",
             name as *mut c_void,
             std::ptr::null_mut(),
         );
         let col_num = mdb_bind_column_by_name(
             &mut *table,
-            c"LvProp".as_ptr() as *mut c_char,
+            b"LvProp",
             buf,
             std::ptr::null_mut(),
         );
@@ -187,7 +187,7 @@ fn test_table_and_column_props_well_formed() {
         // which mdb_read_table / mdb_read_columns then propagate.
         assert!(mdb_read_catalog(&mut *(mdb), MDB_TABLE));
 
-        let table = mdb_read_table_by_name(&mut *mdb, c"Customers".as_ptr() as *mut c_char, MDB_TABLE)
+        let table = mdb_read_table_by_name(&mut *mdb, b"Customers", MDB_TABLE)
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null(), "mdb_read_table_by_name(Customers) NULL");
@@ -282,7 +282,7 @@ fn test_concrete_description_property_value() {
             .as_ptr();
         assert!(!mdb.is_null());
 
-        let table = mdb_read_table_by_name(&mut *mdb, c"MSysObjects".as_ptr() as *mut c_char, MDB_ANY)
+        let table = mdb_read_table_by_name(&mut *mdb, b"MSysObjects", MDB_ANY)
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null());
@@ -293,13 +293,13 @@ fn test_concrete_description_property_value() {
         let buf = libc::malloc((*mdb).bind_size);
         mdb_bind_column_by_name(
             &mut *table,
-            c"Name".as_ptr() as *mut c_char,
+            b"Name",
             name as *mut c_void,
             std::ptr::null_mut(),
         );
         let col_num = mdb_bind_column_by_name(
             &mut *table,
-            c"LvProp".as_ptr() as *mut c_char,
+            b"LvProp",
             buf,
             std::ptr::null_mut(),
         );

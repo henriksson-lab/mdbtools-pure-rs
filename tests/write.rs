@@ -81,7 +81,7 @@ unsafe fn open_table(
     assert!(!mdb.is_null(), "mdb_open({:?}) returned NULL", path);
     let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
     let tn = cstr(tname);
-    let table = mdb_read_table_by_name(&mut *(mdb), tn.as_ptr() as *mut c_char, MDB_TABLE)
+    let table = mdb_read_table_by_name(&mut *(mdb), tn.to_bytes(), MDB_TABLE)
         .expect("table not found")
         .as_ptr();
     assert!(!table.is_null(), "mdb_read_table_by_name({tname}) NULL");
@@ -440,10 +440,9 @@ fn test_update_row_guard_does_not_corrupt() {
             let (mdb, table) = open_table(&copy, MdbFileFlags::MDB_WRITABLE, "Customers");
             let mut data: Vec<c_char> = vec![0; 256];
             let mut len: c_int = 0;
-            let colname = cstr("ContactName");
             let colnum = mdb_bind_column_by_name(
                 &mut *table,
-                colname.as_ptr() as *mut c_char,
+                b"ContactName",
                 data.as_mut_ptr() as *mut c_void,
                 &mut len,
             );

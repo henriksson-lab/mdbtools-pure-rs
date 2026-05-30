@@ -242,13 +242,13 @@ fn test_sql_list_tables() {
     unsafe {
         let sql = mdb_sql_init();
         assert!(!sql.is_null());
-        let h = mdb_sql_open(&mut *sql, db_path_c().as_ptr() as *mut c_char)
+        let h = mdb_sql_open(&mut *sql, db_path_c().to_bytes())
             .expect("mdb_sql_open failed")
             .as_ptr();
         assert!(!h.is_null(), "mdb_sql_open failed");
 
         let q = CString::new("list tables").unwrap();
-        let res = mdb_sql_run_query(sql, q.as_ptr());
+        let res = mdb_sql_run_query(sql, q.to_bytes());
         assert!(
             res.is_some(),
             "list tables failed: {}",
@@ -292,13 +292,13 @@ fn test_sql_describe_table() {
     unsafe {
         let sql = mdb_sql_init();
         assert!(!sql.is_null());
-        let h = mdb_sql_open(&mut *sql, db_path_c().as_ptr() as *mut c_char)
+        let h = mdb_sql_open(&mut *sql, db_path_c().to_bytes())
             .expect("mdb_sql_open failed")
             .as_ptr();
         assert!(!h.is_null(), "mdb_sql_open failed");
 
         let q = CString::new("describe table Customers").unwrap();
-        let res = mdb_sql_run_query(sql, q.as_ptr());
+        let res = mdb_sql_run_query(sql, q.to_bytes());
         assert!(
             res.is_some(),
             "describe table failed: {}",

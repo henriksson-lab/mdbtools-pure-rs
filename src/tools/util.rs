@@ -168,7 +168,7 @@ impl RawBuffer {
     pub(super) unsafe fn bind_by_name(
         &mut self,
         table: *mut MdbTableDef,
-        name: *mut c_char,
+        name: &[u8],
         len: Option<&mut i32>,
     ) -> i32 {
         let len_ptr = len.map_or(std::ptr::null_mut(), std::ptr::from_mut);
@@ -181,7 +181,7 @@ impl RawBuffer {
         name: &CStr,
         len: Option<&mut i32>,
     ) -> i32 {
-        self.bind_by_name(table, name.as_ptr().cast_mut(), len)
+        self.bind_by_name(table, name.to_bytes(), len)
     }
 
     pub(super) unsafe fn bind_by_bytes(
@@ -190,8 +190,7 @@ impl RawBuffer {
         name: &[u8],
         len: Option<&mut i32>,
     ) -> i32 {
-        let name = CString::new(name).unwrap();
-        self.bind_by_name(table, name.as_ptr().cast_mut(), len)
+        self.bind_by_name(table, name, len)
     }
 
     pub(super) fn as_c_void(&self) -> *const c_void {

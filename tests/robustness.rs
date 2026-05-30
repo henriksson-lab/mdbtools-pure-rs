@@ -46,7 +46,7 @@ unsafe fn open_customers() -> (*mut MdbHandle, *mut MdbTableDef) {
     assert!(!mdb.is_null(), "mdb_open(nwind.mdb) returned NULL");
     let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
     let tname = CString::new("Customers").unwrap();
-    let table = mdb_read_table_by_name(&mut *(mdb), tname.as_ptr() as *mut c_char, MDB_TABLE)
+    let table = mdb_read_table_by_name(&mut *(mdb), tname.to_bytes(), MDB_TABLE)
         .expect("table not found")
         .as_ptr();
     assert!(!table.is_null(), "mdb_read_table_by_name(Customers) NULL");
@@ -206,7 +206,7 @@ fn test_read_table_by_name_bogus() {
         let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
 
         let bogus = CString::new("NoSuchTable_zzz_42").unwrap();
-        let t = mdb_read_table_by_name(&mut *(mdb), bogus.as_ptr() as *mut c_char, MDB_TABLE);
+        let t = mdb_read_table_by_name(&mut *(mdb), bogus.to_bytes(), MDB_TABLE);
         assert!(t.is_none(), "bogus table name should return NULL");
 
         mdb_close(mdb);
@@ -226,7 +226,7 @@ fn test_read_table_wrong_objtype() {
 
         // "Orders" exists as a table but is requested as a form.
         let name = CString::new("Orders").unwrap();
-        let t = mdb_read_table_by_name(&mut *(mdb), name.as_ptr() as *mut c_char, MDB_FORM);
+        let t = mdb_read_table_by_name(&mut *(mdb), name.to_bytes(), MDB_FORM);
 
         // NOTE: Northwind has no *form* literally named "Orders", so the
         // form-filtered catalog has no match -> NULL. (If a same-named form

@@ -81,7 +81,7 @@ unsafe fn set_backend(mdb: *mut MdbHandle, name: &str) {
 }
 
 unsafe fn typestr(col: *mut MdbColumn) -> String {
-    cstr(mdb_get_colbacktype_string(&*col))
+    String::from_utf8_lossy(&mdb_get_colbacktype_string(&*col)).into_owned()
 }
 
 /// Per-backend type-name mapping for known column types in Customers/Orders.

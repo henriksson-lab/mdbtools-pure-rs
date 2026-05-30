@@ -123,13 +123,9 @@ fn is_path_char(b: u8) -> bool {
 
 impl Lexer {
     /// Equivalent to `yylex_init` + `yy_scan_string`: build a scanner over a
-    /// copy of `str` (a C string).
-    pub unsafe fn new(str: *const c_char) -> Lexer {
-        let mut buf: Vec<u8> = if str.is_null() {
-            Vec::new()
-        } else {
-            c_str_bytes(str).to_vec()
-        };
+    /// copy of the input bytes.
+    pub fn new(str: &[u8]) -> Lexer {
+        let mut buf: Vec<u8> = str.to_vec();
         buf.push(0); // keep a NUL sentinel
         Lexer { buf, pos: 0 }
     }

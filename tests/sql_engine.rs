@@ -46,7 +46,7 @@ unsafe fn cstr(p: *const c_char) -> String {
 unsafe fn open() -> *mut MdbSQL {
     let sql = mdb_sql_init();
     assert!(!sql.is_null());
-    let h = mdb_sql_open(&mut *sql, db_path_c().as_ptr() as *mut c_char)
+    let h = mdb_sql_open(&mut *sql, db_path_c().to_bytes())
         .expect("mdb_sql_open failed")
         .as_ptr();
     assert!(!h.is_null(), "mdb_sql_open failed");
@@ -283,7 +283,7 @@ fn test_limit_caps_fetch() {
         // Run a query, then install a limit and fetch through mdb_sql_fetch_row
         // (the path that enforces LIMIT).
         let q = CString::new("select CustomerID from Customers").unwrap();
-        let res = mdb_sql_run_query(sql, q.as_ptr());
+        let res = mdb_sql_run_query(sql, q.to_bytes());
         assert!(res.is_some());
 
         let five = CString::new("5").unwrap();
@@ -305,7 +305,7 @@ fn test_limit_caps_fetch() {
         mdb_sql_reset(&mut *sql);
 
         // Without a limit, the same query yields all 91 rows via the raw path.
-        let res = mdb_sql_run_query(sql, q.as_ptr());
+        let res = mdb_sql_run_query(sql, q.to_bytes());
         assert!(res.is_some());
         let mut all = 0;
         let cur_table = (*sql).cur_table.expect("cur_table").as_ptr();
@@ -439,7 +439,7 @@ fn test_programmatic_matches_run_query() {
         // run_query path row count.
         let sql = open();
         let q = CString::new("select * from Customers").unwrap();
-        let res = mdb_sql_run_query(sql, q.as_ptr());
+        let res = mdb_sql_run_query(sql, q.to_bytes());
         assert!(res.is_some());
         let mut rq = 0;
         let cur_table = (*sql).cur_table.expect("cur_table").as_ptr();
@@ -516,7 +516,7 @@ fn test_error_state_nonexistent_column() {
         );
 
         let q = CString::new("select CustomerID from Customers").unwrap();
-        let res = mdb_sql_run_query(sql, q.as_ptr());
+        let res = mdb_sql_run_query(sql, q.to_bytes());
         assert!(res.is_some(), "valid query after error should succeed");
         assert_eq!(
             mdb_sql_has_error(&*sql),

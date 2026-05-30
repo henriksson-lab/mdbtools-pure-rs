@@ -96,9 +96,9 @@ fn test_target_charset() {
         );
         for path in [jet3_path(), jet4_path()] {
             let mdb = open(&path);
-            let cs = mdb_target_charset(&mut *mdb);
-            assert!(!cs.is_null(), "mdb_target_charset returned NULL");
-            let s = CStr::from_ptr(cs).to_string_lossy().into_owned();
+            let cs = mdb_target_charset(&*mdb);
+            assert!(!cs.is_empty(), "mdb_target_charset returned empty");
+            let s = String::from_utf8_lossy(cs).into_owned();
             assert_eq!(s, "UTF-8", "unexpected target charset");
             mdb_close(mdb);
         }

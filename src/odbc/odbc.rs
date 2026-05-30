@@ -452,7 +452,7 @@ unsafe fn do_connect(hdbc: SQLHDBC, database: *mut c_char) -> SQLRETURN {
     let dbc: &_hdbc = &*(hdbc as *mut _hdbc);
     let sqlconn = dbc.sqlconn;
 
-    if let Some(mdb) = mdb_sql_open(&mut *sqlconn, database) {
+    if let Some(mdb) = mdb_sql_open(&mut *sqlconn, c_str_bytes(database)) {
         let mdb = mdb.as_ptr();
         // ODBC requires ISO format dates, see
         // https://docs.microsoft.com/en-us/sql/relational-databases/native-client-odbc-date-time/datetime-data-type-conversions-odbc?view=sql-server-ver15
@@ -1278,7 +1278,7 @@ pub unsafe fn SQLExecute(hstmt: SQLHSTMT) -> SQLRETURN {
     let query_ptr = (*stmt).query.as_ptr();
     mdb_sql_reset(&mut *sql);
 
-    mdb_sql_run_query(sql, query_ptr);
+    mdb_sql_run_query(sql, c_str_bytes(query_ptr));
     if mdb_sql_has_error(&*sql) != 0 {
         log_statement_error(stmt, "Couldn't parse SQL\n");
         mdb_sql_reset(&mut *sql);

@@ -241,7 +241,7 @@ pub unsafe fn mdb_read_table(entry: &mut MdbCatalogEntry) -> Option<NonNull<MdbT
 /// Read a table definition by table name.
 pub unsafe fn mdb_read_table_by_name(
     mdb: &mut MdbHandle,
-    table_name: *mut c_char,
+    table_name: &[u8],
     obj_type: i32,
 ) -> Option<NonNull<MdbTableDef>> {
     mdb_read_catalog(mdb, obj_type);
@@ -249,7 +249,7 @@ pub unsafe fn mdb_read_table_by_name(
     let mdb_ref = &*mdb;
     for i in 0..mdb_ref.num_catalog {
         let entry = mdb_catalog_entry(&mdb_ref.catalog, i as usize);
-        if ascii_str_eq_ignore_case((*entry).name().to_bytes(), c_str_bytes(table_name)) {
+        if ascii_str_eq_ignore_case((*entry).name().to_bytes(), table_name) {
             return mdb_read_table(&mut *entry);
         }
     }
@@ -546,11 +546,7 @@ pub unsafe fn mdb_table_dump(entry: &mut MdbCatalogEntry, outfile: &mut dyn Writ
 
         let name_s = c.name_str();
         let type_p = mdb_get_colbacktype_string(&*col);
-        let type_s = if type_p.is_null() {
-            std::borrow::Cow::Borrowed("")
-        } else {
-            String::from_utf8_lossy(c_str_bytes(type_p))
-        };
+        let type_s = String::from_utf8_lossy(&type_p);
         let _ = writeln!(
             outfile,
             "column {} Name: {:<20} Type: {}({})",
