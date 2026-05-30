@@ -152,7 +152,7 @@ macro_rules! TRACE {
 
 /// #define FILL_FIELD(f,v,s) mdb_fill_temp_field(f,v,s,0,0,0,0)
 unsafe fn FILL_FIELD(f: *mut MdbField, v: *mut c_void, s: i32) {
-    mdb_fill_temp_field(f, v, s, false, false, 0, 0);
+    mdb_fill_temp_field(&mut *f, v, s, false, false, 0, 0);
 }
 
 /// typedef struct { ... } TypeInfo;
@@ -456,10 +456,10 @@ unsafe fn do_connect(hdbc: SQLHDBC, database: *mut c_char) -> SQLRETURN {
         let mdb = mdb.as_ptr();
         // ODBC requires ISO format dates, see
         // https://docs.microsoft.com/en-us/sql/relational-databases/native-client-odbc-date-time/datetime-data-type-conversions-odbc?view=sql-server-ver15
-        mdb_set_date_fmt(mdb, c"%F %H:%M:%S".as_ptr());
-        mdb_set_shortdate_fmt(mdb, c"%F".as_ptr());
+        mdb_set_date_fmt(&mut *mdb, c"%F %H:%M:%S".as_ptr());
+        mdb_set_shortdate_fmt(&mut *mdb, c"%F".as_ptr());
         // Match formatting of REPID type values to MS Access ODBC driver
-        mdb_set_repid_fmt(mdb, MdbUuidFormat::MDB_NOBRACES_4_2_2_2_6);
+        mdb_set_repid_fmt(&mut *mdb, MdbUuidFormat::MDB_NOBRACES_4_2_2_2_6);
         SQL_SUCCESS
     } else {
         SQL_ERROR
@@ -654,7 +654,7 @@ pub unsafe fn SQLExtendedFetch(
     let Some(cur_table) = sql_cur_table_ptr((*stmt).sql) else {
         return SQL_NO_DATA_FOUND;
     };
-    if mdb_fetch_row(cur_table) != 0 {
+    if mdb_fetch_row(&mut *cur_table) != 0 {
         let mut final_retval: SQLRETURN = SQL_SUCCESS;
         while !cur.is_null()
             && (final_retval == SQL_SUCCESS || final_retval == SQL_SUCCESS_WITH_INFO)
@@ -1180,7 +1180,7 @@ pub unsafe fn SQLColAttributes(
         }
         SQL_COLUMN_LENGTH => {}
         SQL_COLUMN_DISPLAY_SIZE /* =SQL_DESC_DISPLAY_SIZE */ => {
-            *pfDesc = mdb_col_disp_size(col) as SQLLEN;
+            *pfDesc = mdb_col_disp_size(&*col) as SQLLEN;
         }
         SQL_DESC_UNSIGNED => {
             match (*col).col_type {
@@ -1279,7 +1279,7 @@ pub unsafe fn SQLExecute(hstmt: SQLHSTMT) -> SQLRETURN {
     mdb_sql_reset(sql);
 
     mdb_sql_run_query(sql, query_ptr);
-    if mdb_sql_has_error(sql) != 0 {
+    if mdb_sql_has_error(&*sql) != 0 {
         log_statement_error(stmt, "Couldn't parse SQL\n");
         mdb_sql_reset(sql);
         SQL_ERROR
@@ -1325,7 +1325,7 @@ pub unsafe fn SQLFetch(hstmt: SQLHSTMT) -> SQLRETURN {
     let Some(cur_table) = sql_cur_table_ptr(sql) else {
         return SQL_NO_DATA_FOUND;
     };
-    if mdb_fetch_row(cur_table) != 0 {
+    if mdb_fetch_row(&mut *cur_table) != 0 {
         let mut final_retval: SQLRETURN = SQL_SUCCESS;
         while !cur.is_null()
             && (final_retval == SQL_SUCCESS || final_retval == SQL_SUCCESS_WITH_INFO)
@@ -1741,7 +1741,7 @@ pub unsafe fn SQLColumns(
         254,
         false,
     );
-    mdb_temp_columns_end(ttable);
+    mdb_temp_columns_end(&mut *ttable);
 
     let num_catalog = (*mdb).num_catalog;
     let catalog = &(*mdb).catalog;
@@ -1762,7 +1762,7 @@ pub unsafe fn SQLColumns(
             return SQL_ERROR;
         };
         table = table_ptr.as_ptr();
-        if !mdb_read_columns(table) {
+        if !mdb_read_columns(&mut *table) {
             let s = CStr::from_ptr(szTableName as *const c_char).to_string_lossy();
             log_statement_error(stmt, &format!("Could not read columns of table '{}'", s));
             return SQL_ERROR;
@@ -2255,7 +2255,7 @@ unsafe fn get_data_to_c_char(
     // NUL-terminated buffer for the C-shaped ODBC code below.
     let v: Vec<u8> = if (*col).col_type == MDB_NUMERIC {
         mdb_numeric_to_string(
-            mdb,
+            &*mdb,
             (*col).cur_value_start,
             (*col).col_scale,
             (*col).col_prec,
@@ -2798,7 +2798,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         0,
         true,
     );
-    mdb_temp_columns_end(ttable);
+    mdb_temp_columns_end(&mut *ttable);
 
     for i in 0..MAX_TYPE_INFO {
         let ti = &mut type_info[i];
@@ -3069,7 +3069,7 @@ pub unsafe fn SQLTables(
         254,
         false,
     );
-    mdb_temp_columns_end(ttable);
+    mdb_temp_columns_end(&mut *ttable);
 
     /* TODO: Sort the return list by TYPE, CAT, SCHEM, NAME */
     let num_catalog = (*mdb).num_catalog;
@@ -3078,9 +3078,9 @@ pub unsafe fn SQLTables(
         entry = mdb_catalog_entry(catalog, i as usize);
         let entry_ref: &MdbCatalogEntry = &*entry;
 
-        if mdb_is_user_table(entry) != 0 {
+        if mdb_is_user_table(&*entry) != 0 {
             ttype = 0;
-        } else if mdb_is_system_table(entry) != 0 {
+        } else if mdb_is_system_table(&*entry) != 0 {
             ttype = 1;
         } else if entry_ref.object_type == MDB_QUERY {
             ttype = 2;

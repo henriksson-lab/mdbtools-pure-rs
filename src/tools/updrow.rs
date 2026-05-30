@@ -79,7 +79,7 @@ pub fn run(args: Args) -> i32 {
                     name: col.name().to_owned(),
                 })
                 .collect();
-            mdb_read_indices(table);
+            mdb_read_indices(&mut *table);
             // C: printf("updstr %s\n", updstr);
             {
                 let stdout = std::io::stdout();
@@ -153,8 +153,8 @@ unsafe fn read_to_row(table: *mut MdbTableDef, sargname: &[u8], columns: &[Updat
         // mdb_add_sarg_by_name(table, sargcol, &sarg);
     }
 
-    mdb_rewind_table(table);
-    if mdb_fetch_row(table) != 0 {
+    mdb_rewind_table(&mut *table);
+    if mdb_fetch_row(&mut *table) != 0 {
         // C: printf("row found at page %d row %d\n", cur_phys_pg, cur_row);
         let table_ref: &MdbTableDef = &*table;
         println!(

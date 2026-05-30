@@ -179,11 +179,11 @@ fn test_eval_expr_mixed_is_error() {
         );
         assert_eq!(rc, 1, "mixed string/number comparison should return 1");
         assert_ne!(
-            mdb_sql_has_error(sql),
+            mdb_sql_has_error(&*sql),
             0,
             "mixed comparison should set error"
         );
-        let msg = cstr(mdb_sql_last_error(sql));
+        let msg = cstr(mdb_sql_last_error(&mut *sql));
         assert!(
             msg.contains("strings and numbers"),
             "unexpected error message: `{msg}`"
@@ -255,8 +255,8 @@ fn test_strptime_unquoted_is_error() {
             fmt.as_ptr() as *mut c_char,
         );
         assert!(res.is_null(), "unquoted data should fail");
-        assert_ne!(mdb_sql_has_error(sql), 0, "error state should be set");
-        let msg = cstr(mdb_sql_last_error(sql));
+        assert_ne!(mdb_sql_has_error(&*sql), 0, "error state should be set");
+        let msg = cstr(mdb_sql_last_error(&mut *sql));
         assert!(
             msg.contains("must be a string"),
             "unexpected error: `{msg}`"
@@ -275,19 +275,19 @@ fn test_limit_get_set() {
 
         // Plain count limit.
         let ten = CString::new("10").unwrap();
-        let rc = mdb_sql_add_limit(sql, ten.as_ptr() as *mut c_char, 0);
+        let rc = mdb_sql_add_limit(&mut *sql, ten.as_ptr() as *mut c_char, 0);
         assert_eq!(rc, 0, "add_limit(10,0) should succeed");
-        assert_eq!(mdb_sql_get_limit(sql), 10, "get_limit should report 10");
+        assert_eq!(mdb_sql_get_limit(&*sql), 10, "get_limit should report 10");
 
         // Percent variant within [0,100] is accepted.
         let fifty = CString::new("50").unwrap();
-        let rc = mdb_sql_add_limit(sql, fifty.as_ptr() as *mut c_char, 1);
+        let rc = mdb_sql_add_limit(&mut *sql, fifty.as_ptr() as *mut c_char, 1);
         assert_eq!(rc, 0, "add_limit(50, percent) should succeed");
-        assert_eq!(mdb_sql_get_limit(sql), 50);
+        assert_eq!(mdb_sql_get_limit(&*sql), 50);
 
         // Percent out of range (>100) is rejected with rc=1.
         let big = CString::new("150").unwrap();
-        let rc = mdb_sql_add_limit(sql, big.as_ptr() as *mut c_char, 1);
+        let rc = mdb_sql_add_limit(&mut *sql, big.as_ptr() as *mut c_char, 1);
         assert_eq!(rc, 1, "percent limit > 100 should return 1");
 
         mdb_sql_exit(sql);
@@ -306,8 +306,11 @@ fn test_limit_caps_fetch() {
         assert!(res.is_some());
 
         let five = CString::new("5").unwrap();
-        assert_eq!(mdb_sql_add_limit(sql, five.as_ptr() as *mut c_char, 0), 0);
-        assert_eq!(mdb_sql_get_limit(sql), 5);
+        assert_eq!(
+            mdb_sql_add_limit(&mut *sql, five.as_ptr() as *mut c_char, 0),
+            0
+        );
+        assert_eq!(mdb_sql_get_limit(&*sql), 5);
 
         let mut n = 0;
         let cur_table = (*sql).cur_table.expect("cur_table").as_ptr();
@@ -325,7 +328,7 @@ fn test_limit_caps_fetch() {
         assert!(res.is_some());
         let mut all = 0;
         let cur_table = (*sql).cur_table.expect("cur_table").as_ptr();
-        while mdb_fetch_row(cur_table) != 0 {
+        while mdb_fetch_row(&mut *cur_table) != 0 {
             all += 1;
             if all > 1000 {
                 break;
@@ -347,14 +350,14 @@ fn test_programmatic_build_all_columns() {
 
         // Build "select * from Customers" with no SQL text.
         let tbl = CString::new("Customers").unwrap();
-        assert_eq!(mdb_sql_add_table(sql, tbl.as_ptr() as *mut c_char), 0);
-        mdb_sql_all_columns(sql);
+        assert_eq!(mdb_sql_add_table(&mut *sql, tbl.as_ptr() as *mut c_char), 0);
+        mdb_sql_all_columns(&mut *sql);
         mdb_sql_select(sql);
         assert_eq!(
-            mdb_sql_has_error(sql),
+            mdb_sql_has_error(&*sql),
             0,
             "select should not error: {}",
-            cstr(mdb_sql_last_error(sql))
+            cstr(mdb_sql_last_error(&mut *sql))
         );
         assert!((*sql).cur_table.is_some(), "cur_table should be set");
 
@@ -369,7 +372,7 @@ fn test_programmatic_build_all_columns() {
         assert_ne!(mdb_sql_bind_all(sql), -1, "bind_all should succeed");
         let mut n = 0;
         let cur_table = (*sql).cur_table.expect("cur_table").as_ptr();
-        while mdb_fetch_row(cur_table) != 0 {
+        while mdb_fetch_row(&mut *cur_table) != 0 {
             n += 1;
             if n > 1000 {
                 break;
@@ -392,15 +395,15 @@ fn test_programmatic_build_specific_columns() {
         let tbl = CString::new("Customers").unwrap();
         let c1 = CString::new("CustomerID").unwrap();
         let c2 = CString::new("City").unwrap();
-        assert_eq!(mdb_sql_add_table(sql, tbl.as_ptr() as *mut c_char), 0);
-        assert_eq!(mdb_sql_add_column(sql, c1.as_ptr() as *mut c_char), 0);
-        assert_eq!(mdb_sql_add_column(sql, c2.as_ptr() as *mut c_char), 0);
+        assert_eq!(mdb_sql_add_table(&mut *sql, tbl.as_ptr() as *mut c_char), 0);
+        assert_eq!(mdb_sql_add_column(&mut *sql, c1.as_ptr() as *mut c_char), 0);
+        assert_eq!(mdb_sql_add_column(&mut *sql, c2.as_ptr() as *mut c_char), 0);
         mdb_sql_select(sql);
         assert_eq!(
-            mdb_sql_has_error(sql),
+            mdb_sql_has_error(&*sql),
             0,
             "select error: {}",
-            cstr(mdb_sql_last_error(sql))
+            cstr(mdb_sql_last_error(&mut *sql))
         );
         assert_eq!((*sql).num_columns, 2);
 
@@ -430,7 +433,7 @@ fn test_programmatic_build_specific_columns() {
         let mut first_id = String::new();
         let mut first_city = String::new();
         let cur_table = (*sql).cur_table.expect("cur_table").as_ptr();
-        while mdb_fetch_row(cur_table) != 0 {
+        while mdb_fetch_row(&mut *cur_table) != 0 {
             if n == 0 {
                 first_id = cstr(buf1.as_ptr() as *const c_char);
                 first_city = cstr(buf2.as_ptr() as *const c_char);
@@ -459,7 +462,7 @@ fn test_programmatic_matches_run_query() {
         assert!(res.is_some());
         let mut rq = 0;
         let cur_table = (*sql).cur_table.expect("cur_table").as_ptr();
-        while mdb_fetch_row(cur_table) != 0 {
+        while mdb_fetch_row(&mut *cur_table) != 0 {
             rq += 1;
             if rq > 1000 {
                 break;
@@ -471,13 +474,13 @@ fn test_programmatic_matches_run_query() {
         // programmatic path row count.
         let sql = open();
         let tbl = CString::new("Customers").unwrap();
-        mdb_sql_add_table(sql, tbl.as_ptr() as *mut c_char);
-        mdb_sql_all_columns(sql);
+        mdb_sql_add_table(&mut *sql, tbl.as_ptr() as *mut c_char);
+        mdb_sql_all_columns(&mut *sql);
         mdb_sql_select(sql);
         mdb_sql_bind_all(sql);
         let mut pb = 0;
         let cur_table = (*sql).cur_table.expect("cur_table").as_ptr();
-        while mdb_fetch_row(cur_table) != 0 {
+        while mdb_fetch_row(&mut *cur_table) != 0 {
             pb += 1;
             if pb > 1000 {
                 break;
@@ -503,16 +506,16 @@ fn test_error_state_nonexistent_column() {
         // resets the builder state.
         let tbl = CString::new("Customers").unwrap();
         let bad = CString::new("NoSuchColumn").unwrap();
-        mdb_sql_add_table(sql, tbl.as_ptr() as *mut c_char);
-        mdb_sql_add_column(sql, bad.as_ptr() as *mut c_char);
+        mdb_sql_add_table(&mut *sql, tbl.as_ptr() as *mut c_char);
+        mdb_sql_add_column(&mut *sql, bad.as_ptr() as *mut c_char);
         mdb_sql_select(sql);
 
         assert_ne!(
-            mdb_sql_has_error(sql),
+            mdb_sql_has_error(&*sql),
             0,
             "selecting a bad column should set error"
         );
-        let msg = cstr(mdb_sql_last_error(sql));
+        let msg = cstr(mdb_sql_last_error(&mut *sql));
         assert!(
             msg.contains("NoSuchColumn") || msg.contains("not found"),
             "error message should mention the column: `{msg}`"
@@ -526,7 +529,7 @@ fn test_error_state_nonexistent_column() {
         // successful run_query clears the error flag.
         mdb_sql_reset(sql);
         assert_ne!(
-            mdb_sql_has_error(sql),
+            mdb_sql_has_error(&*sql),
             0,
             "reset() alone does not clear error_msg in upstream (faithful)"
         );
@@ -535,7 +538,7 @@ fn test_error_state_nonexistent_column() {
         let res = mdb_sql_run_query(sql, q.as_ptr());
         assert!(res.is_some(), "valid query after error should succeed");
         assert_eq!(
-            mdb_sql_has_error(sql),
+            mdb_sql_has_error(&*sql),
             0,
             "run_query should clear the error flag"
         );
@@ -551,16 +554,16 @@ fn test_error_state_nonexistent_table() {
         let sql = open();
 
         let bad = CString::new("NoSuchTable").unwrap();
-        mdb_sql_add_table(sql, bad.as_ptr() as *mut c_char);
-        mdb_sql_all_columns(sql);
+        mdb_sql_add_table(&mut *sql, bad.as_ptr() as *mut c_char);
+        mdb_sql_all_columns(&mut *sql);
         mdb_sql_select(sql);
 
         assert_ne!(
-            mdb_sql_has_error(sql),
+            mdb_sql_has_error(&*sql),
             0,
             "selecting from a bad table should set error"
         );
-        let msg = cstr(mdb_sql_last_error(sql));
+        let msg = cstr(mdb_sql_last_error(&mut *sql));
         assert!(
             msg.contains("NoSuchTable") || msg.contains("not a table"),
             "error message should mention the table: `{msg}`"

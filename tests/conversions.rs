@@ -411,7 +411,7 @@ fn test_money_to_string() {
             let bytes = raw.to_le_bytes();
             let pg = (*mdb).pg_buf.as_mut_ptr();
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), pg, 8);
-            col_str(mdb_money_to_string(mdb, 0))
+            col_str(mdb_money_to_string(&*mdb, 0))
         }
 
         // 1.0000  (10000)
@@ -460,7 +460,7 @@ fn test_numeric_to_string() {
             // So store the low 32 bits there.
             let lo = mag_lo32.to_le_bytes();
             std::ptr::copy_nonoverlapping(lo.as_ptr(), pg.add(13), 4);
-            col_str(mdb_numeric_to_string(mdb, 0, scale, prec))
+            col_str(mdb_numeric_to_string(&*mdb, 0, scale, prec))
         }
 
         // value 0
@@ -496,7 +496,7 @@ fn test_real_products_unitprice() {
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null(), "Products table not found");
-        assert!(mdb_read_columns(table), "mdb_read_columns failed");
+        assert!(mdb_read_columns(&mut *table), "mdb_read_columns failed");
         let cols = &(*table).columns;
         let ncols = (*table).num_cols as usize;
 
@@ -511,17 +511,22 @@ fn test_real_products_unitprice() {
         }
         let price_idx = price_idx.expect("UnitPrice column not found");
 
-        mdb_rewind_table(table);
+        mdb_rewind_table(&mut *table);
         let mut bufs: Vec<*mut c_char> = Vec::with_capacity(ncols);
         let mut lens: Vec<c_int> = vec![0; ncols];
         for i in 0..ncols {
             let buf = libc::malloc(MDB_BIND_SIZE) as *mut c_char;
             bufs.push(buf);
-            mdb_bind_column(table, (i + 1) as c_int, buf as *mut c_void, &mut lens[i]);
+            mdb_bind_column(
+                &mut *table,
+                (i + 1) as c_int,
+                buf as *mut c_void,
+                &mut lens[i],
+            );
         }
 
         let mut checked = 0;
-        while mdb_fetch_row(table) != 0 && checked < 5 {
+        while mdb_fetch_row(&mut *table) != 0 && checked < 5 {
             let s = CStr::from_ptr(bufs[price_idx])
                 .to_string_lossy()
                 .into_owned();

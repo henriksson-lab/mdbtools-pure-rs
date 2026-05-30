@@ -18,9 +18,9 @@ pub unsafe fn LLVMFuzzerTestOneInput(Data: *const u8, Size: usize) -> i32 {
             let entry: *mut MdbCatalogEntry = mdb_catalog_entry(&(*mdb).catalog, j as usize);
             if let Some(table) = mdb_read_table(entry) {
                 let table = table.as_ptr();
-                mdb_read_columns(table);
-                mdb_rewind_table(table);
-                while mdb_fetch_row(table) != 0 {}
+                mdb_read_columns(&mut *table);
+                mdb_rewind_table(&mut *table);
+                while mdb_fetch_row(&mut *table) != 0 {}
                 mdb_free_tabledef(table);
             }
             j += 1;

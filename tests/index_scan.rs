@@ -50,8 +50,8 @@ unsafe fn open_table(name: &str) -> (*mut MdbHandle, *mut MdbTableDef) {
         .expect("table not found")
         .as_ptr();
     assert!(!table.is_null(), "table {name} not found");
-    let _ = mdb_read_columns(table);
-    mdb_read_indices(table);
+    let _ = mdb_read_columns(&mut *table);
+    mdb_read_indices(&mut *table);
     (mdb, table)
 }
 
@@ -257,17 +257,22 @@ fn test_index_walk_products_primarykey() {
 /// its strategy/sargs already configured.
 unsafe fn fetch_all(table: *mut MdbTableDef) -> Vec<Vec<String>> {
     let ncols = (*table).num_cols as usize;
-    mdb_rewind_table(table);
+    mdb_rewind_table(&mut *table);
     let mut bufs: Vec<*mut c_char> = Vec::with_capacity(ncols);
     let mut lens: Vec<c_int> = vec![0; ncols];
     for i in 0..ncols {
         let buf = libc::malloc(MDB_BIND_SIZE) as *mut c_char;
         *buf = 0;
         bufs.push(buf);
-        mdb_bind_column(table, (i + 1) as c_int, buf as *mut c_void, &mut lens[i]);
+        mdb_bind_column(
+            &mut *table,
+            (i + 1) as c_int,
+            buf as *mut c_void,
+            &mut lens[i],
+        );
     }
     let mut rows = Vec::new();
-    while mdb_fetch_row(table) != 0 {
+    while mdb_fetch_row(&mut *table) != 0 {
         let mut r = Vec::with_capacity(ncols);
         for i in 0..ncols {
             r.push(cstr(bufs[i]));
@@ -396,7 +401,7 @@ fn test_index_scan_vs_table_scan_with_text_sarg() {
         // mdb_fetch_row calls mdb_index_scan_free at end-of-scan; calling it
         // again is a no-op (it nulls chain/mdbidx), and guards the case where
         // the scan was aborted early.
-        mdb_index_scan_free(table_b);
+        mdb_index_scan_free(&mut *table_b);
         eprintln!(
             "index scan returned {} row(s) for CustomerID={target}",
             idx_rows.len()
@@ -453,7 +458,7 @@ fn test_index_scan_full_table_equivalence() {
         mdb_read_pg((*table_b).mdbidx, (*pk).first_pg as std::os::raw::c_ulong);
 
         let idx_rows = fetch_all(table_b);
-        mdb_index_scan_free(table_b);
+        mdb_index_scan_free(&mut *table_b);
         let mut idx_ids: Vec<String> = idx_rows.iter().map(|r| r[cust_idx].clone()).collect();
         idx_ids.sort();
 

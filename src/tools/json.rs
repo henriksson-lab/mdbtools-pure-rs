@@ -188,13 +188,13 @@ pub fn run(args: Args) -> i32 {
             .as_ref()
             .map(|s| std::ffi::CString::new(s.as_str()).unwrap());
         if let Some(fmt) = &date_fmt {
-            mdb_set_date_fmt(mdb, fmt.as_ptr().cast_mut());
+            mdb_set_date_fmt(&mut *mdb, fmt.as_ptr().cast_mut());
         }
         if let Some(fmt) = &shortdate_fmt {
-            mdb_set_shortdate_fmt(mdb, fmt.as_ptr().cast_mut());
+            mdb_set_shortdate_fmt(&mut *mdb, fmt.as_ptr().cast_mut());
         }
 
-        mdb_set_bind_size(mdb, EXPORT_BIND_SIZE);
+        mdb_set_bind_size(&mut *mdb, EXPORT_BIND_SIZE);
 
         let Some(table_owner) = db.read_table(&args.table) else {
             eprintln!(
@@ -205,7 +205,7 @@ pub fn run(args: Args) -> i32 {
         };
         let table = table_owner.as_raw();
 
-        mdb_rewind_table(table);
+        mdb_rewind_table(&mut *table);
 
         // Cache fields that are stable across the fetch loop.
         let columns: Vec<OutputColumn> = table_owner
@@ -223,7 +223,7 @@ pub fn run(args: Args) -> i32 {
         {
             let stdout = std::io::stdout();
             let mut outfile = stdout.lock();
-            while mdb_fetch_row(table) != 0 {
+            while mdb_fetch_row(&mut *table) != 0 {
                 outfile.write_all(ROW_START).ok();
                 let mut add_delimiter = false;
                 for (i, col) in columns.iter().enumerate() {

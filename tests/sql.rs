@@ -32,7 +32,7 @@ unsafe fn run_query(sql: *mut MdbSQL, query: &str) -> (Vec<String>, Vec<Vec<Stri
     assert!(
         res.is_some(),
         "query failed: `{query}` err=`{}`",
-        cstr(mdb_sql_last_error(sql))
+        cstr(mdb_sql_last_error(&mut *sql))
     );
 
     let ncols = (*sql).num_columns;
@@ -44,7 +44,7 @@ unsafe fn run_query(sql: *mut MdbSQL, query: &str) -> (Vec<String>, Vec<Vec<Stri
 
     let mut rows = Vec::new();
     let cur_table = (*sql).cur_table.expect("cur_table").as_ptr();
-    while mdb_fetch_row(cur_table) != 0 {
+    while mdb_fetch_row(&mut *cur_table) != 0 {
         let mut row = Vec::new();
         for j in 0..ncols {
             let buf = (&(*sql).bound_values)[j as usize];
@@ -146,8 +146,8 @@ fn test_sql_parse_error_is_reported() {
         let q = CString::new("this is not valid sql").unwrap();
         let res = mdb_sql_run_query(sql, q.as_ptr());
         assert!(res.is_none(), "invalid SQL should fail");
-        assert_ne!(mdb_sql_has_error(sql), 0, "error flag should be set");
-        eprintln!("parse error msg: {}", cstr(mdb_sql_last_error(sql)));
+        assert_ne!(mdb_sql_has_error(&*sql), 0, "error flag should be set");
+        eprintln!("parse error msg: {}", cstr(mdb_sql_last_error(&mut *sql)));
 
         mdb_sql_exit(sql);
     }

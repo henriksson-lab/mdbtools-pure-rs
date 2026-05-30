@@ -7,7 +7,7 @@
 //!   if (argc<2) usage; exit(1)
 //!   mdb = mdb_open(argv[1], MDB_NOFLAGS);
 //!   mdb_read_pg(mdb, 1);
-//!   mdb_find_row(mdb, 0, &row_start, &map_sz);
+//!   mdb_find_row(&mut *mdb, 0, &row_start, &map_sz);
 //!   map_buf = &mdb->pg_buf[row_start];
 //!   map_sz--;
 //!   if (map_buf[0]==0) while (map_buf[map_sz]==0xff) map_sz--;
@@ -51,7 +51,7 @@ pub fn run(args: Args) -> i32 {
         }
         let mdb = db.as_raw();
 
-        mdb_find_row(mdb, 0, &mut row_start, &mut map_sz);
+        mdb_find_row(&mut *mdb, 0, &mut row_start, &mut map_sz);
         map_buf = db.page_buffer().as_ptr().add(row_start as usize) as *mut u8;
         map_sz -= 1;
         /*

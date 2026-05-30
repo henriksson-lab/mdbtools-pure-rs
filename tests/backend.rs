@@ -64,7 +64,10 @@ unsafe fn open_table(
             let table = mdb_read_table(entry)
                 .unwrap_or_else(|| panic!("read_table failed for `{name}`"))
                 .as_ptr();
-            assert!(mdb_read_columns(table), "read_columns failed for `{name}`");
+            assert!(
+                mdb_read_columns(&mut *table),
+                "read_columns failed for `{name}`"
+            );
             return table;
         }
     }

@@ -93,7 +93,7 @@ fn test_create_temp_table_and_columns() {
             "TEXT col_size should be the requested size"
         );
         assert_eq!(tcol0.is_fixed, 0);
-        mdb_temp_table_add_col(table, &mut tcol0);
+        mdb_temp_table_add_col(&mut *table, &mut tcol0);
 
         // After adding one col: num_cols==1, num_var_cols==1 (col is variable),
         // and the stack col got col_num/var_col_num assigned.
@@ -116,7 +116,7 @@ fn test_create_temp_table_and_columns() {
         assert_eq!(tcol1.col_type, MDB_INT);
         assert_eq!(tcol1.col_size, 2, "INT col_size should be fixed size 2");
         assert_eq!(tcol1.is_fixed, 1);
-        mdb_temp_table_add_col(table, &mut tcol1);
+        mdb_temp_table_add_col(&mut *table, &mut tcol1);
 
         // Fixed col does NOT bump num_var_cols.
         assert_eq!((*table).num_cols, 2, "num_cols after second add");
@@ -128,7 +128,7 @@ fn test_create_temp_table_and_columns() {
         assert_eq!(tcol1.col_num, 1, "second col_num should be 1");
 
         // Finalize: compute fixed_offset for the fixed columns.
-        mdb_temp_columns_end(table);
+        mdb_temp_columns_end(&mut *table);
 
         // Inspect the *stored* copies (g_memdup'd into the columns array), which
         // is what the rest of the engine reads.
@@ -175,17 +175,17 @@ fn test_temp_columns_end_fixed_offsets() {
         let a = CString::new("a").unwrap();
         let mut c0: MdbColumn = MdbColumn::default();
         mdb_fill_temp_col(&mut c0, a.as_ptr() as *mut c_char, 0, MDB_INT, true);
-        mdb_temp_table_add_col(table, &mut c0);
+        mdb_temp_table_add_col(&mut *table, &mut c0);
 
         let b = CString::new("b").unwrap();
         let mut c1: MdbColumn = MdbColumn::default();
         mdb_fill_temp_col(&mut c1, b.as_ptr() as *mut c_char, 0, MDB_LONGINT, true);
-        mdb_temp_table_add_col(table, &mut c1);
+        mdb_temp_table_add_col(&mut *table, &mut c1);
 
         assert_eq!((*table).num_cols, 2);
         assert_eq!((*table).num_var_cols, 0, "both fixed -> no var cols");
 
-        mdb_temp_columns_end(table);
+        mdb_temp_columns_end(&mut *table);
 
         let s0 = (&(*table).columns)[0];
         let s1 = (&(*table).columns)[1];
@@ -251,7 +251,7 @@ fn test_sql_list_tables() {
         assert!(
             res.is_some(),
             "list tables failed: {}",
-            cstr(mdb_sql_last_error(sql))
+            cstr(mdb_sql_last_error(&mut *sql))
         );
 
         // Single synthetic column named "Tables".
@@ -265,7 +265,7 @@ fn test_sql_list_tables() {
 
         let mut names = Vec::new();
         let cur_table = (*sql).cur_table.expect("cur_table").as_ptr();
-        while mdb_fetch_row(cur_table) != 0 {
+        while mdb_fetch_row(&mut *cur_table) != 0 {
             let buf = (&(*sql).bound_values)[0];
             names.push(cstr(buf));
             if names.len() >= 1000 {
@@ -301,7 +301,7 @@ fn test_sql_describe_table() {
         assert!(
             res.is_some(),
             "describe table failed: {}",
-            cstr(mdb_sql_last_error(sql))
+            cstr(mdb_sql_last_error(&mut *sql))
         );
 
         // Three synthetic columns.
@@ -316,7 +316,7 @@ fn test_sql_describe_table() {
 
         let mut rows = Vec::new();
         let cur_table = (*sql).cur_table.expect("cur_table").as_ptr();
-        while mdb_fetch_row(cur_table) != 0 {
+        while mdb_fetch_row(&mut *cur_table) != 0 {
             let mut row = Vec::new();
             for j in 0..(*sql).num_columns {
                 let buf = (&(*sql).bound_values)[j as usize];

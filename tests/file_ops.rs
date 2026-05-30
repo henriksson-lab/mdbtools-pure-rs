@@ -357,7 +357,7 @@ fn test_swap_pgbuf_exchanges_buffers() {
             "pages 0 and 1 must differ for a meaningful swap"
         );
 
-        mdb_swap_pgbuf(mdb);
+        mdb_swap_pgbuf(&mut *mdb);
 
         let pg_after: Vec<u8> = (*mdb).pg_buf.to_vec();
         let alt_after: Vec<u8> = (*mdb).alt_pg_buf.to_vec();

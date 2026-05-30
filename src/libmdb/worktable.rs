@@ -27,28 +27,27 @@ fn copy_cstr_bounded(dst: &mut [u8], src: &[u8]) {
 
 /// void mdb_fill_temp_col(MdbColumn *tcol, char *col_name, int col_size, int col_type, int is_fixed)
 pub unsafe fn mdb_fill_temp_col(
-    tcol: *mut MdbColumn,
+    tcol: &mut MdbColumn,
     col_name: *mut c_char,
     col_size: i32,
     col_type: i32,
     is_fixed: bool,
 ) {
-    std::ptr::write_bytes(tcol as *mut u8, 0, std::mem::size_of::<MdbColumn>());
-    let tcol_ref = &mut *tcol;
+    *tcol = MdbColumn::default();
     let src_bytes = c_str_bytes(col_name);
-    copy_cstr_bounded(&mut tcol_ref.name, src_bytes);
-    tcol_ref.col_type = col_type;
+    copy_cstr_bounded(&mut tcol.name, src_bytes);
+    tcol.col_type = col_type;
     if (col_type == MDB_TEXT) || (col_type == MDB_MEMO) {
-        tcol_ref.col_size = col_size;
+        tcol.col_size = col_size;
     } else {
-        tcol_ref.col_size = mdb_col_fixed_size(tcol);
+        tcol.col_size = mdb_col_fixed_size(tcol);
     }
-    tcol_ref.is_fixed = is_fixed as u8;
+    tcol.is_fixed = is_fixed as u8;
 }
 
 /// void mdb_fill_temp_field(MdbField *field, void *value, int siz, int is_fixed, int is_null, int start, int colnum)
 pub unsafe fn mdb_fill_temp_field(
-    field: *mut MdbField,
+    field: &mut MdbField,
     value: *mut c_void,
     siz: i32,
     is_fixed: bool,
@@ -56,7 +55,6 @@ pub unsafe fn mdb_fill_temp_field(
     start: i32,
     colnum: i32,
 ) {
-    let field = &mut *field;
     field.value = value;
     field.siz = siz;
     field.is_fixed = is_fixed as u8;
@@ -88,26 +86,21 @@ pub unsafe fn mdb_create_temp_table(mdb: *mut MdbHandle, name: *mut c_char) -> *
 }
 
 /// void mdb_temp_table_add_col(MdbTableDef *table, MdbColumn *col)
-pub unsafe fn mdb_temp_table_add_col(table: *mut MdbTableDef, col: *mut MdbColumn) {
-    let table_ref = &mut *table;
-    let col_ref = &mut *col;
-    col_ref.table = table;
-    col_ref.col_num = table_ref.num_cols as i32;
-    if col_ref.is_fixed == 0 {
-        col_ref.var_col_num = table_ref.num_var_cols;
-        table_ref.num_var_cols += 1;
+pub unsafe fn mdb_temp_table_add_col(table: &mut MdbTableDef, col: &mut MdbColumn) {
+    col.table = table;
+    col.col_num = table.num_cols as i32;
+    if col.is_fixed == 0 {
+        col.var_col_num = table.num_var_cols;
+        table.num_var_cols += 1;
     }
-    table_ref
-        .columns
-        .push(Box::into_raw(Box::new((*col).clone())));
-    table_ref.num_cols += 1;
+    table.columns.push(Box::into_raw(Box::new(col.clone())));
+    table.num_cols += 1;
 }
 
 /// void mdb_temp_columns_end(MdbTableDef *table)
 ///
 /// Should be called after setting up all temp table columns
-pub unsafe fn mdb_temp_columns_end(table: *mut MdbTableDef) {
-    let table = &mut *table;
+pub unsafe fn mdb_temp_columns_end(table: &mut MdbTableDef) {
     let mut start: u32 = 0;
 
     for i in 0..table.num_cols {

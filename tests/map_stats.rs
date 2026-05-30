@@ -80,7 +80,7 @@ unsafe fn open_table(name: &str) -> (*mut MdbHandle, *mut MdbTableDef) {
         "mdb_read_table_by_name({name}) returned NULL"
     );
     assert!(
-        mdb_read_columns(table),
+        mdb_read_columns(&mut *table),
         "mdb_read_columns({name}) returned NULL"
     );
     (mdb, table)
@@ -89,17 +89,22 @@ unsafe fn open_table(name: &str) -> (*mut MdbHandle, *mut MdbTableDef) {
 /// Bind every column and fetch all rows (capped), so a real page-read scan happens.
 unsafe fn scan_all_rows(table: *mut MdbTableDef, cap: usize) -> usize {
     let ncols = (*table).num_cols as usize;
-    mdb_rewind_table(table);
+    mdb_rewind_table(&mut *table);
     let mut bufs: Vec<*mut c_char> = Vec::with_capacity(ncols);
     let mut lens: Vec<c_int> = vec![0; ncols];
     for i in 0..ncols {
         let buf = libc::malloc(MDB_BIND_SIZE) as *mut c_char;
         assert!(!buf.is_null());
         bufs.push(buf);
-        mdb_bind_column(table, (i + 1) as c_int, buf as *mut c_void, &mut lens[i]);
+        mdb_bind_column(
+            &mut *table,
+            (i + 1) as c_int,
+            buf as *mut c_void,
+            &mut lens[i],
+        );
     }
     let mut rows = 0usize;
-    while mdb_fetch_row(table) != 0 {
+    while mdb_fetch_row(&mut *table) != 0 {
         rows += 1;
         if rows >= cap {
             break;
@@ -127,7 +132,7 @@ fn test_stats_counts_page_reads() {
     unsafe {
         let (mdb, table) = open_table("Orders");
 
-        mdb_stats_on(mdb);
+        mdb_stats_on(&mut *mdb);
         assert!(
             !(*mdb).stats.is_null(),
             "stats struct not allocated by mdb_stats_on"
@@ -151,7 +156,7 @@ fn test_stats_counts_page_reads() {
         assert_eq!((*(*mdb).stats).collect, TRUE, "collect should still be on");
 
         // Capture mdb_dump_stats output into a Vec<u8> via &mut dyn Write.
-        let dumped = capture_dump(|w| mdb_dump_stats(mdb, w));
+        let dumped = capture_dump(|w| mdb_dump_stats(&*mdb, w));
         eprintln!("mdb_dump_stats produced: {dumped:?}");
         assert!(
             dumped.contains("Physical Page Reads:"),
@@ -163,7 +168,7 @@ fn test_stats_counts_page_reads() {
         );
 
         // Turn stats off: further page reads must NOT be counted.
-        mdb_stats_off(mdb);
+        mdb_stats_off(&mut *mdb);
         assert_eq!(
             (*(*mdb).stats).collect,
             FALSE,
@@ -200,8 +205,8 @@ fn test_dump_stats_without_collection_is_noop() {
         );
         // Must not crash / dereference NULL.
         let mut sink: Vec<u8> = Vec::new();
-        mdb_dump_stats(mdb, &mut sink);
-        mdb_stats_off(mdb); // also a no-op on NULL stats
+        mdb_dump_stats(&*mdb, &mut sink);
+        mdb_stats_off(&mut *mdb); // also a no-op on NULL stats
         mdb_close(mdb);
     }
 }
@@ -260,7 +265,7 @@ fn test_free_map_walk() {
         // mdb_map_find_next_freepage: must return a valid page (>0), or 0/-1
         // (0 => would allocate a new page; -1 => map read error), never crash.
         for &row_size in &[1, 100, 1000] {
-            let fp = mdb_map_find_next_freepage(table, row_size);
+            let fp = mdb_map_find_next_freepage(&mut *table, row_size);
             eprintln!("mdb_map_find_next_freepage(row_size={row_size}) = {fp}");
             assert!(
                 fp >= -1,
@@ -296,7 +301,7 @@ fn test_pg_get_freespace_sane() {
         let got = mdb_read_pg(mdb, first_dpg as std::os::raw::c_ulong);
         assert_eq!(got, pg_size as isize, "did not read a full data page");
 
-        let free = mdb_pg_get_freespace(mdb);
+        let free = mdb_pg_get_freespace(&mut *mdb);
         eprintln!("first data page {first_dpg}: freespace={free}, pg_size={pg_size}");
         assert!(free >= 0, "freespace negative ({free})");
         assert!(free < pg_size, "freespace {free} >= page size {pg_size}");

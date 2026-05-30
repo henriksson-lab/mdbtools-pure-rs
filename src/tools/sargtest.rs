@@ -61,7 +61,7 @@ unsafe fn print_table(table: *mut MdbTableDef, column_names: &[String]) {
         std::ptr::from_mut(&mut sarg),
     );
 
-    mdb_rewind_table(table);
+    mdb_rewind_table(&mut *table);
 
     // Bind one Rust-owned buffer per column. The raw layer borrows these
     // pointers across the fetch loop, so the buffers stay alive until scanning
@@ -86,7 +86,7 @@ unsafe fn print_table(table: *mut MdbTableDef, column_names: &[String]) {
     drop(stdout);
 
     /* print each row */
-    while mdb_fetch_row(table) != 0 {
+    while mdb_fetch_row(&mut *table) != 0 {
         let stdout = std::io::stdout();
         let mut stdout = stdout.lock();
         write_cstr(&mut stdout, bound_values.value_as_c_char(0));

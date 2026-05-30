@@ -263,7 +263,7 @@ fn test_sargs_and_or_not_trees() {
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null());
-        let _ = mdb_read_columns(table);
+        let _ = mdb_read_columns(&mut *table);
 
         let country = find_col(table, "Country");
         let city = find_col(table, "City");
@@ -371,7 +371,7 @@ fn test_end_to_end_and_filter() {
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null());
-        let _ = mdb_read_columns(table);
+        let _ = mdb_read_columns(&mut *table);
         let ncols = (*table).num_cols as usize;
 
         let country = find_col(table, "Country");
@@ -387,7 +387,7 @@ fn test_end_to_end_and_filter() {
         and_node.right = &mut leaf_city;
 
         (*table).sarg_tree = &mut and_node;
-        mdb_rewind_table(table);
+        mdb_rewind_table(&mut *table);
 
         let mut bufs: Vec<*mut c_char> = Vec::with_capacity(ncols);
         let mut lens: Vec<c_int> = vec![0; ncols];
@@ -397,7 +397,12 @@ fn test_end_to_end_and_filter() {
             let buf = libc::malloc(MDB_BIND_SIZE) as *mut c_char;
             *buf = 0;
             bufs.push(buf);
-            mdb_bind_column(table, (i + 1) as c_int, buf as *mut c_void, &mut lens[i]);
+            mdb_bind_column(
+                &mut *table,
+                (i + 1) as c_int,
+                buf as *mut c_void,
+                &mut lens[i],
+            );
             let col = (&(*table).columns)[i];
             match (*col).name_str().as_ref() {
                 "Country" => ci = i,
@@ -408,7 +413,7 @@ fn test_end_to_end_and_filter() {
 
         let mut rows = 0;
         let mut guard = 0;
-        while mdb_fetch_row(table) != 0 {
+        while mdb_fetch_row(&mut *table) != 0 {
             let c = cstr(bufs[ci]);
             let t = cstr(bufs[ti]);
             assert_eq!(c, "Germany", "AND filter leaked non-German row: {c:?}");
@@ -444,7 +449,7 @@ fn test_end_to_end_or_filter_is_union() {
             let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
                 .expect("table not found")
                 .as_ptr();
-            let _ = mdb_read_columns(table);
+            let _ = mdb_read_columns(&mut *table);
             let country = find_col(table, "Country");
             let mut leaf = mk_str(MDB_EQUAL, want);
             leaf.col = country;
@@ -468,7 +473,7 @@ fn test_end_to_end_or_filter_is_union() {
         let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
             .expect("table not found")
             .as_ptr();
-        let _ = mdb_read_columns(table);
+        let _ = mdb_read_columns(&mut *table);
         let ncols = (*table).num_cols as usize;
         let country = find_col(table, "Country");
 
@@ -481,7 +486,7 @@ fn test_end_to_end_or_filter_is_union() {
         or_node.left = &mut leaf_g;
         or_node.right = &mut leaf_f;
         (*table).sarg_tree = &mut or_node;
-        mdb_rewind_table(table);
+        mdb_rewind_table(&mut *table);
 
         let mut bufs: Vec<*mut c_char> = Vec::with_capacity(ncols);
         let mut lens: Vec<c_int> = vec![0; ncols];
@@ -490,7 +495,12 @@ fn test_end_to_end_or_filter_is_union() {
             let buf = libc::malloc(MDB_BIND_SIZE) as *mut c_char;
             *buf = 0;
             bufs.push(buf);
-            mdb_bind_column(table, (i + 1) as c_int, buf as *mut c_void, &mut lens[i]);
+            mdb_bind_column(
+                &mut *table,
+                (i + 1) as c_int,
+                buf as *mut c_void,
+                &mut lens[i],
+            );
             let col = (&(*table).columns)[i];
             if (*col).name_str() == "Country" {
                 ci = i;
@@ -499,7 +509,7 @@ fn test_end_to_end_or_filter_is_union() {
 
         let mut or_count = 0;
         let mut guard = 0;
-        while mdb_fetch_row(table) != 0 {
+        while mdb_fetch_row(&mut *table) != 0 {
             let c = cstr(bufs[ci]);
             assert!(
                 c == "Germany" || c == "France",
@@ -529,18 +539,23 @@ fn test_end_to_end_or_filter_is_union() {
 /// Fetch all rows of a (sarg-tree-installed) table and count them.
 unsafe fn count_rows(table: *mut MdbTableDef) -> usize {
     let ncols = (*table).num_cols as usize;
-    mdb_rewind_table(table);
+    mdb_rewind_table(&mut *table);
     let mut bufs: Vec<*mut c_char> = Vec::with_capacity(ncols);
     let mut lens: Vec<c_int> = vec![0; ncols];
     for i in 0..ncols {
         let buf = libc::malloc(MDB_BIND_SIZE) as *mut c_char;
         *buf = 0;
         bufs.push(buf);
-        mdb_bind_column(table, (i + 1) as c_int, buf as *mut c_void, &mut lens[i]);
+        mdb_bind_column(
+            &mut *table,
+            (i + 1) as c_int,
+            buf as *mut c_void,
+            &mut lens[i],
+        );
     }
     let mut n = 0;
     let mut guard = 0;
-    while mdb_fetch_row(table) != 0 {
+    while mdb_fetch_row(&mut *table) != 0 {
         n += 1;
         guard += 1;
         if guard > 1000 {
@@ -631,7 +646,7 @@ fn test_find_indexable_sargs_adds_to_indexed_column() {
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null());
-        let _ = mdb_read_columns(table);
+        let _ = mdb_read_columns(&mut *table);
 
         // CustomerID is the primary key (indexed) column on Customers.
         let pk = find_col(table, "CustomerID");

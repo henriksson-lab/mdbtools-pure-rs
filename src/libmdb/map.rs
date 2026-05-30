@@ -95,26 +95,20 @@ pub unsafe fn mdb_map_find_next(
 }
 
 /// gint32 mdb_alloc_page(MdbTableDef *table)
-pub unsafe fn mdb_alloc_page(_table: *mut MdbTableDef) -> i32 {
+pub fn mdb_alloc_page(_table: &mut MdbTableDef) -> i32 {
     println!("Allocating new page");
     0
 }
 
 /// gint32 mdb_map_find_next_freepage(MdbTableDef *table, int row_size)
-pub unsafe fn mdb_map_find_next_freepage(table: *mut MdbTableDef, row_size: i32) -> i32 {
-    let table_ref = &*table;
-    let entry: *mut MdbCatalogEntry = table_ref.entry;
+pub unsafe fn mdb_map_find_next_freepage(table: &mut MdbTableDef, row_size: i32) -> i32 {
+    let entry: *mut MdbCatalogEntry = table.entry;
     let mdb: *mut MdbHandle = (*entry).mdb;
     let mut pgnum: i32;
     let mut cur_pg: u32 = 0;
 
     loop {
-        pgnum = mdb_map_find_next(
-            mdb,
-            table_ref.free_usage_map,
-            table_ref.freemap_sz as u32,
-            cur_pg,
-        );
+        pgnum = mdb_map_find_next(mdb, table.free_usage_map, table.freemap_sz as u32, cur_pg);
         //printf("looking at page %d\n", pgnum);
         if pgnum == 0 {
             /* allocate new page */
@@ -126,7 +120,7 @@ pub unsafe fn mdb_map_find_next_freepage(table: *mut MdbTableDef, row_size: i32)
         cur_pg = pgnum as u32;
 
         mdb_read_pg(mdb, pgnum as u64);
-        let free_space = mdb_pg_get_freespace(mdb);
+        let free_space = mdb_pg_get_freespace(&mut *mdb);
 
         if free_space >= row_size {
             break;

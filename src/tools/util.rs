@@ -67,7 +67,7 @@ impl BindBuffers {
     pub(super) unsafe fn bind_all(&mut self, table: *mut MdbTableDef) -> Result<(), i32> {
         for (idx, (value, len)) in self.values.iter_mut().zip(&mut self.lens).enumerate() {
             let ret = mdb_bind_column(
-                table,
+                &mut *table,
                 idx as i32 + 1,
                 value.as_mut_ptr().cast::<c_void>(),
                 std::ptr::from_mut(len),
@@ -85,7 +85,7 @@ impl BindBuffers {
     ) -> Result<(), i32> {
         for (idx, value) in self.values.iter_mut().enumerate() {
             let ret = mdb_bind_column(
-                table,
+                &mut *table,
                 idx as i32 + 1,
                 value.as_mut_ptr().cast::<c_void>(),
                 std::ptr::null_mut(),
@@ -172,7 +172,7 @@ impl RawBuffer {
         len: Option<&mut i32>,
     ) -> i32 {
         let len_ptr = len.map_or(std::ptr::null_mut(), std::ptr::from_mut);
-        mdb_bind_column_by_name(table, name, self.as_mut_c_void(), len_ptr)
+        mdb_bind_column_by_name(&mut *table, name, self.as_mut_c_void(), len_ptr)
     }
 
     pub(super) unsafe fn bind_by_cstr(

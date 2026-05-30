@@ -71,19 +71,19 @@ fn test_kkd_to_props_customers_lvprop() {
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null(), "could not read MSysObjects");
-        mdb_read_columns(table);
-        mdb_rewind_table(table);
+        mdb_read_columns(&mut *table);
+        mdb_rewind_table(&mut *table);
 
         let name = libc::malloc((*mdb).bind_size) as *mut c_char;
         let buf = libc::malloc((*mdb).bind_size);
         mdb_bind_column_by_name(
-            table,
+            &mut *table,
             c"Name".as_ptr() as *mut c_char,
             name as *mut c_void,
             std::ptr::null_mut(),
         );
         let col_num = mdb_bind_column_by_name(
-            table,
+            &mut *table,
             c"LvProp".as_ptr() as *mut c_char,
             buf,
             std::ptr::null_mut(),
@@ -94,7 +94,7 @@ fn test_kkd_to_props_customers_lvprop() {
         let wanted = CString::new("Customers").unwrap();
         let mut kkd: *mut c_void = std::ptr::null_mut();
         let mut size: usize = 0;
-        while mdb_fetch_row(table) != 0 {
+        while mdb_fetch_row(&mut *table) != 0 {
             if libc::strcmp(name, wanted.as_ptr()) == 0 {
                 let col = (&(*table).columns)[(col_num - 1) as usize];
                 let mut s: usize = 0;
@@ -145,7 +145,7 @@ fn test_kkd_to_props_customers_lvprop() {
         let mut dump_buf: Vec<u8> = Vec::new();
         for i in 0..aprops.len() {
             let props = aprops[i];
-            mdb_dump_props(props, &mut dump_buf, true);
+            mdb_dump_props(&*props, &mut dump_buf, true);
         }
         let dump = String::from_utf8_lossy(&dump_buf).into_owned();
         eprintln!("--- mdb_dump_props output ---\n{dump}\n--- end ---");
@@ -189,7 +189,7 @@ fn test_table_and_column_props_well_formed() {
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null(), "mdb_read_table_by_name(Customers) NULL");
-        assert!(mdb_read_columns(table), "mdb_read_columns failed");
+        assert!(mdb_read_columns(&mut *table), "mdb_read_columns failed");
         let cols = &(*table).columns;
 
         // Table-level props: may or may not be present, but if present must be
@@ -283,19 +283,19 @@ fn test_concrete_description_property_value() {
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null());
-        mdb_read_columns(table);
-        mdb_rewind_table(table);
+        mdb_read_columns(&mut *table);
+        mdb_rewind_table(&mut *table);
 
         let name = libc::malloc((*mdb).bind_size) as *mut c_char;
         let buf = libc::malloc((*mdb).bind_size);
         mdb_bind_column_by_name(
-            table,
+            &mut *table,
             c"Name".as_ptr() as *mut c_char,
             name as *mut c_void,
             std::ptr::null_mut(),
         );
         let col_num = mdb_bind_column_by_name(
-            table,
+            &mut *table,
             c"LvProp".as_ptr() as *mut c_char,
             buf,
             std::ptr::null_mut(),
@@ -304,7 +304,7 @@ fn test_concrete_description_property_value() {
 
         let wanted = CString::new("Customers").unwrap();
         let mut description: Option<String> = None;
-        while mdb_fetch_row(table) != 0 {
+        while mdb_fetch_row(&mut *table) != 0 {
             if libc::strcmp(name, wanted.as_ptr()) != 0 {
                 continue;
             }

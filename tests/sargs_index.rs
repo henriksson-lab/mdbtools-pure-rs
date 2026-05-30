@@ -259,7 +259,7 @@ fn test_sarg_filter_country_germany() {
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null());
-        let _ = mdb_read_columns(table);
+        let _ = mdb_read_columns(&mut *table);
         let ncols = (*table).num_cols as usize;
 
         let country = find_col(table, "Country");
@@ -295,7 +295,7 @@ fn test_sarg_filter_country_germany() {
         node.value.s[germany.len()] = 0;
         (*table).sarg_tree = &mut node;
 
-        mdb_rewind_table(table);
+        mdb_rewind_table(&mut *table);
 
         // bind every column
         let mut bufs: Vec<*mut c_char> = Vec::with_capacity(ncols);
@@ -305,7 +305,12 @@ fn test_sarg_filter_country_germany() {
             let buf = libc::malloc(MDB_BIND_SIZE) as *mut c_char;
             *buf = 0;
             bufs.push(buf);
-            mdb_bind_column(table, (i + 1) as c_int, buf as *mut c_void, &mut lens[i]);
+            mdb_bind_column(
+                &mut *table,
+                (i + 1) as c_int,
+                buf as *mut c_void,
+                &mut lens[i],
+            );
             let col = (&(*table).columns)[i];
             if (*col).name_str() == "Country" {
                 country_idx = i;
@@ -315,7 +320,7 @@ fn test_sarg_filter_country_germany() {
 
         let mut matched = 0;
         let mut total = 0;
-        while mdb_fetch_row(table) != 0 {
+        while mdb_fetch_row(&mut *table) != 0 {
             total += 1;
             let c = cstr(bufs[country_idx]);
             assert_eq!(c, "Germany", "fetched row whose Country != Germany: {c:?}");
@@ -359,7 +364,7 @@ fn test_money_unitprice_stringifies() {
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null());
-        let _ = mdb_read_columns(table);
+        let _ = mdb_read_columns(&mut *table);
         let ncols = (*table).num_cols as usize;
 
         // locate the UnitPrice (money) column
@@ -377,18 +382,23 @@ fn test_money_unitprice_stringifies() {
         }
         assert_ne!(price_idx, usize::MAX, "UnitPrice column not found");
 
-        mdb_rewind_table(table);
+        mdb_rewind_table(&mut *table);
         let mut bufs: Vec<*mut c_char> = Vec::with_capacity(ncols);
         let mut lens: Vec<c_int> = vec![0; ncols];
         for i in 0..ncols {
             let buf = libc::malloc(MDB_BIND_SIZE) as *mut c_char;
             *buf = 0;
             bufs.push(buf);
-            mdb_bind_column(table, (i + 1) as c_int, buf as *mut c_void, &mut lens[i]);
+            mdb_bind_column(
+                &mut *table,
+                (i + 1) as c_int,
+                buf as *mut c_void,
+                &mut lens[i],
+            );
         }
 
         let mut checked = 0;
-        while mdb_fetch_row(table) != 0 {
+        while mdb_fetch_row(&mut *table) != 0 {
             let s = cstr(bufs[price_idx]);
             if s.is_empty() {
                 continue; // null price; skip

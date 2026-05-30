@@ -93,8 +93,8 @@ pub fn run(args: Args) -> i32 {
             return 1;
         };
         let table = table_owner.as_raw();
-        mdb_read_indices(table);
-        mdb_rewind_table(table);
+        mdb_read_indices(&mut *table);
+        mdb_rewind_table(&mut *table);
         let columns: Vec<ImportColumn> = table_owner
             .columns()
             .map(|col| ImportColumn {
@@ -304,7 +304,7 @@ unsafe fn convert_field(
             if s_bytes[end] != 0 {
                 return 1;
             }
-            let size = mdb_col_fixed_size(col.raw);
+            let size = mdb_col_fixed_size(&*col.raw);
             let mut bytes = vec![0u8; size as usize];
             bytes[0] = int_value as u8;
             row.push_value(field_idx, bytes, size);
@@ -316,7 +316,7 @@ unsafe fn convert_field(
             if s_bytes[end] != 0 {
                 return 1;
             }
-            let size = mdb_col_fixed_size(col.raw);
+            let size = mdb_col_fixed_size(&*col.raw);
             let mut bytes = vec![0u8; size as usize];
             mdb_put_int16(bytes.as_mut_ptr().cast::<c_void>(), 0, int_value as u32);
             row.push_value(field_idx, bytes, size);
@@ -328,7 +328,7 @@ unsafe fn convert_field(
             if s_bytes[end] != 0 {
                 return 1;
             }
-            let size = mdb_col_fixed_size(col.raw);
+            let size = mdb_col_fixed_size(&*col.raw);
             let mut bytes = vec![0u8; size as usize];
             mdb_put_int32(bytes.as_mut_ptr().cast::<c_void>(), 0, int_value as u32);
             row.push_value(field_idx, bytes, size);

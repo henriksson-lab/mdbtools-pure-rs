@@ -74,7 +74,7 @@ pub fn run(args: Args) -> i32 {
             return 1;
         };
         let table = table_owner.as_raw();
-        mdb_rewind_table(table);
+        mdb_rewind_table(&mut *table);
 
         let bind_size = (*mdb).bind_size;
         let mut name = RawBuffer::new(bind_size);
@@ -98,7 +98,7 @@ pub fn run(args: Args) -> i32 {
         };
 
         let mut found = 0;
-        while mdb_fetch_row(table) != 0 {
+        while mdb_fetch_row(&mut *table) != 0 {
             if c_str_bytes(name.as_c_char()) == object_name.as_c_str().to_bytes() {
                 found = 1;
                 break;
@@ -133,6 +133,6 @@ unsafe fn dump_kkd(mdb: *mut MdbHandle, kkd: *mut c_void, len: usize) {
     let stdout = std::io::stdout();
     let mut lock = stdout.lock();
     for &props in &aprops {
-        mdb_dump_props(props, &mut lock, true);
+        mdb_dump_props(&*props, &mut lock, true);
     }
 }

@@ -155,11 +155,11 @@ unsafe fn mdb_handle_from_stream(
 ) -> Option<NonNull<MdbHandle>> {
     let mdb = Box::into_raw(Box::new(MdbHandle::default()));
     mdb_set_default_backend(mdb, c"access".as_ptr());
-    mdb_set_date_fmt(mdb, c"%x %X".as_ptr());
-    mdb_set_shortdate_fmt(mdb, c"%x".as_ptr());
-    mdb_set_bind_size(mdb, MDB_BIND_SIZE);
-    mdb_set_boolean_fmt_numbers(mdb);
-    mdb_set_repid_fmt(mdb, MdbUuidFormat::MDB_BRACES_4_2_2_8);
+    mdb_set_date_fmt(&mut *mdb, c"%x %X".as_ptr());
+    mdb_set_shortdate_fmt(&mut *mdb, c"%x".as_ptr());
+    mdb_set_bind_size(&mut *mdb, MDB_BIND_SIZE);
+    mdb_set_boolean_fmt_numbers(&mut *mdb);
+    mdb_set_repid_fmt(&mut *mdb, MdbUuidFormat::MDB_BRACES_4_2_2_8);
 
     /* HAVE_ICONV */
     (*mdb).iconv_in = (-1isize) as *mut c_void;
@@ -364,9 +364,9 @@ pub unsafe fn mdb_clone_handle(mdb: *mut MdbHandle) -> *mut MdbHandle {
 
     // formats for the source handle may have been changed from
     // the backend's default formats, so we need to explicitly copy them here
-    mdb_set_date_fmt(newmdb, (*mdb).date_fmt().as_ptr());
-    mdb_set_shortdate_fmt(newmdb, (*mdb).shortdate_fmt().as_ptr());
-    mdb_set_repid_fmt(newmdb, (*mdb).repid_fmt);
+    mdb_set_date_fmt(&mut *newmdb, (*mdb).date_fmt().as_ptr());
+    mdb_set_shortdate_fmt(&mut *newmdb, (*mdb).shortdate_fmt().as_ptr());
+    mdb_set_repid_fmt(&mut *newmdb, (*mdb).repid_fmt);
 
     if !(*mdb).f.is_null() {
         (*(*mdb).f).refs += 1;
@@ -475,11 +475,7 @@ unsafe fn _mdb_read_pg(mdb: *mut MdbHandle, pg_buf: *mut c_void, pg: u64) -> isi
 }
 
 /// void mdb_swap_pgbuf(MdbHandle *mdb)
-pub unsafe fn mdb_swap_pgbuf(mdb: *mut MdbHandle) {
-    // Bind-once: `mdb` becomes a safe `&mut MdbHandle`. The two pg_buf arrays
-    // are `#[repr(C)]` fixed-size fields, so we can use `std::mem::swap` on
-    // them directly through the reference.
-    let mdb: &mut MdbHandle = &mut *mdb;
+pub fn mdb_swap_pgbuf(mdb: &mut MdbHandle) {
     std::mem::swap(&mut mdb.pg_buf, &mut mdb.alt_pg_buf);
 }
 
@@ -489,8 +485,7 @@ pub unsafe fn mdb_get_byte(buf: *mut c_void, offset: i32) -> u8 {
 }
 
 /// unsigned char mdb_pg_get_byte(MdbHandle *mdb, int offset)
-pub unsafe fn mdb_pg_get_byte(mdb: *mut MdbHandle, offset: i32) -> u8 {
-    let mdb: &mut MdbHandle = &mut *mdb;
+pub unsafe fn mdb_pg_get_byte(mdb: &mut MdbHandle, offset: i32) -> u8 {
     if offset < 0 || (offset + 1) as isize > (*mdb.fmt).pg_size {
         return u8::MAX;
     }
@@ -505,8 +500,7 @@ pub unsafe fn mdb_get_int16(buf: *mut c_void, offset: i32) -> i32 {
 }
 
 /// int mdb_pg_get_int16(MdbHandle *mdb, int offset)
-pub unsafe fn mdb_pg_get_int16(mdb: *mut MdbHandle, offset: i32) -> i32 {
-    let mdb: &mut MdbHandle = &mut *mdb;
+pub unsafe fn mdb_pg_get_int16(mdb: &mut MdbHandle, offset: i32) -> i32 {
     if offset < 0 || (offset + 2) as isize > (*mdb.fmt).pg_size {
         return -1;
     }
@@ -533,8 +527,7 @@ pub unsafe fn mdb_get_int32(buf: *mut c_void, offset: i32) -> i64 {
 }
 
 /// long mdb_pg_get_int32(MdbHandle *mdb, int offset)
-pub unsafe fn mdb_pg_get_int32(mdb: *mut MdbHandle, offset: i32) -> i64 {
-    let mdb: &mut MdbHandle = &mut *mdb;
+pub unsafe fn mdb_pg_get_int32(mdb: &mut MdbHandle, offset: i32) -> i64 {
     if offset < 0 || (offset + 4) as isize > (*mdb.fmt).pg_size {
         return -1;
     }
@@ -553,8 +546,7 @@ pub unsafe fn mdb_get_single(buf: *mut c_void, offset: i32) -> f32 {
 }
 
 /// float mdb_pg_get_single(MdbHandle *mdb, int offset)
-pub unsafe fn mdb_pg_get_single(mdb: *mut MdbHandle, offset: i32) -> f32 {
-    let mdb: &mut MdbHandle = &mut *mdb;
+pub unsafe fn mdb_pg_get_single(mdb: &mut MdbHandle, offset: i32) -> f32 {
     if offset < 0 || (offset + 4) as isize > (*mdb.fmt).pg_size {
         return -1.0;
     }
@@ -577,8 +569,7 @@ pub unsafe fn mdb_get_double(buf: *mut c_void, offset: i32) -> f64 {
 }
 
 /// double mdb_pg_get_double(MdbHandle *mdb, int offset)
-pub unsafe fn mdb_pg_get_double(mdb: *mut MdbHandle, offset: i32) -> f64 {
-    let mdb: &mut MdbHandle = &mut *mdb;
+pub unsafe fn mdb_pg_get_double(mdb: &mut MdbHandle, offset: i32) -> f64 {
     if offset < 0 || (offset + 8) as isize > (*mdb.fmt).pg_size {
         return -1.0;
     }
@@ -587,8 +578,7 @@ pub unsafe fn mdb_pg_get_double(mdb: *mut MdbHandle, offset: i32) -> f64 {
 }
 
 /// int mdb_set_pos(MdbHandle *mdb, int pos)
-pub unsafe fn mdb_set_pos(mdb: *mut MdbHandle, pos: i32) -> i32 {
-    let mdb: &mut MdbHandle = &mut *mdb;
+pub unsafe fn mdb_set_pos(mdb: &mut MdbHandle, pos: i32) -> i32 {
     if pos < 0 || pos as isize >= (*mdb.fmt).pg_size {
         return 0;
     }
@@ -598,6 +588,6 @@ pub unsafe fn mdb_set_pos(mdb: *mut MdbHandle, pos: i32) -> i32 {
 }
 
 /// int mdb_get_pos(MdbHandle *mdb)
-pub unsafe fn mdb_get_pos(mdb: *mut MdbHandle) -> i32 {
-    (&*mdb).cur_pos as i32
+pub fn mdb_get_pos(mdb: &MdbHandle) -> i32 {
+    mdb.cur_pos as i32
 }

@@ -175,7 +175,7 @@ pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: i32) -> bool {
         };
         let table_raw = table_ptr.as_ptr();
 
-        if !mdb_read_columns(table_raw) {
+        if !mdb_read_columns(&mut *table_raw) {
             let n = msysobj.name_str();
             eprintln!("Unable to read columns of table {}", n);
             mdb_free_catalog(mdb);
@@ -183,25 +183,25 @@ pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: i32) -> bool {
         }
 
         if mdb_bind_column_by_name(
-            table_raw,
+            &mut *table_raw,
             c"Id".as_ptr() as *mut c_char,
             obj_id.as_mut_ptr().cast::<c_void>(),
             ptr::null_mut(),
         ) == -1
             || mdb_bind_column_by_name(
-                table_raw,
+                &mut *table_raw,
                 c"Name".as_ptr() as *mut c_char,
                 obj_name.as_mut_ptr().cast::<c_void>(),
                 ptr::null_mut(),
             ) == -1
             || mdb_bind_column_by_name(
-                table_raw,
+                &mut *table_raw,
                 c"Type".as_ptr() as *mut c_char,
                 obj_type.as_mut_ptr().cast::<c_void>(),
                 ptr::null_mut(),
             ) == -1
             || mdb_bind_column_by_name(
-                table_raw,
+                &mut *table_raw,
                 c"Flags".as_ptr() as *mut c_char,
                 obj_flags.as_mut_ptr().cast::<c_void>(),
                 ptr::null_mut(),
@@ -217,7 +217,7 @@ pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: i32) -> bool {
             break 'cleanup;
         }
         let i = mdb_bind_column_by_name(
-            table_raw,
+            &mut *table_raw,
             c"LvProp".as_ptr() as *mut c_char,
             obj_props.as_mut_ptr().cast::<c_void>(),
             ptr::addr_of_mut!(kkd_size_ole),
@@ -230,9 +230,9 @@ pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: i32) -> bool {
         }
         let col_props = mdb_column(&(*table_raw).columns, (i - 1) as usize);
 
-        mdb_rewind_table(table_raw);
+        mdb_rewind_table(&mut *table_raw);
 
-        while mdb_fetch_row(table_raw) != 0 {
+        while mdb_fetch_row(&mut *table_raw) != 0 {
             let type_ = c_atoi_bytes(nul_terminated_bytes(&obj_type));
             if objtype == MDB_ANY || type_ == objtype {
                 //fprintf(stderr, "obj_id: %10ld objtype: %-3d (0x%04x) obj_name: %s\n",

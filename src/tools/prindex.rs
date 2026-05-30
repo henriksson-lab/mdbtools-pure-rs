@@ -9,7 +9,7 @@
 //!       fprintf(stderr,"Unable to open database.\n"); exit(1); }
 //!   table = mdb_read_table_by_name(mdb, argv[2], MDB_TABLE);
 //!   if (table) {
-//!       mdb_read_columns(table); mdb_read_indices(table);
+//!       mdb_read_columns(&mut *table); mdb_read_indices(&mut *table);
 //!       for (j=0;j<table->num_idxs;j++) {
 //!           idx = table->indices[j];
 //!           if (!strcmp(idx->name, argv[3])) walk_index(mdb, idx);
@@ -59,7 +59,7 @@ pub fn run(args: Args) -> i32 {
 
         if let Some(table_owner) = db.read_table(&args.table) {
             let table = table_owner.as_raw();
-            mdb_read_indices(table);
+            mdb_read_indices(&mut *table);
             for idx in table_indices(table) {
                 if (*idx).name() == idxname.as_c_str() {
                     walk_index(mdb, idx);
@@ -108,7 +108,7 @@ pub unsafe fn check_row(mdb: *mut MdbHandle, idx: *mut MdbIndex, pg: u32, row: i
     let table: *mut MdbTableDef = (*idx).table;
 
     mdb_read_pg(mdb, pg as u64);
-    mdb_find_row(mdb, row, &mut row_start, &mut row_size);
+    mdb_find_row(&mut *mdb, row, &mut row_start, &mut row_size);
 
     // NOTE: upstream prindex.c passes `row_start + row_size - 1` here, but
     // mdb_crack_row's third argument is the row *size* (as documented and as

@@ -44,12 +44,11 @@ pub unsafe fn mdb_sql_walk_tree(node: *mut MdbSargNode, func: MdbSargTreeFunc, d
 }
 
 /// int mdb_test_string(MdbSargNode *node, char *s)
-pub unsafe fn mdb_test_string(node: *mut MdbSargNode, s: *mut c_char) -> i32 {
+pub unsafe fn mdb_test_string(node: &MdbSargNode, s: *mut c_char) -> i32 {
     mdb_test_string_bytes(node, c_str_bytes(s))
 }
 
-pub unsafe fn mdb_test_string_bytes(node: *mut MdbSargNode, s: &[u8]) -> i32 {
-    let node = &mut *node;
+pub unsafe fn mdb_test_string_bytes(node: &MdbSargNode, s: &[u8]) -> i32 {
     let value = {
         let s = &node.value.s;
         &s[..s.iter().position(|&b| b == 0).unwrap_or(s.len())]
@@ -76,8 +75,7 @@ pub unsafe fn mdb_test_string_bytes(node: *mut MdbSargNode, s: &[u8]) -> i32 {
 }
 
 /// int mdb_test_int(MdbSargNode *node, gint32 i)
-pub unsafe fn mdb_test_int(node: *mut MdbSargNode, i: i32) -> i32 {
-    let node = &*node;
+pub unsafe fn mdb_test_int(node: &MdbSargNode, i: i32) -> i32 {
     let val: i32 = if node.val_type as i32 == MDB_INT {
         node.value.i as i32
     } else {
@@ -153,7 +151,7 @@ pub unsafe fn mdb_find_indexable_sargs(node: *mut MdbSargNode, _data: *mut c_voi
         //printf("op = %d value = %s\n", node->op, node->value.s);
         sarg.op = node.op;
         sarg.value = std::ptr::read(&node.value);
-        mdb_add_sarg(node.col, &mut sarg);
+        mdb_add_sarg(&mut *node.col, &sarg);
     }
     0
 }
@@ -178,16 +176,16 @@ pub unsafe fn mdb_test_sarg(
     }
     match col_ref.col_type {
         MDB_BOOL => {
-            ret = mdb_test_int(node, (field_ref.is_null == 0) as i32);
+            ret = mdb_test_int(node_ref, (field_ref.is_null == 0) as i32);
         }
         MDB_BYTE => {
-            ret = mdb_test_int(node, *(field_ref.value as *const u8) as i32);
+            ret = mdb_test_int(node_ref, *(field_ref.value as *const u8) as i32);
         }
         MDB_INT => {
-            ret = mdb_test_int(node, mdb_get_int16(field_ref.value, 0) as i32);
+            ret = mdb_test_int(node_ref, mdb_get_int16(field_ref.value, 0) as i32);
         }
         MDB_LONGINT => {
-            ret = mdb_test_int(node, mdb_get_int32(field_ref.value, 0) as i32);
+            ret = mdb_test_int(node_ref, mdb_get_int32(field_ref.value, 0) as i32);
         }
         MDB_FLOAT => {
             ret = mdb_test_double(
@@ -220,7 +218,7 @@ pub unsafe fn mdb_test_sarg(
                 std::mem::size_of_val(&tmpbuf),
             );
             let len = tmpbuf.iter().position(|&b| b == 0).unwrap_or(tmpbuf.len());
-            ret = mdb_test_string_bytes(node, &tmpbuf[..len]);
+            ret = mdb_test_string_bytes(node_ref, &tmpbuf[..len]);
         }
         MDB_MEMO | MDB_REPID => {
             let val = mdb_col_to_string(
@@ -230,7 +228,7 @@ pub unsafe fn mdb_test_sarg(
                 col_ref.col_type,
                 mdb_get_int32(field_ref.value, 0) as i32,
             );
-            ret = mdb_test_string_bytes(node, &val);
+            ret = mdb_test_string_bytes(node_ref, &val);
         }
         MDB_DATETIME => {
             ret = mdb_test_double(
@@ -322,9 +320,11 @@ pub unsafe fn mdb_test_sargs(
 }
 
 /// int mdb_add_sarg(MdbColumn *col, MdbSarg *in_sarg)
-pub unsafe fn mdb_add_sarg(col: *mut MdbColumn, in_sarg: *mut MdbSarg) -> i32 {
-    let col = &mut *col;
-    let sarg = g_memdup(in_sarg as *const c_void, std::mem::size_of::<MdbSarg>()) as *mut MdbSarg;
+pub unsafe fn mdb_add_sarg(col: &mut MdbColumn, in_sarg: &MdbSarg) -> i32 {
+    let sarg = g_memdup(
+        in_sarg as *const MdbSarg as *const c_void,
+        std::mem::size_of::<MdbSarg>(),
+    ) as *mut MdbSarg;
     col.sargs.push(sarg);
     col.num_sargs += 1;
 
@@ -349,7 +349,7 @@ pub unsafe fn mdb_add_sarg_by_name_bytes(
     for i in 0..table_ref.num_cols {
         let col = mdb_column(&table_ref.columns, i as usize);
         if (*col).name().to_bytes().eq_ignore_ascii_case(colname) {
-            return mdb_add_sarg(col, in_sarg);
+            return mdb_add_sarg(&mut *col, &*in_sarg);
         }
     }
     /* else didn't find the column return 0! */

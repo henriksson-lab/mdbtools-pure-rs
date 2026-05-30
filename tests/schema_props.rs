@@ -188,7 +188,7 @@ fn test_ole_and_memo() {
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null(), "Employees table not found");
-        assert!(mdb_read_columns(table), "mdb_read_columns failed");
+        assert!(mdb_read_columns(&mut *table), "mdb_read_columns failed");
         let cols = &(*table).columns;
         let ncols = (*table).num_cols as usize;
 
@@ -215,18 +215,23 @@ fn test_ole_and_memo() {
         let photo_idx = photo_idx.expect("Photo column not found");
 
         // bind a buffer + length per column
-        mdb_rewind_table(table);
+        mdb_rewind_table(&mut *table);
         let mut bufs: Vec<*mut c_char> = Vec::with_capacity(ncols);
         let mut lens: Vec<c_int> = vec![0; ncols];
         for i in 0..ncols {
             let buf = libc::malloc(MDB_BIND_SIZE) as *mut c_char;
             assert!(!buf.is_null());
             bufs.push(buf);
-            mdb_bind_column(table, (i + 1) as c_int, buf as *mut c_void, &mut lens[i]);
+            mdb_bind_column(
+                &mut *table,
+                (i + 1) as c_int,
+                buf as *mut c_void,
+                &mut lens[i],
+            );
         }
 
         // fetch the first row
-        assert!(mdb_fetch_row(table) != 0, "no rows in Employees");
+        assert!(mdb_fetch_row(&mut *table) != 0, "no rows in Employees");
 
         // MEMO: Notes should stringify to non-empty text. The bound buffer for a
         // MEMO holds the decoded text after fetch.
@@ -276,7 +281,7 @@ fn test_table_props_lenient() {
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null());
-        let _ = mdb_read_columns(table);
+        let _ = mdb_read_columns(&mut *table);
 
         // (*table).props is a single *mut MdbProperties; may be NULL.
         let p = (*table).props;

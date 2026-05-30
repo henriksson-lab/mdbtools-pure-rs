@@ -7,7 +7,7 @@
 //!   if (argc<2) usage; exit(1)
 //!   mdb = mdb_open(argv[1], MDB_NOFLAGS);
 //!   table = mdb_read_table_by_name(mdb, argv[2], MDB_TABLE);
-//!   if (table) { mdb_read_columns(table); mdb_data_dump(table);
+//!   if (table) { mdb_read_columns(&mut *table); mdb_data_dump(&mut *table);
 //!                mdb_free_tabledef(table); }
 //!   mdb_close(mdb); return 0;
 //! ```

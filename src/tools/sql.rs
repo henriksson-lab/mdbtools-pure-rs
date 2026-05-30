@@ -173,12 +173,12 @@ unsafe fn do_set_cmd(sql: *mut MdbSQL, s: &[u8], options: &mut SqlOutputOptions)
             return;
         };
         if level2 == b"on" {
-            mdb_stats_on(sql_mdb);
+            mdb_stats_on(&mut *sql_mdb);
         } else if level2 == b"off" {
-            mdb_stats_off(sql_mdb);
+            mdb_stats_off(&mut *sql_mdb);
             let stdout = std::io::stdout();
             let mut lock = stdout.lock();
-            mdb_dump_stats(sql_mdb, &mut lock);
+            mdb_dump_stats(&*sql_mdb, &mut lock);
         } else {
             let l2 = String::from_utf8_lossy(level2);
             println!("Unknown stats option {}", l2);
@@ -233,7 +233,7 @@ unsafe fn run_query(
     query.extend_from_slice(mybuf);
     query.push(0);
     mdb_sql_run_query(sql, query.as_ptr().cast::<c_char>());
-    if mdb_sql_has_error(sql) == 0 {
+    if mdb_sql_has_error(&*sql) == 0 {
         if options.showplan {
             let Some(cur_table) = (*sql).cur_table.map(std::ptr::NonNull::as_ptr) else {
                 return;

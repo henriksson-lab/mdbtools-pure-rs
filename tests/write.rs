@@ -85,8 +85,8 @@ unsafe fn open_table(
         .expect("table not found")
         .as_ptr();
     assert!(!table.is_null(), "mdb_read_table_by_name({tname}) NULL");
-    let _ = mdb_read_columns(table);
-    let _ = mdb_read_indices(table);
+    let _ = mdb_read_columns(&mut *table);
+    let _ = mdb_read_indices(&mut *table);
     (mdb, table)
 }
 
@@ -112,15 +112,15 @@ fn test_crack_row_roundtrip_real_rows() {
             .position(|n| n == "CustomerID")
             .expect("CustomerID column");
 
-        mdb_rewind_table(table);
+        mdb_rewind_table(&mut *table);
         let mut cracked_rows = 0;
         // Fetch first few rows; after each fetch, pg_buf holds the page and the
         // just-read row index is cur_row-1.
-        while mdb_fetch_row(table) != 0 && cracked_rows < 5 {
+        while mdb_fetch_row(&mut *table) != 0 && cracked_rows < 5 {
             let row_no = (*table).cur_row as c_int - 1;
             let mut row_start: c_int = 0;
             let mut row_size: usize = 0;
-            let fr = mdb_find_row(mdb, row_no, &mut row_start, &mut row_size);
+            let fr = mdb_find_row(&mut *mdb, row_no, &mut row_start, &mut row_size);
             assert_eq!(fr, 0, "mdb_find_row failed for row {row_no}");
             let masked_start = row_start & 0x0FFF;
 
@@ -172,12 +172,15 @@ fn test_pack_then_crack_roundtrip() {
         let (mdb, table) = open_table(&copy, MdbFileFlags::MDB_WRITABLE, "Customers");
         let ncols = (*table).num_cols as usize;
 
-        mdb_rewind_table(table);
-        assert!(mdb_fetch_row(table) != 0, "no rows to fetch");
+        mdb_rewind_table(&mut *table);
+        assert!(mdb_fetch_row(&mut *table) != 0, "no rows to fetch");
         let row_no = (*table).cur_row as c_int - 1;
         let mut row_start: c_int = 0;
         let mut row_size: usize = 0;
-        assert_eq!(mdb_find_row(mdb, row_no, &mut row_start, &mut row_size), 0);
+        assert_eq!(
+            mdb_find_row(&mut *mdb, row_no, &mut row_start, &mut row_size),
+            0
+        );
         let masked_start = row_start & 0x0FFF;
 
         let mut fields: Vec<MdbField> = zeroed_fields(ncols);
@@ -262,10 +265,10 @@ fn test_pg_get_freespace() {
         let copy = make_writable_copy("free");
         let (mdb, table) = open_table(&copy, MdbFileFlags::MDB_WRITABLE, "Customers");
 
-        mdb_rewind_table(table);
-        assert!(mdb_fetch_row(table) != 0, "no rows fetched");
+        mdb_rewind_table(&mut *table);
+        assert!(mdb_fetch_row(&mut *table) != 0, "no rows fetched");
         // pg_buf now holds a real data page.
-        let free = mdb_pg_get_freespace(mdb);
+        let free = mdb_pg_get_freespace(&mut *mdb);
         let pg_size = (*(*mdb).fmt).pg_size as c_int;
         eprintln!("freespace on current data page = {free} (pg_size={pg_size})");
         assert!(free >= 0, "freespace negative: {free}");
@@ -293,10 +296,15 @@ unsafe fn read_first_contactname(path: &PathBuf) -> String {
     for i in 0..ncols {
         let b = libc::malloc(MDB_BIND_SIZE) as *mut c_char;
         bufs.push(b);
-        mdb_bind_column(table, (i + 1) as c_int, b as *mut c_void, &mut lens[i]);
+        mdb_bind_column(
+            &mut *table,
+            (i + 1) as c_int,
+            b as *mut c_void,
+            &mut lens[i],
+        );
     }
-    mdb_rewind_table(table);
-    assert!(mdb_fetch_row(table) != 0, "no rows");
+    mdb_rewind_table(&mut *table);
+    assert!(mdb_fetch_row(&mut *table) != 0, "no rows");
     let v = to_string(bufs[ci_idx]);
     for b in &bufs {
         libc::free(*b as *mut c_void);
@@ -346,12 +354,15 @@ fn test_replace_row_persists() {
             }
             assert_ne!(ci_idx, usize::MAX);
 
-            mdb_rewind_table(table);
-            assert!(mdb_fetch_row(table) != 0);
+            mdb_rewind_table(&mut *table);
+            assert!(mdb_fetch_row(&mut *table) != 0);
             let row_no = (*table).cur_row as c_int - 1;
             let mut row_start: c_int = 0;
             let mut row_size: usize = 0;
-            assert_eq!(mdb_find_row(mdb, row_no, &mut row_start, &mut row_size), 0);
+            assert_eq!(
+                mdb_find_row(&mut *mdb, row_no, &mut row_start, &mut row_size),
+                0
+            );
             let masked_start = row_start & 0x0FFF;
 
             let mut fields: Vec<MdbField> = zeroed_fields(ncols);
@@ -431,15 +442,15 @@ fn test_update_row_guard_does_not_corrupt() {
             let mut len: c_int = 0;
             let colname = cstr("ContactName");
             let colnum = mdb_bind_column_by_name(
-                table,
+                &mut *table,
                 colname.as_ptr() as *mut c_char,
                 data.as_mut_ptr() as *mut c_void,
                 &mut len,
             );
             assert!(colnum > 0, "bind ContactName failed");
 
-            mdb_rewind_table(table);
-            assert!(mdb_fetch_row(table) != 0, "no row to update");
+            mdb_rewind_table(&mut *table);
+            assert!(mdb_fetch_row(&mut *table) != 0, "no row to update");
             assert_eq!(to_string(data.as_ptr()), original_value);
 
             // attempt a same-length change

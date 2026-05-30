@@ -90,7 +90,7 @@ fn test_money_known_values() {
             let raw = val.to_le_bytes();
             put_bytes(mdb, start, &raw);
             let got =
-                String::from_utf8_lossy(&mdb_money_to_string(mdb, start as c_int)).into_owned();
+                String::from_utf8_lossy(&mdb_money_to_string(&*mdb, start as c_int)).into_owned();
             eprintln!("money {val} -> {got:?} (expected {expected:?})");
             assert_eq!(got, expected, "money rendering wrong for value {val}");
         }
@@ -152,7 +152,7 @@ fn test_numeric_known_values() {
             let raw = numeric_layout(mag, neg);
             put_bytes(mdb, start, &raw);
             let got =
-                String::from_utf8_lossy(&mdb_numeric_to_string(mdb, start as c_int, scale, prec))
+                String::from_utf8_lossy(&mdb_numeric_to_string(&*mdb, start as c_int, scale, prec))
                     .into_owned();
             eprintln!("numeric mag={mag} neg={neg} prec={prec} -> {got:?} (expected {expected:?})");
             assert_eq!(
@@ -176,7 +176,10 @@ unsafe fn open_table(mdb: *mut MdbHandle, name: &str) -> *mut MdbTableDef {
         .expect("table not found")
         .as_ptr();
     assert!(!table.is_null(), "table `{name}` not found");
-    assert!(mdb_read_columns(table), "columns for `{name}` not read");
+    assert!(
+        mdb_read_columns(&mut *table),
+        "columns for `{name}` not read"
+    );
     table
 }
 
@@ -202,7 +205,12 @@ unsafe fn bind_all(table: *mut MdbTableDef) -> (Vec<*mut c_char>, Box<Vec<c_int>
         let buf = libc::malloc(MDB_BIND_SIZE) as *mut c_char;
         assert!(!buf.is_null());
         bufs.push(buf);
-        mdb_bind_column(table, (i + 1) as c_int, buf as *mut c_void, &mut lens[i]);
+        mdb_bind_column(
+            &mut *table,
+            (i + 1) as c_int,
+            buf as *mut c_void,
+            &mut lens[i],
+        );
     }
     (bufs, lens)
 }
@@ -232,14 +240,14 @@ unsafe fn check_money_column(
         "{table_name}.{col_name} should be MDB_MONEY"
     );
 
-    mdb_rewind_table(table);
+    mdb_rewind_table(&mut *table);
     let (bufs, _lens) = bind_all(table);
 
     // Collect the bound strings first. We must NOT write into pg_buf while the
     // fetch loop is live, since mdb_fetch_row reads/cracks rows straight out of
     // pg_buf and corrupting it derails the row parser.
     let mut values: Vec<String> = Vec::new();
-    while mdb_fetch_row(table) != 0 {
+    while mdb_fetch_row(&mut *table) != 0 {
         let s = cstr(bufs[ci]);
         if s.is_empty() {
             continue;
@@ -297,7 +305,7 @@ unsafe fn check_money_column(
         let v = scaled as i64;
         put_bytes(mdb, start, &v.to_le_bytes());
         let rendered =
-            String::from_utf8_lossy(&mdb_money_to_string(mdb, start as c_int)).into_owned();
+            String::from_utf8_lossy(&mdb_money_to_string(&*mdb, start as c_int)).into_owned();
         assert_eq!(
             rendered, *s,
             "round-trip mismatch for {table_name}.{col_name}: bound {s:?} vs re-rendered {rendered:?}"

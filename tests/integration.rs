@@ -95,7 +95,10 @@ fn test_read_columns() {
             .as_ptr();
         assert!(!table.is_null(), "mdb_read_table_by_name(Customers) NULL");
 
-        assert!(mdb_read_columns(table), "mdb_read_columns returned NULL");
+        assert!(
+            mdb_read_columns(&mut *table),
+            "mdb_read_columns returned NULL"
+        );
         let cols = &(*table).columns;
         let ncols = (*table).num_cols;
         assert!(ncols > 0, "Customers has zero columns");
@@ -129,10 +132,10 @@ fn test_fetch_rows() {
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null());
-        let _ = mdb_read_columns(table);
+        let _ = mdb_read_columns(&mut *table);
         let ncols = (*table).num_cols as usize;
 
-        mdb_rewind_table(table);
+        mdb_rewind_table(&mut *table);
 
         // bind a buffer + length per column (mirrors mdb-export)
         let bind_size = MDB_BIND_SIZE;
@@ -143,11 +146,16 @@ fn test_fetch_rows() {
             assert!(!buf.is_null());
             bufs.push(buf);
             // columns are 1-based in mdb_bind_column
-            mdb_bind_column(table, (i + 1) as c_int, buf as *mut c_void, &mut lens[i]);
+            mdb_bind_column(
+                &mut *table,
+                (i + 1) as c_int,
+                buf as *mut c_void,
+                &mut lens[i],
+            );
         }
 
         let mut rows_read = 0;
-        while mdb_fetch_row(table) != 0 {
+        while mdb_fetch_row(&mut *table) != 0 {
             if rows_read < 3 {
                 let mut fields = Vec::new();
                 for i in 0..ncols {

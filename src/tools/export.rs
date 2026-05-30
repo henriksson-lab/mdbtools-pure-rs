@@ -314,18 +314,18 @@ pub fn run(args: Args) -> i32 {
         let mdb = db.as_raw();
 
         if !date_fmt.is_null() {
-            mdb_set_date_fmt(mdb, date_fmt);
+            mdb_set_date_fmt(&mut *mdb, date_fmt);
         }
 
         if !shortdate_fmt.is_null() {
-            mdb_set_shortdate_fmt(mdb, shortdate_fmt);
+            mdb_set_shortdate_fmt(&mut *mdb, shortdate_fmt);
         }
 
         if boolean_words != 0 {
-            mdb_set_boolean_fmt_words(mdb);
+            mdb_set_boolean_fmt_words(&mut *mdb);
         }
 
-        mdb_set_bind_size(mdb, EXPORT_BIND_SIZE);
+        mdb_set_bind_size(&mut *mdb, EXPORT_BIND_SIZE);
 
         if !insert_dialect.is_null() {
             if mdb_set_default_backend(mdb, insert_dialect) == 0 {
@@ -343,7 +343,7 @@ pub fn run(args: Args) -> i32 {
         };
         let table = table_owner.as_raw();
 
-        mdb_rewind_table(table);
+        mdb_rewind_table(&mut *table);
 
         // Cache fields that are stable across the fetch loop.
         let columns: Vec<OutputColumn> = table_owner
@@ -374,7 +374,7 @@ pub fn run(args: Args) -> i32 {
 
             if (*(*mdb).default_backend).capabilities & MDB_SHEXP_BULK_INSERT as u32 != 0 {
                 let mut counter: i32 = 0;
-                while mdb_fetch_row(table) != 0 {
+                while mdb_fetch_row(&mut *table) != 0 {
                     if counter % batch_size == 0 {
                         counter = 0;
                         let quoted_name = quoted_backend_name(mdb, namespace, table_name);
@@ -450,7 +450,7 @@ pub fn run(args: Args) -> i32 {
                     write_cstr(&mut outfile, row_delimiter);
                 }
             } else {
-                while mdb_fetch_row(table) != 0 {
+                while mdb_fetch_row(&mut *table) != 0 {
                     if !insert_dialect.is_null() {
                         let quoted_name = quoted_backend_name(mdb, namespace, table_name);
                         outfile.write_all(b"INSERT INTO ").ok();

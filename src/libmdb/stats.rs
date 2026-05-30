@@ -7,8 +7,7 @@ use std::io::Write;
 /// void mdb_stats_on(MdbHandle *mdb)
 ///
 /// Begins collection of statistics on an MDBHandle.
-pub unsafe fn mdb_stats_on(mdb: *mut MdbHandle) {
-    let mdb = &mut *mdb;
+pub unsafe fn mdb_stats_on(mdb: &mut MdbHandle) {
     if mdb.stats.is_null() {
         // g_malloc0(sizeof(MdbStatistics)) == calloc(1, ...)
         mdb.stats = g_new0::<MdbStatistics>();
@@ -20,8 +19,7 @@ pub unsafe fn mdb_stats_on(mdb: *mut MdbHandle) {
 /// void mdb_stats_off(MdbHandle *mdb)
 ///
 /// Turns off statistics collection.
-pub unsafe fn mdb_stats_off(mdb: *mut MdbHandle) {
-    let mdb = &mut *mdb;
+pub unsafe fn mdb_stats_off(mdb: &mut MdbHandle) {
     if mdb.stats.is_null() {
         return;
     }
@@ -35,8 +33,7 @@ pub unsafe fn mdb_stats_off(mdb: *mut MdbHandle) {
 ///
 /// (The C original wrote unconditionally to `stdout`; the Rust port takes any
 ///  `std::io::Write` for testability.)
-pub unsafe fn mdb_dump_stats(mdb: *mut MdbHandle, outfile: &mut dyn Write) {
-    let mdb = &*mdb;
+pub unsafe fn mdb_dump_stats(mdb: &MdbHandle, outfile: &mut dyn Write) {
     if mdb.stats.is_null() {
         return;
     }

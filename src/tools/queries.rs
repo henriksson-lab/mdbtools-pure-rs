@@ -187,7 +187,7 @@ pub fn run(args: Args) -> i32 {
         };
         let mdb = db.as_raw();
 
-        mdb_set_bind_size(mdb, bind_size);
+        mdb_set_bind_size(&mut *mdb, bind_size);
 
         /* read the catalog */
         let catalog = match db.read_catalog(MDB_ANY) {
@@ -236,9 +236,9 @@ pub fn run(args: Args) -> i32 {
             fields.objectid.bind_by_cstr(table, c"ObjectId", None);
             fields.order.bind_by_cstr(table, c"Order", None);
 
-            mdb_rewind_table(table);
+            mdb_rewind_table(&mut *table);
 
-            while mdb_fetch_row(table) != 0 {
+            while mdb_fetch_row(&mut *table) != 0 {
                 if query_id.as_c_str().to_bytes() == c_str_bytes(objectid) {
                     flagint = catoi(cstr_bytes(flag));
                     //we have a row for our query
@@ -354,9 +354,9 @@ unsafe fn mdb_get_query_id(db: &mut Db, query: *const c_char) -> Option<CString>
     id.bind_by_cstr(table, c"Id", None);
     name.bind_by_cstr(table, c"Name", None);
 
-    mdb_rewind_table(table);
+    mdb_rewind_table(&mut *table);
 
-    while mdb_fetch_row(table) != 0 {
+    while mdb_fetch_row(&mut *table) != 0 {
         if c_str_bytes(query) == c_str_bytes(name.as_c_char()) {
             result = Some(std::ffi::CString::new(c_str_bytes(id.as_c_char())).unwrap());
             break;

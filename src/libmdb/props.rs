@@ -196,17 +196,16 @@ unsafe fn mdb_read_props(
 }
 
 /// void mdb_dump_props(MdbProperties *props, FILE *outfile, int show_name)
-pub unsafe fn mdb_dump_props(props: *mut MdbProperties, outfile: &mut dyn Write, show_name: bool) {
-    let p: &MdbProperties = &*props;
+pub unsafe fn mdb_dump_props(props: &MdbProperties, outfile: &mut dyn Write, show_name: bool) {
     if show_name {
-        let name_s = if !p.name.is_null() {
-            String::from_utf8_lossy(c_str_bytes(p.name as *const c_char)).into_owned()
+        let name_s = if !props.name.is_null() {
+            String::from_utf8_lossy(c_str_bytes(props.name as *const c_char)).into_owned()
         } else {
             "(none)".to_string()
         };
         let _ = writeln!(outfile, "name: {}", name_s);
     }
-    for (k, v) in &p.hash {
+    for (k, v) in &props.hash {
         let key_s = String::from_utf8_lossy(k);
         // values carry a trailing NUL byte; drop it for display.
         let vbytes = if v.last() == Some(&0) {

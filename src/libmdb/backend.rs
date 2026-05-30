@@ -1378,12 +1378,12 @@ pub unsafe fn mdb_set_default_backend(mdb: *mut MdbHandle, backend_name: *const 
             shortdate_fmt = b.shortdate_fmt;
         }
         match date_fmt {
-            Some(s) => mdb_set_date_fmt(mdb, s.as_ptr()),
-            None => mdb_set_date_fmt(mdb, c"%x %X".as_ptr()),
+            Some(s) => mdb_set_date_fmt(&mut *mdb, s.as_ptr()),
+            None => mdb_set_date_fmt(&mut *mdb, c"%x %X".as_ptr()),
         }
         match shortdate_fmt {
-            Some(s) => mdb_set_shortdate_fmt(mdb, s.as_ptr()),
-            None => mdb_set_shortdate_fmt(mdb, c"%x".as_ptr()),
+            Some(s) => mdb_set_shortdate_fmt(&mut *mdb, s.as_ptr()),
+            None => mdb_set_shortdate_fmt(&mut *mdb, c"%x".as_ptr()),
         }
     }
     (!backend.is_null()) as i32
@@ -1438,7 +1438,7 @@ unsafe fn mdb_print_pk_if_sqlite(outfile: &mut dyn Write, table: *mut MdbTableDe
     }
 
     if (*table).indices.is_empty() {
-        mdb_read_indices(table);
+        mdb_read_indices(&mut *table);
     }
 
     let t = &*table;
@@ -1495,7 +1495,7 @@ unsafe fn mdb_print_indexes(
 
     /* read indexes */
     if (*table).indices.is_empty() {
-        mdb_read_indices(table);
+        mdb_read_indices(&mut *table);
     }
 
     let _ = writeln!(outfile, "-- CREATE INDEXES ...");
@@ -1640,7 +1640,7 @@ unsafe fn mdb_get_relationships(
             eprintln!("No MSysRelationships");
             return ptr::null_mut();
         }
-        if !mdb_read_columns((*mdb).relationships_table) {
+        if !mdb_read_columns(&mut *(*mdb).relationships_table) {
             eprintln!("Unable to read columns of MSysRelationships");
             return ptr::null_mut();
         }
@@ -1650,36 +1650,36 @@ unsafe fn mdb_get_relationships(
         }
         let rt = (*mdb).relationships_table;
         mdb_bind_column_by_name(
-            rt,
+            &mut *rt,
             c"szColumn".as_ptr() as *mut c_char,
             *bound.add(0) as *mut c_void,
             ptr::null_mut(),
         );
         mdb_bind_column_by_name(
-            rt,
+            &mut *rt,
             c"szObject".as_ptr() as *mut c_char,
             *bound.add(1) as *mut c_void,
             ptr::null_mut(),
         );
         mdb_bind_column_by_name(
-            rt,
+            &mut *rt,
             c"szReferencedColumn".as_ptr() as *mut c_char,
             *bound.add(2) as *mut c_void,
             ptr::null_mut(),
         );
         mdb_bind_column_by_name(
-            rt,
+            &mut *rt,
             c"szReferencedObject".as_ptr() as *mut c_char,
             *bound.add(3) as *mut c_void,
             ptr::null_mut(),
         );
         mdb_bind_column_by_name(
-            rt,
+            &mut *rt,
             c"grbit".as_ptr() as *mut c_char,
             *bound.add(4) as *mut c_void,
             ptr::null_mut(),
         );
-        mdb_rewind_table(rt);
+        mdb_rewind_table(&mut *rt);
     }
     {
         let rt = &*(*mdb).relationships_table;
@@ -1694,7 +1694,7 @@ unsafe fn mdb_get_relationships(
     }
 
     loop {
-        if mdb_fetch_row((*mdb).relationships_table) == 0 {
+        if mdb_fetch_row(&mut *(*mdb).relationships_table) == 0 {
             for i in 0..5 {
                 g_free(*bound.add(i) as *mut c_void);
             }
@@ -1957,7 +1957,7 @@ unsafe fn generate_table_schema(
     let table = table.as_ptr();
 
     /* get the columns */
-    mdb_read_columns(table);
+    mdb_read_columns(&mut *table);
 
     let num_cols = (*table).num_cols;
     let columns = &(*table).columns;
@@ -2212,7 +2212,7 @@ pub unsafe fn mdb_print_schema(
         let e = &*entry;
         if e.object_type == MDB_TABLE {
             if (!tabname.is_null() && e.name().to_bytes() == c_str_bytes(tabname))
-                || (tabname.is_null() && mdb_is_user_table(entry) != 0)
+                || (tabname.is_null() && mdb_is_user_table(&*entry) != 0)
             {
                 generate_table_schema(outfile, entry, dbnamespace, export_options);
                 success = 1;

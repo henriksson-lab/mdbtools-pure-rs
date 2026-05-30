@@ -50,7 +50,10 @@ unsafe fn open_customers() -> (*mut MdbHandle, *mut MdbTableDef) {
         .expect("table not found")
         .as_ptr();
     assert!(!table.is_null(), "mdb_read_table_by_name(Customers) NULL");
-    assert!(mdb_read_columns(table), "mdb_read_columns(Customers) NULL");
+    assert!(
+        mdb_read_columns(&mut *table),
+        "mdb_read_columns(Customers) NULL"
+    );
     (mdb, table)
 }
 
@@ -253,25 +256,25 @@ fn test_bind_out_of_range_column() {
         assert!(!buf.is_null());
 
         // col 0: invalid (mdb_bind_column is 1-based; 0 -> internal index -1).
-        let r0 = mdb_bind_column(table, 0, buf, &mut dummy_len);
+        let r0 = mdb_bind_column(&mut *table, 0, buf, &mut dummy_len);
         assert_eq!(r0, -1, "bind col 0 should return -1");
 
         // col num_cols+1: past the end.
-        let r_over = mdb_bind_column(table, ncols + 1, buf, &mut dummy_len);
+        let r_over = mdb_bind_column(&mut *table, ncols + 1, buf, &mut dummy_len);
         assert_eq!(r_over, -1, "bind col num_cols+1 should return -1");
 
         // a wildly large column number.
-        let r_huge = mdb_bind_column(table, 100_000, buf, &mut dummy_len);
+        let r_huge = mdb_bind_column(&mut *table, 100_000, buf, &mut dummy_len);
         assert_eq!(r_huge, -1, "bind huge col should return -1");
 
         // negative column number.
-        let r_neg = mdb_bind_column(table, -5, buf, &mut dummy_len);
+        let r_neg = mdb_bind_column(&mut *table, -5, buf, &mut dummy_len);
         assert_eq!(r_neg, -1, "bind negative col should return -1");
 
         // The table is uncorrupted: a fetch still works without crashing.
-        mdb_rewind_table(table);
+        mdb_rewind_table(&mut *table);
         let mut rows = 0;
-        while mdb_fetch_row(table) != 0 {
+        while mdb_fetch_row(&mut *table) != 0 {
             rows += 1;
             if rows >= 200 {
                 break;
@@ -292,9 +295,9 @@ fn test_fetch_without_binding() {
     unsafe {
         let (mdb, table) = open_customers();
 
-        mdb_rewind_table(table);
+        mdb_rewind_table(&mut *table);
         let mut rows = 0;
-        while mdb_fetch_row(table) != 0 {
+        while mdb_fetch_row(&mut *table) != 0 {
             rows += 1;
             if rows >= 1000 {
                 break;
@@ -314,9 +317,9 @@ fn test_fetch_past_end() {
     unsafe {
         let (mdb, table) = open_customers();
 
-        mdb_rewind_table(table);
+        mdb_rewind_table(&mut *table);
         let mut rows = 0;
-        while mdb_fetch_row(table) != 0 {
+        while mdb_fetch_row(&mut *table) != 0 {
             rows += 1;
             if rows >= 5000 {
                 panic!("runaway fetch loop -- never reached end of table");
@@ -334,9 +337,9 @@ fn test_fetch_past_end() {
         // contract that callers actually rely on is: rewind, THEN fetch. So we
         // assert the only real guarantee here -- no crash on repeated fetches
         // past the natural end -- and document the observed return values.
-        let r1 = mdb_fetch_row(table);
-        let r2 = mdb_fetch_row(table);
-        let r3 = mdb_fetch_row(table);
+        let r1 = mdb_fetch_row(&mut *table);
+        let r2 = mdb_fetch_row(&mut *table);
+        let r3 = mdb_fetch_row(&mut *table);
         eprintln!("fetch-past-end returns: {r1}, {r2}, {r3} (each must be 0 or 1, no crash)");
         for r in [r1, r2, r3] {
             assert!(r == 0 || r == 1, "fetch must return a defined 0/1, got {r}");
@@ -344,9 +347,9 @@ fn test_fetch_past_end() {
 
         // The robust, documented way to restart iteration is to rewind first;
         // after a rewind the row count is deterministic again.
-        mdb_rewind_table(table);
+        mdb_rewind_table(&mut *table);
         let mut rows2 = 0;
-        while mdb_fetch_row(table) != 0 {
+        while mdb_fetch_row(&mut *table) != 0 {
             rows2 += 1;
             if rows2 >= 5000 {
                 panic!("runaway fetch loop after rewind");
@@ -373,22 +376,27 @@ fn test_rewind_idempotent() {
             let b = libc::malloc(MDB_BIND_SIZE) as *mut c_char;
             assert!(!b.is_null());
             bufs.push(b);
-            mdb_bind_column(table, (i + 1) as c_int, b as *mut c_void, &mut lens[i]);
+            mdb_bind_column(
+                &mut *table,
+                (i + 1) as c_int,
+                b as *mut c_void,
+                &mut lens[i],
+            );
         }
 
         // First scan: capture row 1.
-        mdb_rewind_table(table);
-        assert_ne!(mdb_fetch_row(table), 0, "expected at least one row");
+        mdb_rewind_table(&mut *table);
+        assert_ne!(mdb_fetch_row(&mut *table), 0, "expected at least one row");
         let first_pass: Vec<String> = bufs.iter().map(|&b| cstr(b)).collect();
 
         // Advance a couple more rows to move the cursor.
-        let _ = mdb_fetch_row(table);
-        let _ = mdb_fetch_row(table);
+        let _ = mdb_fetch_row(&mut *table);
+        let _ = mdb_fetch_row(&mut *table);
 
         // Rewind and re-fetch: must reproduce the same first row.
-        mdb_rewind_table(table);
+        mdb_rewind_table(&mut *table);
         assert_ne!(
-            mdb_fetch_row(table),
+            mdb_fetch_row(&mut *table),
             0,
             "expected first row again after rewind"
         );

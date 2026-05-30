@@ -52,7 +52,7 @@ unsafe fn run_query(sql: *mut MdbSQL, query: &str) -> (Vec<String>, Vec<Vec<Stri
     assert!(
         res.is_some(),
         "query failed: `{query}` err=`{}`",
-        cstr(mdb_sql_last_error(sql))
+        cstr(mdb_sql_last_error(&mut *sql))
     );
 
     let ncols = (*sql).num_columns;
@@ -88,7 +88,7 @@ unsafe fn assert_query_fails(sql: *mut MdbSQL, query: &str) {
         "query should have failed but did not: `{query}`"
     );
     assert_ne!(
-        mdb_sql_has_error(sql),
+        mdb_sql_has_error(&*sql),
         0,
         "error flag should be set for `{query}`"
     );
@@ -169,11 +169,11 @@ fn test_top_and_limit_conflict_reports_error() {
         let q = CString::new("select top 5 CustomerID from Customers limit 5").unwrap();
         let _ = mdb_sql_run_query(sql, q.as_ptr());
         assert_ne!(
-            mdb_sql_has_error(sql),
+            mdb_sql_has_error(&*sql),
             0,
             "TOP+LIMIT should record an error"
         );
-        let msg = cstr(mdb_sql_last_error(sql));
+        let msg = cstr(mdb_sql_last_error(&mut *sql));
         assert!(
             msg.contains("TOP and LIMIT"),
             "unexpected error message: `{msg}`"
@@ -636,7 +636,7 @@ fn test_malformed_queries_fail() {
         let q = CString::new("select NoSuchColumn from Customers").unwrap();
         let res = mdb_sql_run_query(sql, q.as_ptr());
         assert!(res.is_none(), "selecting a nonexistent column should fail");
-        assert_ne!(mdb_sql_has_error(sql), 0);
+        assert_ne!(mdb_sql_has_error(&*sql), 0);
         mdb_sql_reset(sql);
         mdb_sql_exit(sql);
     }

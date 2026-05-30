@@ -102,7 +102,7 @@ impl Parser {
 
     /// `yyerror` equivalent for explicit semantic errors (TOP/LIMIT conflicts).
     unsafe fn yyerror(&mut self, msg: &str) {
-        mdb_sql_set_error(self.mdb, msg);
+        mdb_sql_set_error(&mut *self.mdb, msg);
     }
 
     /* -------------------------------------------------------------- */
@@ -207,11 +207,11 @@ impl Parser {
         }
         if self.tok == PERCENT {
             self.advance();
-            if mdb_sql_add_limit_bytes(self.mdb, &num.name, 1) != 0 {
+            if mdb_sql_add_limit_bytes(&mut *self.mdb, &num.name, 1) != 0 {
                 self.yyerror("Percent values must be between 0 and 100");
             }
         } else {
-            mdb_sql_add_limit_bytes(self.mdb, &num.name, 0);
+            mdb_sql_add_limit_bytes(&mut *self.mdb, &num.name, 0);
         }
     }
 
@@ -234,10 +234,10 @@ impl Parser {
         if self.error {
             return;
         }
-        if mdb_sql_get_limit(self.mdb) != -1 {
+        if mdb_sql_get_limit(&*self.mdb) != -1 {
             self.yyerror("Can not have TOP and LIMIT clauses");
         } else {
-            mdb_sql_add_limit_bytes(self.mdb, &num.name, 0);
+            mdb_sql_add_limit_bytes(&mut *self.mdb, &num.name, 0);
         }
     }
 
@@ -468,7 +468,7 @@ impl Parser {
         if self.tok == NAME || self.tok == IDENT {
             let v = std::mem::take(&mut self.lval);
             self.advance();
-            mdb_sql_add_table_bytes(self.mdb, &v.name);
+            mdb_sql_add_table_bytes(&mut *self.mdb, &v.name);
         } else {
             self.fail();
         }
@@ -487,12 +487,12 @@ impl Parser {
             if self.error {
                 return;
             }
-            mdb_sql_sel_count(self.mdb);
+            mdb_sql_sel_count(&mut *self.mdb);
             return;
         }
         if self.tok == b'*' as i32 {
             self.advance();
-            mdb_sql_all_columns(self.mdb);
+            mdb_sql_all_columns(&mut *self.mdb);
             return;
         }
         // column (',' column)*
@@ -514,7 +514,7 @@ impl Parser {
         if self.tok == NAME || self.tok == IDENT {
             let v = std::mem::take(&mut self.lval);
             self.advance();
-            mdb_sql_add_column_bytes(self.mdb, &v.name);
+            mdb_sql_add_column_bytes(&mut *self.mdb, &v.name);
         } else {
             self.fail();
         }

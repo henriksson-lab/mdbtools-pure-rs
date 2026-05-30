@@ -42,7 +42,7 @@ unsafe fn cstr(p: *const c_char) -> String {
 /// returning the stringified values.
 unsafe fn read_all_rows(table: *mut MdbTableDef, cap: usize) -> Vec<Vec<String>> {
     let ncols = (*table).num_cols as usize;
-    mdb_rewind_table(table);
+    mdb_rewind_table(&mut *table);
     let mut bufs: Vec<*mut c_char> = Vec::with_capacity(ncols);
     let mut lens: Vec<c_int> = vec![0; ncols];
     for i in 0..ncols {
@@ -50,10 +50,15 @@ unsafe fn read_all_rows(table: *mut MdbTableDef, cap: usize) -> Vec<Vec<String>>
         assert!(!buf.is_null(), "malloc failed");
         bufs.push(buf);
         // columns are 1-based in mdb_bind_column
-        mdb_bind_column(table, (i + 1) as c_int, buf as *mut c_void, &mut lens[i]);
+        mdb_bind_column(
+            &mut *table,
+            (i + 1) as c_int,
+            buf as *mut c_void,
+            &mut lens[i],
+        );
     }
     let mut rows = Vec::new();
-    while mdb_fetch_row(table) != 0 {
+    while mdb_fetch_row(&mut *table) != 0 {
         let mut row = Vec::new();
         for i in 0..ncols {
             row.push(cstr(bufs[i]));
@@ -112,14 +117,17 @@ fn test_accdb_all_user_tables() {
         let mut any_nonempty_value = false;
         for i in 0..catalog.len() {
             let entry = catalog[i as usize];
-            if mdb_is_system_table(entry) != 0 {
+            if mdb_is_system_table(&*entry) != 0 {
                 continue;
             }
             let name = (*entry).name_str().into_owned();
             let table = mdb_read_table(entry)
                 .unwrap_or_else(|| panic!("read_table failed for `{name}`"))
                 .as_ptr();
-            assert!(mdb_read_columns(table), "read_columns failed for `{name}`");
+            assert!(
+                mdb_read_columns(&mut *table),
+                "read_columns failed for `{name}`"
+            );
             let ncols = (*table).num_cols;
             assert!(ncols > 0, "user table `{name}` has zero columns");
 
@@ -165,7 +173,10 @@ fn test_accdb_asset_items_table() {
             .as_ptr();
         assert!(!table.is_null(), "mdb_read_table_by_name(Asset Items) NULL");
 
-        assert!(mdb_read_columns(table), "mdb_read_columns returned NULL");
+        assert!(
+            mdb_read_columns(&mut *table),
+            "mdb_read_columns returned NULL"
+        );
         let cols = &(*table).columns;
         let ncols = (*table).num_cols as usize;
         assert_eq!(ncols, 13, "Asset Items should have 13 columns");
@@ -242,7 +253,7 @@ fn test_accdb_sql() {
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null());
-        assert!(mdb_read_columns(table));
+        assert!(mdb_read_columns(&mut *table));
         let cols = &(*table).columns;
         let direct_ncols = (*table).num_cols as usize;
         let mut direct_colnames: Vec<String> = Vec::new();
@@ -371,7 +382,7 @@ unsafe fn run_query(sql: *mut MdbSQL, query: &str) -> (Vec<String>, Vec<Vec<Stri
     assert!(
         res.is_some(),
         "query failed: `{query}` err=`{}`",
-        cstr(mdb_sql_last_error(sql))
+        cstr(mdb_sql_last_error(&mut *sql))
     );
 
     let ncols = (*sql).num_columns;
@@ -383,7 +394,7 @@ unsafe fn run_query(sql: *mut MdbSQL, query: &str) -> (Vec<String>, Vec<Vec<Stri
 
     let mut rows = Vec::new();
     let cur_table = (*sql).cur_table.expect("cur_table").as_ptr();
-    while mdb_fetch_row(cur_table) != 0 {
+    while mdb_fetch_row(&mut *cur_table) != 0 {
         let mut row = Vec::new();
         for j in 0..ncols {
             let buf = (&(*sql).bound_values)[j as usize];

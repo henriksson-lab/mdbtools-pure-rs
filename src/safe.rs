@@ -327,7 +327,7 @@ impl Db {
         let raw = raw.ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotFound, format!("table `{name}` not found"))
         })?;
-        if unsafe { !mdb_read_columns(raw.as_ptr()) } {
+        if unsafe { !mdb_read_columns(&mut *raw.as_ptr()) } {
             // free the partial table so we don't leak
             unsafe { mdb_free_tabledef(raw.as_ptr()) };
             return Err(io::Error::other(format!(
@@ -523,7 +523,7 @@ impl<'a> CatalogEntry<'a> {
 
     /// True if this is a system table (e.g. `MSysObjects`).
     pub fn is_system(&self) -> bool {
-        unsafe { mdb_is_system_table(self.raw.as_ptr()) != 0 }
+        unsafe { mdb_is_system_table(self.raw.as_ref()) != 0 }
     }
 
     /// True if this is a user table (non-system MDB_TABLE).
@@ -635,13 +635,13 @@ impl<'a> Table<'a> {
         unsafe {
             for (i, (buf, len)) in bufs.iter_mut().zip(lens.iter_mut()).enumerate() {
                 mdb_bind_column(
-                    self.raw_ptr(),
+                    &mut *self.raw_ptr(),
                     (i + 1) as i32,
                     buf.as_mut_ptr().cast::<c_void>(),
                     std::ptr::from_mut(len),
                 );
             }
-            mdb_rewind_table(self.raw_ptr());
+            mdb_rewind_table(&mut *self.raw_ptr());
         }
         Rows {
             raw: self.raw,
@@ -790,7 +790,7 @@ impl<'a> Rows<'a> {
         if self.exhausted {
             return None;
         }
-        let rc = unsafe { mdb_fetch_row(self.raw.as_ptr()) };
+        let rc = unsafe { mdb_fetch_row(&mut *self.raw.as_ptr()) };
         if rc == 0 {
             self.exhausted = true;
             None

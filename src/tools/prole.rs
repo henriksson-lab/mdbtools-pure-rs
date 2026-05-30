@@ -80,9 +80,9 @@ unsafe fn dump_ole(table: *mut MdbTableDef, colname: &[u8], sargname: Option<&[u
         mdb_add_sarg_by_name_bytes(table, sargcol, std::ptr::from_mut(&mut sarg));
     }
 
-    mdb_rewind_table(table);
+    mdb_rewind_table(&mut *table);
     let mut out = std::io::stdout().lock();
-    while mdb_fetch_row(table) != 0 {
+    while mdb_fetch_row(&mut *table) != 0 {
         mdb_buffer_dump(&mut out, ole_data.as_c_void(), 0, len as usize);
         let _ = out.write_all(b"---\n");
     }
