@@ -130,32 +130,32 @@ pub unsafe fn mdb_read_table(entry: &mut MdbCatalogEntry) -> Option<NonNull<MdbT
         eprintln!("mdb_read_table: Unable to read page {}", entry_ref.table_pg);
         return None;
     }
-    if mdb_get_byte(pg_buf, 0) != 0x02u8 {
+    if mdb_get_byte(&(*mdb).pg_buf, 0) != 0x02u8 {
         eprintln!(
             "mdb_read_table: Page {} [size={}] is not a valid table definition page (First byte = 0x{:02X}, expected 0x02)",
             entry_ref.table_pg,
             (*fmt).pg_size as i32,
-            mdb_get_byte(pg_buf, 0) as i32,
+            mdb_get_byte(&(*mdb).pg_buf, 0) as i32,
         );
         return None;
     }
     table = mdb_alloc_tabledef(entry);
 
-    mdb_get_int16(pg_buf, 8); /* len */
+    mdb_get_int16(&(*mdb).pg_buf, 8); /* len */
 
     /* Note that num_rows may be zero if the database was improperly closed.
      * See https://github.com/mdbtools/mdbtools/issues/120 for discussion. */
     {
         let t = &mut *table;
-        t.num_rows = mdb_get_int32(pg_buf, (*fmt).tab_num_rows_offset as i32) as u32;
-        t.num_var_cols = mdb_get_int16(pg_buf, (*fmt).tab_num_cols_offset as i32 - 2) as u32;
-        t.num_cols = mdb_get_int16(pg_buf, (*fmt).tab_num_cols_offset as i32) as u32;
-        t.num_idxs = mdb_get_int32(pg_buf, (*fmt).tab_num_idxs_offset as i32) as u32;
-        t.num_real_idxs = mdb_get_int32(pg_buf, (*fmt).tab_num_ridxs_offset as i32) as u32;
+        t.num_rows = mdb_get_int32(&(*mdb).pg_buf, (*fmt).tab_num_rows_offset as i32) as u32;
+        t.num_var_cols = mdb_get_int16(&(*mdb).pg_buf, (*fmt).tab_num_cols_offset as i32 - 2) as u32;
+        t.num_cols = mdb_get_int16(&(*mdb).pg_buf, (*fmt).tab_num_cols_offset as i32) as u32;
+        t.num_idxs = mdb_get_int32(&(*mdb).pg_buf, (*fmt).tab_num_idxs_offset as i32) as u32;
+        t.num_real_idxs = mdb_get_int32(&(*mdb).pg_buf, (*fmt).tab_num_ridxs_offset as i32) as u32;
     }
 
     /* grab a copy of the usage map */
-    pg_row = mdb_get_int32(pg_buf, (*fmt).tab_usage_map_offset as i32) as i32;
+    pg_row = mdb_get_int32(&(*mdb).pg_buf, (*fmt).tab_usage_map_offset as i32) as i32;
     if mdb_find_pg_row(
         &mut *mdb,
         pg_row,
@@ -196,7 +196,7 @@ pub unsafe fn mdb_read_table(entry: &mut MdbCatalogEntry) -> Option<NonNull<MdbT
     }
 
     /* grab a copy of the free space page map */
-    pg_row = mdb_get_int32(pg_buf, (*fmt).tab_free_map_offset as i32) as i32;
+    pg_row = mdb_get_int32(&(*mdb).pg_buf, (*fmt).tab_free_map_offset as i32) as i32;
     if mdb_find_pg_row(
         &mut *mdb,
         pg_row,
@@ -224,7 +224,7 @@ pub unsafe fn mdb_read_table(entry: &mut MdbCatalogEntry) -> Option<NonNull<MdbT
             t.freemap_sz
         );
 
-        t.first_data_pg = mdb_get_int16(pg_buf, (*fmt).tab_first_dpg_offset as i32) as u32;
+        t.first_data_pg = mdb_get_int16(&(*mdb).pg_buf, (*fmt).tab_first_dpg_offset as i32) as u32;
 
         if !entry_ref.props.is_empty() {
             for props in &entry_ref.props {
@@ -262,7 +262,7 @@ pub unsafe fn read_pg_if_32(mdb: &mut MdbHandle, cur_pos: &mut i32) -> u32 {
     let mut c: [u8; 4] = [0; 4];
 
     read_pg_if_n(mdb, c.as_mut_ptr().cast::<c_void>(), cur_pos, 4);
-    mdb_get_int32(c.as_mut_ptr().cast::<c_void>(), 0) as u32
+    mdb_get_int32(&c, 0) as u32
 }
 
 /// u16 read_pg_if_16(MdbHandle *mdb, int *cur_pos)
@@ -270,7 +270,7 @@ pub unsafe fn read_pg_if_16(mdb: &mut MdbHandle, cur_pos: &mut i32) -> u16 {
     let mut c: [u8; 2] = [0; 2];
 
     read_pg_if_n(mdb, c.as_mut_ptr().cast::<c_void>(), cur_pos, 2);
-    mdb_get_int16(c.as_mut_ptr().cast::<c_void>(), 0) as u16
+    mdb_get_int16(&c, 0) as u16
 }
 
 /// u8 read_pg_if_8(MdbHandle *mdb, int *cur_pos)
@@ -306,7 +306,7 @@ pub unsafe fn read_pg_if_n(
 
     /* Advance to page which contains the first byte */
     while *cur_pos as isize >= (*mdb.fmt).pg_size {
-        let next_pg = mdb_get_int32(mdb.pg_buf.as_mut_ptr() as *mut c_void, 4) as u64;
+        let next_pg = mdb_get_int32(&mdb.pg_buf, 4) as u64;
         if mdb_read_pg(mdb, next_pg) == 0
         {
             return false;
@@ -330,7 +330,7 @@ pub unsafe fn read_pg_if_n(
             _buf = _buf.add(piece_len);
         }
         len -= piece_len;
-        let next_pg = mdb_get_int32(mdb.pg_buf.as_mut_ptr() as *mut c_void, 4) as u64;
+        let next_pg = mdb_get_int32(&mdb.pg_buf, 4) as u64;
         if mdb_read_pg(mdb, next_pg) == 0
         {
             return false;
@@ -418,12 +418,17 @@ pub unsafe fn mdb_read_columns(table: &mut MdbTableDef) -> bool {
 
             //fprintf(stdout,"----- column %d -----\n",pcol->col_num);
             // col_var == 3 or 7
-            pc.var_col_num =
-                mdb_get_int16(col as *mut c_void, fmt.tab_col_offset_var as i32) as u32;
+            pc.var_col_num = mdb_get_int16(
+                std::slice::from_raw_parts(col as *const u8, fmt.tab_col_entry_size as usize),
+                fmt.tab_col_offset_var as i32,
+            ) as u32;
             //fprintf(stdout,"var column pos %d\n",pcol->var_col_num);
 
             // col_var == 5 or 9
-            pc.row_col_num = mdb_get_int16(col as *mut c_void, fmt.tab_row_col_num_offset as i32);
+            pc.row_col_num = mdb_get_int16(
+                std::slice::from_raw_parts(col as *const u8, fmt.tab_col_entry_size as usize),
+                fmt.tab_row_col_num_offset as i32,
+            );
             //fprintf(stdout,"row column num %d\n",pcol->row_col_num);
 
             if pc.col_type == MDB_NUMERIC
@@ -442,13 +447,19 @@ pub unsafe fn mdb_read_columns(table: &mut MdbTableDef) -> bool {
             pc.is_uuid_auto = if flags & 0x40 != 0 { 1 } else { 0 };
 
             // tab_col_offset_fixed == 14 or 21
-            pc.fixed_offset = mdb_get_int16(col as *mut c_void, fmt.tab_col_offset_fixed as i32);
+            pc.fixed_offset = mdb_get_int16(
+                std::slice::from_raw_parts(col as *const u8, fmt.tab_col_entry_size as usize),
+                fmt.tab_col_offset_fixed as i32,
+            );
             //fprintf(stdout,"fixed column offset %d\n",pcol->fixed_offset);
             //fprintf(stdout,"col type %s\n",pcol->is_fixed ? "fixed" : "variable");
 
             if pc.col_type != MDB_BOOL {
                 // col_size_offset == 16 or 23
-                pc.col_size = mdb_get_int16(col as *mut c_void, fmt.col_size_offset as i32);
+                pc.col_size = mdb_get_int16(
+                    std::slice::from_raw_parts(col as *const u8, fmt.tab_col_entry_size as usize),
+                    fmt.col_size_offset as i32,
+                );
             } else {
                 pc.col_size = 0;
             }
@@ -565,7 +576,10 @@ pub unsafe fn mdb_table_dump(entry: &mut MdbCatalogEntry, outfile: &mut dyn Writ
         let _ = writeln!(outfile, "pages reserved by this object");
         let _ = writeln!(outfile, "usage map pg {}", t.map_base_pg);
         let _ = writeln!(outfile, "free map pg {}", t.freemap_base_pg);
-        pgnum = mdb_get_int32(t.usage_map as *mut c_void, 1) as u32;
+        pgnum = mdb_get_int32(
+            std::slice::from_raw_parts(t.usage_map as *const u8, t.map_sz as usize),
+            1,
+        ) as u32;
         /* the first 5 bytes of the usage map mean something */
         coln = 0;
         let mut i = 5usize;

@@ -16,7 +16,7 @@ unsafe fn mdb_map_find_next0(
         return 0;
     }
 
-    let pgnum = mdb_get_int32(map as *mut _, 1) as u32;
+    let pgnum = mdb_get_int32(std::slice::from_raw_parts(map as *const u8, map_sz as usize), 1) as u32;
     let usage_bitmap: *mut u8 = map.add(5);
     let usage_bitlen = (map_sz - 5) * 8;
 
@@ -51,7 +51,7 @@ unsafe fn mdb_map_find_next1(mdb: &mut MdbHandle, map: *mut u8, map_sz: u32, sta
     let mut offset: u32 = (start_pg + 1) % usage_bitlen;
 
     while map_ind < max_map_pgs {
-        let map_pg: u32 = mdb_get_int32(map as *mut _, ((map_ind * 4) + 1) as i32) as u32;
+        let map_pg: u32 = mdb_get_int32(std::slice::from_raw_parts(map as *const u8, map_sz as usize), ((map_ind * 4) + 1) as i32) as u32;
         if map_pg == 0 {
             map_ind += 1;
             continue;

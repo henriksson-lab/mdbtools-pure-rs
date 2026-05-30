@@ -29,7 +29,7 @@ unsafe fn mdb_read_props_list(
     // #if MDB_DEBUG: mdb_buffer_dump(kkd, 0, len);
     let mut pos: usize = 0;
     while pos < len {
-        let record_len = mdb_get_int16(kkd as *mut c_void, pos as i32) as usize;
+        let record_len = mdb_get_int16(std::slice::from_raw_parts(kkd as *const u8, len as usize), pos as i32) as usize;
         pos += 2;
         if mdb_get_option(MDB_DEBUG_PROPS as u64) != 0 {
             eprint!("{:02} ", i);
@@ -104,7 +104,7 @@ unsafe fn mdb_read_props(
     let mut pos: usize = 0;
 
     pos += 4;
-    let name_len = mdb_get_int16(kkd as *mut c_void, pos as i32) as usize;
+    let name_len = mdb_get_int16(std::slice::from_raw_parts(kkd as *const u8, len as usize), pos as i32) as usize;
     pos += 2;
     let props: *mut MdbProperties = mdb_alloc_props();
     if name_len != 0 {
@@ -129,13 +129,13 @@ unsafe fn mdb_read_props(
     // `(*props).hash` defaults to an empty `HashMap` (see `MdbProperties::default`).
 
     while pos < len {
-        let record_len = mdb_get_int16(kkd as *mut c_void, pos as i32) as usize;
+        let record_len = mdb_get_int16(std::slice::from_raw_parts(kkd as *const u8, len as usize), pos as i32) as usize;
         let mut dtype = *kkd.add(pos + 3) as i32;
-        let elem = mdb_get_int16(kkd as *mut c_void, (pos + 4) as i32) as usize;
+        let elem = mdb_get_int16(std::slice::from_raw_parts(kkd as *const u8, len as usize), (pos + 4) as i32) as usize;
         if elem >= names.len() {
             break;
         }
-        let dsize_i32 = mdb_get_int16(kkd as *mut c_void, (pos + 6) as i32);
+        let dsize_i32 = mdb_get_int16(std::slice::from_raw_parts(kkd as *const u8, len as usize), (pos + 6) as i32);
         let Ok(dsize) = usize::try_from(dsize_i32) else {
             break;
         };
@@ -175,8 +175,13 @@ unsafe fn mdb_read_props(
             let v = format!("(binary data of length {})", dsize_i32);
             props_hash_insert_bytes(&mut (*props).hash, name, v.as_bytes());
         } else {
-            let mut v =
-                mdb_col_to_string(mdb, kkd as *mut c_void, (pos + 8) as i32, dtype, dsize_i32);
+            let mut v = mdb_col_to_string(
+                mdb,
+                std::slice::from_raw_parts(kkd as *const u8, len),
+                (pos + 8) as i32,
+                dtype,
+                dsize_i32,
+            );
             v.push(0); // store NUL-terminated, matching props_hash_insert's value contract
             (&mut (*props).hash).insert(name.to_vec(), v);
         }
@@ -241,8 +246,8 @@ pub unsafe fn mdb_kkd_to_props(
 
     let mut pos: usize = 4;
     while pos < len {
-        let record_len = mdb_get_int32(buffer, pos as i32) as usize;
-        let record_type: u16 = mdb_get_int16(buffer, (pos + 4) as i32) as u16;
+        let record_len = mdb_get_int32(std::slice::from_raw_parts(buffer as *const u8, len as usize), pos as i32) as usize;
+        let record_type: u16 = mdb_get_int16(std::slice::from_raw_parts(buffer as *const u8, len as usize), (pos + 4) as i32) as u16;
         mdb_debug!(
             MDB_DEBUG_PROPS,
             "prop chunk type:0x{:04x} len:{}",

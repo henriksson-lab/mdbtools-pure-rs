@@ -161,7 +161,7 @@ unsafe fn mdb_handle_from_stream(
         mdb_close(mdb);
         return None;
     }
-    (*(*mdb).f).jet_version = mdb_get_byte((*mdb).pg_buf.as_mut_ptr() as *mut c_void, 0x14) as u32;
+    (*(*mdb).f).jet_version = mdb_get_byte(&(*mdb).pg_buf, 0x14) as u32;
     match (*(*mdb).f).jet_version as i32 {
         MDB_VER_JET3 => {
             (*mdb).fmt = &MdbJet3Constants;
@@ -190,12 +190,12 @@ unsafe fn mdb_handle_from_stream(
     );
 
     if (*(*mdb).f).jet_version == MDB_VER_JET3 as u32 {
-        (*(*mdb).f).lang_id = mdb_get_int16((*mdb).pg_buf.as_mut_ptr() as *mut c_void, 0x3a) as u16;
+        (*(*mdb).f).lang_id = mdb_get_int16(&(*mdb).pg_buf, 0x3a) as u16;
     } else {
-        (*(*mdb).f).lang_id = mdb_get_int16((*mdb).pg_buf.as_mut_ptr() as *mut c_void, 0x6e) as u16;
+        (*(*mdb).f).lang_id = mdb_get_int16(&(*mdb).pg_buf, 0x6e) as u16;
     }
-    (*(*mdb).f).code_page = mdb_get_int16((*mdb).pg_buf.as_mut_ptr() as *mut c_void, 0x3c) as u16;
-    (*(*mdb).f).db_key = mdb_get_int32((*mdb).pg_buf.as_mut_ptr() as *mut c_void, 0x3e) as u32;
+    (*(*mdb).f).code_page = mdb_get_int16(&(*mdb).pg_buf, 0x3c) as u16;
+    (*(*mdb).f).db_key = mdb_get_int32(&(*mdb).pg_buf, 0x3e) as u32;
     if (*(*mdb).f).jet_version == MDB_VER_JET3 as u32 {
         /* JET4 needs additional masking with the DB creation date, currently unsupported */
         /* Bug - JET3 supports 20 byte passwords, this is currently just 14 bytes */
@@ -439,8 +439,8 @@ pub fn mdb_swap_pgbuf(mdb: &mut MdbHandle) {
 }
 
 /// unsigned char mdb_get_byte(void *buf, int offset)
-pub unsafe fn mdb_get_byte(buf: *mut c_void, offset: i32) -> u8 {
-    *((buf as *mut u8).offset(offset as isize))
+pub fn mdb_get_byte(buf: &[u8], offset: i32) -> u8 {
+    buf[offset as usize]
 }
 
 /// unsigned char mdb_pg_get_byte(MdbHandle *mdb, int offset)
@@ -453,9 +453,9 @@ pub unsafe fn mdb_pg_get_byte(mdb: &mut MdbHandle, offset: i32) -> u8 {
 }
 
 /// int mdb_get_int16(void *buf, int offset)
-pub unsafe fn mdb_get_int16(buf: *mut c_void, offset: i32) -> i32 {
-    let u8_buf = (buf as *mut u8).offset(offset as isize);
-    (((*u8_buf.add(0) as u32) << 0) + ((*u8_buf.add(1) as u32) << 8)) as i32
+pub fn mdb_get_int16(buf: &[u8], offset: i32) -> i32 {
+    let o = offset as usize;
+    ((buf[o] as u32) + ((buf[o + 1] as u32) << 8)) as i32
 }
 
 /// int mdb_pg_get_int16(MdbHandle *mdb, int offset)
@@ -464,25 +464,25 @@ pub unsafe fn mdb_pg_get_int16(mdb: &mut MdbHandle, offset: i32) -> i32 {
         return -1;
     }
     mdb.cur_pos += 2;
-    mdb_get_int16(mdb.pg_buf.as_mut_ptr() as *mut c_void, offset)
+    mdb_get_int16(&mdb.pg_buf, offset)
 }
 
 /// long mdb_get_int32_msb(void *buf, int offset)
-pub unsafe fn mdb_get_int32_msb(buf: *mut c_void, offset: i32) -> i64 {
-    let u8_buf = (buf as *mut u8).offset(offset as isize);
-    (((*u8_buf.add(0) as u32) << 24)
-        + ((*u8_buf.add(1) as u32) << 16)
-        + ((*u8_buf.add(2) as u32) << 8)
-        + ((*u8_buf.add(3) as u32) << 0)) as i64
+pub fn mdb_get_int32_msb(buf: &[u8], offset: i32) -> i64 {
+    let o = offset as usize;
+    (((buf[o] as u32) << 24)
+        + ((buf[o + 1] as u32) << 16)
+        + ((buf[o + 2] as u32) << 8)
+        + (buf[o + 3] as u32)) as i64
 }
 
 /// long mdb_get_int32(void *buf, int offset)
-pub unsafe fn mdb_get_int32(buf: *mut c_void, offset: i32) -> i64 {
-    let u8_buf = (buf as *mut u8).offset(offset as isize);
-    (((*u8_buf.add(0) as u32) << 0)
-        + ((*u8_buf.add(1) as u32) << 8)
-        + ((*u8_buf.add(2) as u32) << 16)
-        + ((*u8_buf.add(3) as u32) << 24)) as i64
+pub fn mdb_get_int32(buf: &[u8], offset: i32) -> i64 {
+    let o = offset as usize;
+    ((buf[o] as u32)
+        + ((buf[o + 1] as u32) << 8)
+        + ((buf[o + 2] as u32) << 16)
+        + ((buf[o + 3] as u32) << 24)) as i64
 }
 
 /// long mdb_pg_get_int32(MdbHandle *mdb, int offset)
@@ -491,16 +491,16 @@ pub unsafe fn mdb_pg_get_int32(mdb: &mut MdbHandle, offset: i32) -> i64 {
         return -1;
     }
     mdb.cur_pos += 4;
-    mdb_get_int32(mdb.pg_buf.as_mut_ptr() as *mut c_void, offset)
+    mdb_get_int32(&mdb.pg_buf, offset)
 }
 
 /// float mdb_get_single(void *buf, int offset)
-pub unsafe fn mdb_get_single(buf: *mut c_void, offset: i32) -> f32 {
-    let u8_buf = (buf as *mut u8).offset(offset as isize);
-    let g: u32 = ((*u8_buf.add(0) as u32) << 0)
-        + ((*u8_buf.add(1) as u32) << 8)
-        + ((*u8_buf.add(2) as u32) << 16)
-        + ((*u8_buf.add(3) as u32) << 24);
+pub fn mdb_get_single(buf: &[u8], offset: i32) -> f32 {
+    let o = offset as usize;
+    let g: u32 = (buf[o] as u32)
+        + ((buf[o + 1] as u32) << 8)
+        + ((buf[o + 2] as u32) << 16)
+        + ((buf[o + 3] as u32) << 24);
     f32::from_bits(g)
 }
 
@@ -510,20 +510,20 @@ pub unsafe fn mdb_pg_get_single(mdb: &mut MdbHandle, offset: i32) -> f32 {
         return -1.0;
     }
     mdb.cur_pos += 4;
-    mdb_get_single(mdb.pg_buf.as_mut_ptr() as *mut c_void, offset)
+    mdb_get_single(&mdb.pg_buf, offset)
 }
 
 /// double mdb_get_double(void *buf, int offset)
-pub unsafe fn mdb_get_double(buf: *mut c_void, offset: i32) -> f64 {
-    let u8_buf = (buf as *mut u8).offset(offset as isize);
-    let g: u64 = ((*u8_buf.add(0) as u64) << 0)
-        + ((*u8_buf.add(1) as u64) << 8)
-        + ((*u8_buf.add(2) as u64) << 16)
-        + ((*u8_buf.add(3) as u64) << 24)
-        + ((*u8_buf.add(4) as u64) << 32)
-        + ((*u8_buf.add(5) as u64) << 40)
-        + ((*u8_buf.add(6) as u64) << 48)
-        + ((*u8_buf.add(7) as u64) << 56);
+pub fn mdb_get_double(buf: &[u8], offset: i32) -> f64 {
+    let o = offset as usize;
+    let g: u64 = (buf[o] as u64)
+        + ((buf[o + 1] as u64) << 8)
+        + ((buf[o + 2] as u64) << 16)
+        + ((buf[o + 3] as u64) << 24)
+        + ((buf[o + 4] as u64) << 32)
+        + ((buf[o + 5] as u64) << 40)
+        + ((buf[o + 6] as u64) << 48)
+        + ((buf[o + 7] as u64) << 56);
     f64::from_bits(g)
 }
 
@@ -533,7 +533,7 @@ pub unsafe fn mdb_pg_get_double(mdb: &mut MdbHandle, offset: i32) -> f64 {
         return -1.0;
     }
     mdb.cur_pos += 8;
-    mdb_get_double(mdb.pg_buf.as_mut_ptr() as *mut c_void, offset)
+    mdb_get_double(&mdb.pg_buf, offset)
 }
 
 /// int mdb_set_pos(MdbHandle *mdb, int pos)

@@ -466,14 +466,15 @@ fn test_find_pg_row_in_page() {
         // The OLE descriptor: int32 at offset 0 = length+flags, int32 at offset 4
         // = pg_row (only meaningful for non-inline blobs).
         let ole_ptr = (*photo_col).bind_ptr as *const u8;
-        let ole_len = mdb_get_int32(ole_ptr as *mut c_void, 0) as u32;
+        let ole_desc = std::slice::from_raw_parts(ole_ptr, 8);
+        let ole_len = mdb_get_int32(ole_desc, 0) as u32;
         let inline = (ole_len & 0x80000000) != 0;
 
         if inline {
             // NOTE: inline blob has no separate LVAL page; nothing to resolve.
             eprintln!("Photo blob is inline; skipping pg_row resolution");
         } else {
-            let pg_row = mdb_get_int32(ole_ptr as *mut c_void, 4) as c_int;
+            let pg_row = mdb_get_int32(ole_desc, 4) as c_int;
             let mut buf: *mut c_void = std::ptr::null_mut();
             let mut off: c_int = 0;
             let mut len: usize = 0;

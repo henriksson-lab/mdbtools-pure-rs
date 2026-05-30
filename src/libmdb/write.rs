@@ -150,7 +150,7 @@ unsafe fn mdb_crack_row4(
 
     for i in 0..row_var_cols + 1 {
         *var_col_offsets.add(i as usize) = mdb_get_int16(
-            (*mdb).pg_buf.as_mut_ptr() as *mut c_void,
+            &(*mdb).pg_buf,
             (row_end - bitmask_sz - 3 - (i * 2)) as i32,
         ) as u32;
     }
@@ -231,10 +231,10 @@ pub unsafe fn mdb_crack_row(
     }
 
     if is_jet3(&*mdb) {
-        row_cols = mdb_get_byte(pg_buf, row_start) as u32;
+        row_cols = mdb_get_byte(&(*mdb).pg_buf, row_start) as u32;
         col_count_size = 1;
     } else {
-        row_cols = mdb_get_int16(pg_buf, row_start) as u32;
+        row_cols = mdb_get_int16(&(*mdb).pg_buf, row_start) as u32;
         col_count_size = 2;
     }
 
@@ -249,9 +249,9 @@ pub unsafe fn mdb_crack_row(
     /* read table of variable column locations */
     if (*table).num_var_cols > 0 {
         row_var_cols = if is_jet3(&*mdb) {
-            mdb_get_byte(pg_buf, (row_end - bitmask_sz) as i32) as u32
+            mdb_get_byte(&(*mdb).pg_buf, (row_end - bitmask_sz) as i32) as u32
         } else {
-            mdb_get_int16(pg_buf, (row_end - bitmask_sz - 1) as i32) as u32
+            mdb_get_int16(&(*mdb).pg_buf, (row_end - bitmask_sz - 1) as i32) as u32
         };
         var_col_offsets_buf = vec![0; (row_var_cols + 1) as usize];
         var_col_offsets = var_col_offsets_buf.as_mut_ptr();
@@ -584,9 +584,9 @@ pub unsafe fn mdb_pg_get_freespace(mdb: &mut MdbHandle) -> i32 {
     let row_count_offset: i32 = (*mdb.fmt).row_count_offset as i32;
     let pg_buf: *mut c_void = mdb.pg_buf.as_mut_ptr() as *mut c_void;
 
-    let rows: i32 = mdb_get_int16(pg_buf, row_count_offset);
+    let rows: i32 = mdb_get_int16(&mdb.pg_buf, row_count_offset);
     let free_start: i32 = row_count_offset + 2 + (rows * 2);
-    let free_end: i32 = mdb_get_int16(pg_buf, row_count_offset + (rows * 2));
+    let free_end: i32 = mdb_get_int16(&mdb.pg_buf, row_count_offset + (rows * 2));
     mdb_debug!(
         MDB_DEBUG_WRITE,
         "free space left on page = {}",
@@ -782,24 +782,24 @@ pub unsafe fn mdb_add_row_to_pg(
             (*table).temp_table_pages.push(new_pg as *mut u8);
         } else {
             new_pg = *(*table).temp_table_pages.last().unwrap() as *mut c_void;
-            if mdb_get_int16(new_pg, 2) < new_row_size + 2 {
+            if mdb_get_int16(std::slice::from_raw_parts(new_pg as *const u8, (*fmt).pg_size as usize), 2) < new_row_size + 2 {
                 new_pg = mdb_new_data_pg(&*entry);
                 (*table).temp_table_pages.push(new_pg as *mut u8);
             }
         }
 
-        num_rows = mdb_get_int16(new_pg, (*fmt).row_count_offset as i32);
+        num_rows = mdb_get_int16(std::slice::from_raw_parts(new_pg as *const u8, (*fmt).pg_size as usize), (*fmt).row_count_offset as i32);
         pos = if num_rows == 0 {
             (*fmt).pg_size as i32
         } else {
-            mdb_get_int16(new_pg, (*fmt).row_count_offset as i32 + (num_rows * 2))
+            mdb_get_int16(std::slice::from_raw_parts(new_pg as *const u8, (*fmt).pg_size as usize), (*fmt).row_count_offset as i32 + (num_rows * 2))
         };
     } else {
         /* is not a temp table */
         new_pg = mdb_new_data_pg(&*entry);
 
         num_rows = mdb_get_int16(
-            (*mdb).pg_buf.as_mut_ptr() as *mut c_void,
+            &(*mdb).pg_buf,
             (*fmt).row_count_offset as i32,
         );
         pos = (*fmt).pg_size as i32;
@@ -985,7 +985,7 @@ pub unsafe fn mdb_replace_row(
     );
     new_pg = mdb_new_data_pg(&*entry);
 
-    num_rows = mdb_get_int16((*mdb).pg_buf.as_mut_ptr() as *mut c_void, rco) as u16;
+    num_rows = mdb_get_int16(&(*mdb).pg_buf, rco) as u16;
     mdb_put_int16(new_pg, rco as u32, num_rows as u32);
 
     pos = pg_size;
@@ -1097,7 +1097,7 @@ unsafe fn mdb_add_row_to_leaf_pg(
         }
 
         pg_row = mdb_get_int32_msb(
-            (*mdb).pg_buf.as_mut_ptr() as *mut c_void,
+            &(*mdb).pg_buf,
             (*ipg).offset + (*ipg).len - 4,
         ) as u32;
         /* guint32 pg = pg_row >> 8; */

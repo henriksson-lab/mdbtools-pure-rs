@@ -45,11 +45,11 @@ fn test_get_byte() {
     unsafe {
         let mut buf: [u8; 4] = [0x00, 0x7f, 0x80, 0xff];
         let p = buf.as_mut_ptr() as *mut c_void;
-        assert_eq!(mdb_get_byte(p, 0), 0x00);
-        assert_eq!(mdb_get_byte(p, 1), 0x7f);
+        assert_eq!(mdb_get_byte(&buf, 0), 0x00);
+        assert_eq!(mdb_get_byte(&buf, 1), 0x7f);
         // 0x80 / 0xff must come back as the raw unsigned byte, not sign-extended.
-        assert_eq!(mdb_get_byte(p, 2), 0x80);
-        assert_eq!(mdb_get_byte(p, 3), 0xff);
+        assert_eq!(mdb_get_byte(&buf, 2), 0x80);
+        assert_eq!(mdb_get_byte(&buf, 3), 0xff);
     }
 }
 
@@ -59,12 +59,12 @@ fn test_get_int16_little_endian() {
         // 0x3412 stored little-endian = [0x12, 0x34]
         let mut buf: [u8; 6] = [0x12, 0x34, 0x00, 0x00, 0xff, 0xff];
         let p = buf.as_mut_ptr() as *mut c_void;
-        assert_eq!(mdb_get_int16(p, 0), 0x3412);
-        assert_eq!(mdb_get_int16(p, 2), 0x0000);
+        assert_eq!(mdb_get_int16(&buf, 0), 0x3412);
+        assert_eq!(mdb_get_int16(&buf, 2), 0x0000);
         // 0xffff: the C returns an `int` from a uint32 sum, i.e. 65535 (not -1).
-        assert_eq!(mdb_get_int16(p, 4), 0xffff);
+        assert_eq!(mdb_get_int16(&buf, 4), 0xffff);
         // offset into the middle: bytes [0x00,0x00] -> 0
-        assert_eq!(mdb_get_int16(p, 1), 0x0034);
+        assert_eq!(mdb_get_int16(&buf, 1), 0x0034);
     }
 }
 
@@ -74,10 +74,10 @@ fn test_get_int32_little_endian() {
         // 0x78563412 little-endian = [0x12,0x34,0x56,0x78]
         let mut buf: [u8; 8] = [0x12, 0x34, 0x56, 0x78, 0xff, 0xff, 0xff, 0xff];
         let p = buf.as_mut_ptr() as *mut c_void;
-        assert_eq!(mdb_get_int32(p, 0), 0x78563412);
+        assert_eq!(mdb_get_int32(&buf, 0), 0x78563412);
         // 0xffffffff: built from a uint32 sum widened to long => 4294967295,
         // NOT -1 (the C does the same: it returns a positive long).
-        assert_eq!(mdb_get_int32(p, 4), 0xffffffff_i64 as std::os::raw::c_long);
+        assert_eq!(mdb_get_int32(&buf, 4), 0xffffffff_i64 as std::os::raw::c_long);
     }
 }
 
@@ -87,7 +87,7 @@ fn test_get_int32_msb_big_endian() {
         // 0x12345678 big-endian = [0x12,0x34,0x56,0x78]
         let mut buf: [u8; 4] = [0x12, 0x34, 0x56, 0x78];
         let p = buf.as_mut_ptr() as *mut c_void;
-        assert_eq!(mdb_get_int32_msb(p, 0), 0x12345678);
+        assert_eq!(mdb_get_int32_msb(&buf, 0), 0x12345678);
     }
 }
 
@@ -97,8 +97,8 @@ fn test_le_vs_be_same_bytes_differ() {
         // Same four bytes read both ways must give the byte-reversed value.
         let mut buf: [u8; 4] = [0x01, 0x02, 0x03, 0x04];
         let p = buf.as_mut_ptr() as *mut c_void;
-        assert_eq!(mdb_get_int32(p, 0), 0x04030201);
-        assert_eq!(mdb_get_int32_msb(p, 0), 0x01020304);
+        assert_eq!(mdb_get_int32(&buf, 0), 0x04030201);
+        assert_eq!(mdb_get_int32_msb(&buf, 0), 0x01020304);
     }
 }
 
@@ -108,12 +108,12 @@ fn test_get_single_known_ieee754() {
         // 1.0f32 = 0x3F800000, stored little-endian.
         let mut buf = 1.0f32.to_le_bytes().to_vec();
         let p = buf.as_mut_ptr() as *mut c_void;
-        assert_eq!(mdb_get_single(p, 0), 1.0f32);
+        assert_eq!(mdb_get_single(&buf, 0), 1.0f32);
 
         // -2.5f32 round-trips through the LE byte pattern.
         let mut buf2 = (-2.5f32).to_le_bytes().to_vec();
         let p2 = buf2.as_mut_ptr() as *mut c_void;
-        assert_eq!(mdb_get_single(p2, 0), -2.5f32);
+        assert_eq!(mdb_get_single(&buf2, 0), -2.5f32);
     }
 }
 
@@ -123,16 +123,16 @@ fn test_get_double_known_ieee754() {
         // 1.0f64 = 0x3FF0000000000000, stored little-endian.
         let mut buf = 1.0f64.to_le_bytes().to_vec();
         let p = buf.as_mut_ptr() as *mut c_void;
-        assert_eq!(mdb_get_double(p, 0), 1.0f64);
+        assert_eq!(mdb_get_double(&buf, 0), 1.0f64);
 
         let mut buf2 = (-2.5f64).to_le_bytes().to_vec();
         let p2 = buf2.as_mut_ptr() as *mut c_void;
-        assert_eq!(mdb_get_double(p2, 0), -2.5f64);
+        assert_eq!(mdb_get_double(&buf2, 0), -2.5f64);
 
         // Explicit known byte pattern for 1.0 to lock the LE assumption.
         let mut bytes: [u8; 8] = [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0x3F];
         let pb = bytes.as_mut_ptr() as *mut c_void;
-        assert_eq!(mdb_get_double(pb, 0), 1.0f64);
+        assert_eq!(mdb_get_double(&bytes, 0), 1.0f64);
     }
 }
 
@@ -146,9 +146,9 @@ fn test_accessors_respect_offset() {
         buf[7] = 0x56;
         buf[8] = 0x78;
         let p = buf.as_mut_ptr() as *mut c_void;
-        assert_eq!(mdb_get_int32(p, 5), 0x78563412);
-        assert_eq!(mdb_get_int16(p, 5), 0x3412);
-        assert_eq!(mdb_get_byte(p, 5), 0x12);
+        assert_eq!(mdb_get_int32(&buf, 5), 0x78563412);
+        assert_eq!(mdb_get_int16(&buf, 5), 0x3412);
+        assert_eq!(mdb_get_byte(&buf, 5), 0x12);
     }
 }
 
@@ -169,7 +169,7 @@ fn test_put_int16_layout_and_roundtrip() {
         assert_eq!(buf[2], 0xAA);
         assert_eq!(buf[3], 0xAA);
         let p = buf.as_mut_ptr() as *mut c_void;
-        assert_eq!(mdb_get_int16(p, 0), 0x3412);
+        assert_eq!(mdb_get_int16(&buf, 0), 0x3412);
     }
 }
 
@@ -183,7 +183,7 @@ fn test_put_int32_layout_and_roundtrip() {
         assert_eq!(&buf[0..4], &[0x12, 0x34, 0x56, 0x78]);
         assert_eq!(&buf[4..8], &[0xAA, 0xAA, 0xAA, 0xAA]);
         let p = buf.as_mut_ptr() as *mut c_void;
-        assert_eq!(mdb_get_int32(p, 0), 0x78563412);
+        assert_eq!(mdb_get_int32(&buf, 0), 0x78563412);
     }
 }
 
@@ -196,10 +196,10 @@ fn test_put_int32_msb_layout_and_roundtrip() {
         // Big-endian byte order: high byte first.
         assert_eq!(&buf[0..4], &[0x12, 0x34, 0x56, 0x78]);
         let p = buf.as_mut_ptr() as *mut c_void;
-        assert_eq!(mdb_get_int32_msb(p, 0), 0x12345678);
+        assert_eq!(mdb_get_int32_msb(&buf, 0), 0x12345678);
         // And read back as LE it is the byte-reversed value.
         let p = buf.as_mut_ptr() as *mut c_void;
-        assert_eq!(mdb_get_int32(p, 0), 0x78563412);
+        assert_eq!(mdb_get_int32(&buf, 0), 0x78563412);
     }
 }
 
@@ -211,7 +211,7 @@ fn test_put_get_at_offset() {
         mdb_put_int32(p, 6, 0xDEADBEEF);
         assert_eq!(&buf[6..10], &[0xEF, 0xBE, 0xAD, 0xDE]);
         let p = buf.as_mut_ptr() as *mut c_void;
-        assert_eq!(mdb_get_int32(p, 6) as u32, 0xDEADBEEF);
+        assert_eq!(mdb_get_int32(&buf, 6) as u32, 0xDEADBEEF);
     }
 }
 

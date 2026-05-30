@@ -178,10 +178,22 @@ pub unsafe fn mdb_test_sarg(
             ret = mdb_test_int(node_ref, *(field_ref.value as *const u8) as i32);
         }
         MDB_INT => {
-            ret = mdb_test_int(node_ref, mdb_get_int16(field_ref.value, 0) as i32);
+            ret = mdb_test_int(
+                node_ref,
+                mdb_get_int16(
+                    std::slice::from_raw_parts(field_ref.value as *const u8, field_ref.siz as usize),
+                    0,
+                ) as i32,
+            );
         }
         MDB_LONGINT => {
-            ret = mdb_test_int(node_ref, mdb_get_int32(field_ref.value, 0) as i32);
+            ret = mdb_test_int(
+                node_ref,
+                mdb_get_int32(
+                    std::slice::from_raw_parts(field_ref.value as *const u8, field_ref.siz as usize),
+                    0,
+                ) as i32,
+            );
         }
         MDB_FLOAT => {
             ret = mdb_test_double(
@@ -191,7 +203,10 @@ pub unsafe fn mdb_test_sarg(
                 } else {
                     node_ref.value.d
                 },
-                mdb_get_single(field_ref.value, 0) as c_double,
+                mdb_get_single(
+                    std::slice::from_raw_parts(field_ref.value as *const u8, field_ref.siz as usize),
+                    0,
+                ) as c_double,
             );
         }
         MDB_DOUBLE => {
@@ -202,7 +217,10 @@ pub unsafe fn mdb_test_sarg(
                 } else {
                     node_ref.value.d
                 },
-                mdb_get_double(field_ref.value, 0),
+                mdb_get_double(
+                    std::slice::from_raw_parts(field_ref.value as *const u8, field_ref.siz as usize),
+                    0,
+                ),
             );
         }
         MDB_TEXT => {
@@ -217,13 +235,16 @@ pub unsafe fn mdb_test_sarg(
             ret = mdb_test_string_bytes(node_ref, &tmpbuf[..len]);
         }
         MDB_MEMO | MDB_REPID => {
-            let pg_buf = (*mdb).pg_buf.as_mut_ptr() as *mut c_void;
+            let page = (*mdb).pg_buf;
             let val = mdb_col_to_string(
                 mdb,
-                pg_buf,
+                &page,
                 field_ref.start,
                 col_ref.col_type,
-                mdb_get_int32(field_ref.value, 0) as i32,
+                mdb_get_int32(
+                    std::slice::from_raw_parts(field_ref.value as *const u8, field_ref.siz as usize),
+                    0,
+                ) as i32,
             );
             ret = mdb_test_string_bytes(node_ref, &val);
         }
@@ -231,7 +252,10 @@ pub unsafe fn mdb_test_sarg(
             ret = mdb_test_double(
                 node_ref.op,
                 poor_mans_trunc(node_ref.value.d),
-                poor_mans_trunc(mdb_get_double(field_ref.value, 0)),
+                poor_mans_trunc(mdb_get_double(
+                    std::slice::from_raw_parts(field_ref.value as *const u8, field_ref.siz as usize),
+                    0,
+                )),
             );
         }
         _ => {

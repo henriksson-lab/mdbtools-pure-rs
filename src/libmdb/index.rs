@@ -161,7 +161,7 @@ pub unsafe fn mdb_read_indices(table: &mut MdbTableDef) -> bool {
         // `g_new0` allocated zeroed memory; `zeroed()` is the value-equivalent.
         let mut idx_val: MdbIndex = std::mem::zeroed();
         idx_val.table = table_ptr;
-        idx_val.index_num = mdb_get_int16(tmpbuf as *mut std::os::raw::c_void, 4);
+        idx_val.index_num = mdb_get_int16(std::slice::from_raw_parts(tmpbuf as *const u8, idx2_sz as usize), 4);
         idx_val.index_type = *tmpbuf.add(type_offset as usize) as u8;
         let index_type = idx_val.index_type;
         table.indices.push(idx_val);
@@ -233,7 +233,7 @@ pub unsafe fn mdb_read_indices(table: &mut MdbTableDef) -> bool {
         }
 
         (*pidx).num_rows = mdb_get_int32(
-            (*mdb).alt_pg_buf.as_mut_ptr() as *mut std::os::raw::c_void,
+            &(*mdb).alt_pg_buf,
             (*fmt).tab_cols_start_offset as i32
                 + ((*pidx).index_num * (*fmt).tab_ridx_entry_size as i32),
         ) as i32;
@@ -615,7 +615,7 @@ pub unsafe fn mdb_find_next_leaf(
             return None;
         }
         pg = (mdb_get_int32_msb(
-            (*mdb).pg_buf.as_mut_ptr() as *mut std::os::raw::c_void,
+            &(*mdb).pg_buf,
             (*ipg).offset + (*ipg).len - 3,
         ) >> 8) as u32;
         (*ipg).offset += (*ipg).len;
@@ -779,7 +779,7 @@ pub unsafe fn mdb_index_find_next(
                 }
                 mdb_read_pg(mdb, (*chain).last_leaf_found as u64);
                 (*chain).last_leaf_found = mdb_get_int32(
-                    (*mdb).pg_buf.as_mut_ptr() as *mut std::os::raw::c_void,
+                    &(*mdb).pg_buf,
                     0x0c,
                 ) as u32;
                 mdb_read_pg(mdb, (*chain).last_leaf_found as u64);
@@ -794,7 +794,7 @@ pub unsafe fn mdb_index_find_next(
             }
         }
         pg_row = mdb_get_int32_msb(
-            (*mdb).pg_buf.as_mut_ptr() as *mut std::os::raw::c_void,
+            &(*mdb).pg_buf,
             (*ipg).offset + (*ipg).len - 4,
         ) as u32;
         *row = (pg_row & 0xff) as u16;
@@ -810,7 +810,7 @@ pub unsafe fn mdb_index_find_next(
             // Length from Index - the 4 trailing bytes (data page/row), Skip flags on first page
         }
         compress_bytes = mdb_get_int16(
-            (*mdb).pg_buf.as_mut_ptr() as *mut std::os::raw::c_void,
+            &(*mdb).pg_buf,
             if IS_JET3(&*mdb) { 0x14 } else { 0x18 },
         ) as std::os::raw::c_ushort;
         if (*idx).num_keys == 1 && idx_sz > 0 && compress_bytes > 1 && (*ipg).start_pos > 1 {
@@ -904,7 +904,7 @@ pub unsafe fn mdb_index_find_row(
         }
         /* test row and pg */
         datapg_row = mdb_get_int32_msb(
-            (*mdb).pg_buf.as_mut_ptr() as *mut std::os::raw::c_void,
+            &(*mdb).pg_buf,
             (*ipg).offset + (*ipg).len - 4,
         ) as u32;
         if pg_row == datapg_row {

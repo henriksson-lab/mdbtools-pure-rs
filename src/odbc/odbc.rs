@@ -1972,9 +1972,9 @@ pub unsafe fn SQLGetData(
     match (*col).col_type {
         MDB_BYTE | MDB_INT | MDB_LONGINT => {
             intValue = match (*col).col_type {
-                MDB_BYTE => mdb_get_byte((*mdb).pg_buf.as_mut_ptr() as *mut c_void, (*col).cur_value_start) as i32,
-                MDB_INT => mdb_get_int16((*mdb).pg_buf.as_mut_ptr() as *mut c_void, (*col).cur_value_start) as i32,
-                _ /* MDB_LONGINT */ => mdb_get_int32((*mdb).pg_buf.as_mut_ptr() as *mut c_void, (*col).cur_value_start) as i32,
+                MDB_BYTE => mdb_get_byte(&(*mdb).pg_buf, (*col).cur_value_start) as i32,
+                MDB_INT => mdb_get_int16(&(*mdb).pg_buf, (*col).cur_value_start) as i32,
+                _ /* MDB_LONGINT */ => mdb_get_int32(&(*mdb).pg_buf, (*col).cur_value_start) as i32,
             };
             // to_integer_type:
             match fCType {
@@ -2047,7 +2047,7 @@ pub unsafe fn SQLGetData(
             match fCType {
                 SQL_C_FLOAT => {
                     *(rgbValue as *mut f32) = mdb_get_single(
-                        (*mdb).pg_buf.as_mut_ptr() as *mut c_void,
+                        &(*mdb).pg_buf,
                         (*col).cur_value_start,
                     );
                     if !pcbValue.is_null() {
@@ -2056,7 +2056,7 @@ pub unsafe fn SQLGetData(
                 }
                 SQL_C_DOUBLE => {
                     *(rgbValue as *mut f64) = mdb_get_single(
-                        (*mdb).pg_buf.as_mut_ptr() as *mut c_void,
+                        &(*mdb).pg_buf,
                         (*col).cur_value_start,
                     ) as f64;
                     if !pcbValue.is_null() {
@@ -2098,7 +2098,7 @@ pub unsafe fn SQLGetData(
             match fCType {
                 SQL_C_DOUBLE => {
                     *(rgbValue as *mut f64) = mdb_get_double(
-                        (*mdb).pg_buf.as_mut_ptr() as *mut c_void,
+                        &(*mdb).pg_buf,
                         (*col).cur_value_start,
                     );
                     if !pcbValue.is_null() {
@@ -2142,7 +2142,7 @@ pub unsafe fn SQLGetData(
             let mut tmp_t: Tm = Tm::default();
             mdb_date_to_tm(
                 mdb_get_double(
-                    (*mdb).pg_buf.as_mut_ptr() as *mut c_void,
+                    &(*mdb).pg_buf,
                     (*col).cur_value_start,
                 ),
                 &mut tmp_t,
@@ -2261,13 +2261,16 @@ unsafe fn get_data_to_c_char(
             (*col).col_prec,
         )
     } else {
-        mdb_col_to_string(
-            &mut *mdb,
-            (*mdb).pg_buf.as_mut_ptr() as *mut c_void,
-            (*col).cur_value_start,
-            (*col).col_type,
-            (*col).cur_value_len,
-        )
+        {
+            let page = (*mdb).pg_buf;
+            mdb_col_to_string(
+                &mut *mdb,
+                &page,
+                (*col).cur_value_start,
+                (*col).col_type,
+                (*col).cur_value_len,
+            )
+        }
     };
     let mut str_: *mut c_char = g_malloc(v.len() + 1) as *mut c_char;
     std::ptr::copy_nonoverlapping(v.as_ptr(), str_ as *mut u8, v.len());

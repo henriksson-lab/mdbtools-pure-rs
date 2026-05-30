@@ -266,7 +266,7 @@ fn test_col_to_string_scalars() {
             let buf: [u8; 1] = [200];
             let s = col_str(mdb_col_to_string(
                 &mut *mdb,
-                buf.as_ptr() as *mut c_void,
+                &buf,
                 0,
                 MDB_BYTE,
                 1,
@@ -280,7 +280,7 @@ fn test_col_to_string_scalars() {
             let buf: [u8; 2] = [0xFE, 0xFF];
             let s = col_str(mdb_col_to_string(
                 &mut *mdb,
-                buf.as_ptr() as *mut c_void,
+                &buf,
                 0,
                 MDB_INT,
                 2,
@@ -290,7 +290,7 @@ fn test_col_to_string_scalars() {
             let buf2: [u8; 2] = [0x39, 0x30]; // 0x3039 = 12345
             let s2 = col_str(mdb_col_to_string(
                 &mut *mdb,
-                buf2.as_ptr() as *mut c_void,
+                &buf2,
                 0,
                 MDB_INT,
                 2,
@@ -304,7 +304,7 @@ fn test_col_to_string_scalars() {
             let buf: [u8; 4] = [0xFF, 0xFF, 0xFF, 0xFF];
             let s = col_str(mdb_col_to_string(
                 &mut *mdb,
-                buf.as_ptr() as *mut c_void,
+                &buf,
                 0,
                 MDB_LONGINT,
                 4,
@@ -314,7 +314,7 @@ fn test_col_to_string_scalars() {
             let buf2: [u8; 4] = [0x40, 0xE2, 0x01, 0x00]; // 123456
             let s2 = col_str(mdb_col_to_string(
                 &mut *mdb,
-                buf2.as_ptr() as *mut c_void,
+                &buf2,
                 0,
                 MDB_LONGINT,
                 4,
@@ -328,7 +328,7 @@ fn test_col_to_string_scalars() {
             let buf = v.to_le_bytes();
             let s = col_str(mdb_col_to_string(
                 &mut *mdb,
-                buf.as_ptr() as *mut c_void,
+                &buf,
                 0,
                 MDB_FLOAT,
                 4,
@@ -342,7 +342,7 @@ fn test_col_to_string_scalars() {
             let buf = v.to_le_bytes();
             let s = col_str(mdb_col_to_string(
                 &mut *mdb,
-                buf.as_ptr() as *mut c_void,
+                &buf,
                 0,
                 MDB_DOUBLE,
                 8,
@@ -358,7 +358,7 @@ fn test_col_to_string_scalars() {
             let buf = (34654.0f64).to_le_bytes();
             let s = col_str(mdb_col_to_string(
                 &mut *mdb,
-                buf.as_ptr() as *mut c_void,
+                &buf,
                 0,
                 MDB_DATETIME,
                 8,
