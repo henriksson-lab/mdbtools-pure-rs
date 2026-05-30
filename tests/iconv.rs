@@ -34,7 +34,7 @@ fn jet4_path() -> CString {
 }
 
 unsafe fn open(path: &CString) -> *mut MdbHandle {
-    let mdb = mdb_open(path.as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+    let mdb = mdb_open(path.to_bytes(), MdbFileFlags::MDB_NOFLAGS)
         .expect("mdb_open failed")
         .as_ptr();
     assert!(!mdb.is_null(), "mdb_open returned NULL for {:?}", path);
@@ -54,7 +54,7 @@ unsafe fn round_trip(mdb: *mut MdbHandle, input: &str) -> (String, c_int, c_int)
     // Encode to on-disk form. Give a generously sized buffer.
     let mut enc = vec![0u8; 4096];
     let enc_len = mdb_ascii2unicode(
-        mdb,
+        &mut *mdb,
         src.as_ptr(),
         src_bytes.len(),
         enc.as_mut_ptr() as *mut c_char,
@@ -65,7 +65,7 @@ unsafe fn round_trip(mdb: *mut MdbHandle, input: &str) -> (String, c_int, c_int)
     // Decode back to UTF-8.
     let mut dec = vec![0u8; 4096];
     let dec_len = mdb_unicode2ascii(
-        mdb,
+        &mut *mdb,
         enc.as_ptr() as *const c_char,
         enc_len as usize,
         dec.as_mut_ptr() as *mut c_char,
@@ -96,7 +96,7 @@ fn test_target_charset() {
         );
         for path in [jet3_path(), jet4_path()] {
             let mdb = open(&path);
-            let cs = mdb_target_charset(mdb);
+            let cs = mdb_target_charset(&mut *mdb);
             assert!(!cs.is_null(), "mdb_target_charset returned NULL");
             let s = CStr::from_ptr(cs).to_string_lossy().into_owned();
             assert_eq!(s, "UTF-8", "unexpected target charset");
@@ -214,7 +214,7 @@ fn test_empty_string() {
             let src = CString::new("").unwrap();
             let mut enc = vec![0u8; 64];
             let enc_len = mdb_ascii2unicode(
-                mdb,
+                &mut *mdb,
                 src.as_ptr(),
                 0,
                 enc.as_mut_ptr() as *mut c_char,
@@ -224,7 +224,7 @@ fn test_empty_string() {
 
             let mut dec = vec![0u8; 64];
             let dec_len = mdb_unicode2ascii(
-                mdb,
+                &mut *mdb,
                 enc.as_ptr() as *const c_char,
                 enc_len as usize,
                 dec.as_mut_ptr() as *mut c_char,
@@ -247,17 +247,17 @@ fn test_null_and_zero_guards() {
 
         // dlen == 0 -> early return 0.
         assert_eq!(
-            mdb_ascii2unicode(mdb, src.as_ptr(), 3, buf.as_mut_ptr() as *mut c_char, 0),
+            mdb_ascii2unicode(&mut *mdb, src.as_ptr(), 3, buf.as_mut_ptr() as *mut c_char, 0),
             0
         );
         assert_eq!(
-            mdb_unicode2ascii(mdb, src.as_ptr(), 3, buf.as_mut_ptr() as *mut c_char, 0),
+            mdb_unicode2ascii(&mut *mdb, src.as_ptr(), 3, buf.as_mut_ptr() as *mut c_char, 0),
             0
         );
         // NULL src -> 0.
         assert_eq!(
             mdb_ascii2unicode(
-                mdb,
+                &mut *mdb,
                 std::ptr::null(),
                 3,
                 buf.as_mut_ptr() as *mut c_char,
@@ -267,7 +267,7 @@ fn test_null_and_zero_guards() {
         );
         // NULL dest -> 0.
         assert_eq!(
-            mdb_unicode2ascii(mdb, src.as_ptr(), 3, std::ptr::null_mut(), 16),
+            mdb_unicode2ascii(&mut *mdb, src.as_ptr(), 3, std::ptr::null_mut(), 16),
             0
         );
         mdb_close(mdb);
@@ -286,7 +286,7 @@ fn test_exact_sized_dest() {
         let src = CString::new(input).unwrap();
         let mut enc = vec![0u8; 16];
         let enc_len = mdb_ascii2unicode(
-            mdb,
+            &mut *mdb,
             src.as_ptr(),
             input.len(),
             enc.as_mut_ptr() as *mut c_char,
@@ -298,7 +298,7 @@ fn test_exact_sized_dest() {
         // guard byte after it to detect overflow.
         let mut dec = [0xAAu8; 6]; // [0..5] usable as dlen=5, [5] is the guard
         let dec_len = mdb_unicode2ascii(
-            mdb,
+            &mut *mdb,
             enc.as_ptr() as *const c_char,
             enc_len as usize,
             dec.as_mut_ptr() as *mut c_char,

@@ -64,19 +64,18 @@ pub unsafe fn mdb_fill_temp_field(
 }
 
 /// MdbTableDef *mdb_create_temp_table(MdbHandle *mdb, char *name)
-pub unsafe fn mdb_create_temp_table(mdb: *mut MdbHandle, name: *mut c_char) -> *mut MdbTableDef {
+pub unsafe fn mdb_create_temp_table(mdb: &mut MdbHandle, name: &[u8]) -> *mut MdbTableDef {
     /* dummy up a catalog entry */
     let entry = Box::into_raw(Box::new(MdbCatalogEntry::default()));
     {
         let entry_ref = &mut *entry;
-        entry_ref.mdb = mdb;
+        entry_ref.mdb = mdb as *mut MdbHandle;
         entry_ref.object_type = MDB_TABLE;
         entry_ref.table_pg = 0;
-        let name_bytes = c_str_bytes(name);
-        copy_cstr_bounded(&mut entry_ref.object_name, name_bytes);
+        copy_cstr_bounded(&mut entry_ref.object_name, name);
     }
 
-    let table = mdb_alloc_tabledef(entry);
+    let table = mdb_alloc_tabledef(&mut *entry);
     let table_ref = &mut *table;
     // `columns` defaults to an empty `Vec` (see `MdbTableDef::default`).
     table_ref.is_temp_table = 1;
@@ -93,7 +92,7 @@ pub unsafe fn mdb_temp_table_add_col(table: &mut MdbTableDef, col: &mut MdbColum
         col.var_col_num = table.num_var_cols;
         table.num_var_cols += 1;
     }
-    table.columns.push(Box::into_raw(Box::new(col.clone())));
+    table.columns.push(Box::new(col.clone()));
     table.num_cols += 1;
 }
 

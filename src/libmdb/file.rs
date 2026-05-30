@@ -76,36 +76,30 @@ pub static MdbJet3Constants: MdbFormatConstants = MdbFormatConstants {
     tab_row_col_num_offset: 5,
 };
 
-/// Find a database file and return an owned C string path.
-unsafe fn mdb_find_file(file_name: *const c_char) -> Option<NonNull<c_char>> {
-    /* Convert the incoming C string to a Path. On unix, paths can be
-     * arbitrary bytes (not necessarily UTF-8), so route through OsStr.
-     * On non-unix we accept whatever to_str() gives us. */
-    fn cstr_to_pathbuf(bytes: &[u8]) -> std::path::PathBuf {
-        #[cfg(unix)]
-        {
-            use std::os::unix::ffi::OsStrExt;
-            let os = std::ffi::OsStr::from_bytes(bytes);
-            std::path::PathBuf::from(os)
-        }
-        #[cfg(not(unix))]
-        {
-            std::path::PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
-        }
+/// Convert path bytes to a `PathBuf`. On unix paths can be arbitrary bytes
+/// (not necessarily UTF-8), so route through `OsStr`; on non-unix we accept
+/// whatever the lossy conversion gives.
+fn bytes_to_pathbuf(bytes: &[u8]) -> std::path::PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        std::path::PathBuf::from(std::ffi::OsStr::from_bytes(bytes))
     }
+    #[cfg(not(unix))]
+    {
+        std::path::PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
+    }
+}
 
-    if file_name.is_null() {
+/// Find a database file and return its path as owned bytes.
+fn mdb_find_file(file_name: &[u8]) -> Option<Vec<u8>> {
+    if file_name.is_empty() {
         return None;
     }
-    let candidate = cstr_to_pathbuf(c_str_bytes(file_name));
 
     /* try the provided file name first */
-    if std::fs::metadata(&candidate).is_ok() {
-        let result = g_strdup(file_name);
-        if result.is_null() {
-            eprintln!("Can't alloc filename");
-        }
-        return NonNull::new(result);
+    if std::fs::metadata(bytes_to_pathbuf(file_name)).is_ok() {
+        return Some(file_name.to_vec());
     }
 
     /* Now pull apart $MDBPATH and try those */
@@ -114,35 +108,19 @@ unsafe fn mdb_find_file(file_name: *const c_char) -> Option<NonNull<c_char>> {
         _ => return None,
     };
 
-    let file_bytes = c_str_bytes(file_name);
     for dir in mdbpath.split(':') {
         if dir.is_empty() {
             continue;
         }
         // Build dir + "/" + file_name (bytewise so non-UTF-8 file names
         // survive intact on unix).
-        let mut combined: Vec<u8> = Vec::with_capacity(dir.len() + 1 + file_bytes.len());
+        let mut combined: Vec<u8> = Vec::with_capacity(dir.len() + 1 + file_name.len());
         combined.extend_from_slice(dir.as_bytes());
         combined.push(b'/');
-        combined.extend_from_slice(file_bytes);
+        combined.extend_from_slice(file_name);
 
-        #[cfg(unix)]
-        let exists = {
-            use std::os::unix::ffi::OsStrExt;
-            std::fs::metadata(std::ffi::OsStr::from_bytes(&combined)).is_ok()
-        };
-        #[cfg(not(unix))]
-        let exists = std::str::from_utf8(&combined)
-            .map(|s| std::fs::metadata(s).is_ok())
-            .unwrap_or(false);
-
-        if exists {
-            // Return as a malloc-allocated C string so the caller's
-            // g_free path stays unchanged.
-            let n = combined.len();
-            let out = g_malloc0(n + 1) as *mut c_char;
-            std::ptr::copy_nonoverlapping(combined.as_ptr(), out as *mut u8, n);
-            return NonNull::new(out);
+        if std::fs::metadata(bytes_to_pathbuf(&combined)).is_ok() {
+            return Some(combined);
         }
     }
     None
@@ -154,9 +132,9 @@ unsafe fn mdb_handle_from_stream(
     flags: MdbFileFlags,
 ) -> Option<NonNull<MdbHandle>> {
     let mdb = Box::into_raw(Box::new(MdbHandle::default()));
-    mdb_set_default_backend(mdb, c"access".as_ptr());
-    mdb_set_date_fmt(&mut *mdb, c"%x %X".as_ptr());
-    mdb_set_shortdate_fmt(&mut *mdb, c"%x".as_ptr());
+    mdb_set_default_backend(&mut *mdb, b"access");
+    mdb_set_date_fmt(&mut *mdb, b"%x %X");
+    mdb_set_shortdate_fmt(&mut *mdb, b"%x");
     mdb_set_bind_size(&mut *mdb, MDB_BIND_SIZE);
     mdb_set_boolean_fmt_numbers(&mut *mdb);
     mdb_set_repid_fmt(&mut *mdb, MdbUuidFormat::MDB_BRACES_4_2_2_8);
@@ -174,7 +152,7 @@ unsafe fn mdb_handle_from_stream(
         (*(*mdb).f).writable = TRUE;
     }
 
-    if mdb_read_pg(mdb, 0) == 0 {
+    if mdb_read_pg(&mut *mdb, 0) == 0 {
         // fprintf(stderr,"Couldn't read first page.\n");
         mdb_close(mdb);
         return None;
@@ -228,7 +206,7 @@ unsafe fn mdb_handle_from_stream(
         );
     }
 
-    mdb_iconv_init(mdb);
+    mdb_iconv_init(&mut *mdb);
 
     NonNull::new(mdb)
 }
@@ -255,47 +233,28 @@ pub unsafe fn mdb_open_buffer(
 }
 
 /// Open an MDB file from disk.
-pub unsafe fn mdb_open(filename: *const c_char, flags: MdbFileFlags) -> Option<NonNull<MdbHandle>> {
+pub unsafe fn mdb_open(filename: &[u8], flags: MdbFileFlags) -> Option<NonNull<MdbHandle>> {
     let Some(filepath) = mdb_find_file(filename) else {
         eprintln!("File not found");
         return None;
     };
-    let filepath = filepath.as_ptr();
-
-    let path_str = match std::str::from_utf8(c_str_bytes(filepath)) {
-        Ok(s) => s.to_owned(),
-        Err(_) => {
-            // Non-UTF-8 path: fall back to bytes via OsStr (no allocation
-            // failure path here; just bail if the string is empty).
-            eprintln!(
-                "Couldn't open file {}",
-                String::from_utf8_lossy(c_str_bytes(filepath))
-            );
-            g_free(filepath as *mut c_void);
-            return None;
-        }
-    };
+    // Open via `OsStr` so non-UTF-8 paths work on unix.
+    let path = bytes_to_pathbuf(&filepath);
 
     let writable = (flags as i32) & (MdbFileFlags::MDB_WRITABLE as i32) != 0;
     let open_res = if writable {
-        std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&path_str)
+        std::fs::OpenOptions::new().read(true).write(true).open(&path)
     } else {
-        std::fs::File::open(&path_str)
+        std::fs::File::open(&path)
     };
 
     let file = match open_res {
         Ok(f) => f,
         Err(_) => {
-            eprintln!("Couldn't open file {}", path_str);
-            g_free(filepath as *mut c_void);
+            eprintln!("Couldn't open file {}", path.display());
             return None;
         }
     };
-
-    g_free(filepath as *mut c_void);
 
     let stream = Box::new(MdbStream::File(file));
     mdb_handle_from_stream(Box::into_raw(stream), flags)
@@ -306,9 +265,9 @@ pub unsafe fn mdb_close(mdb: *mut MdbHandle) {
     if mdb.is_null() {
         return;
     }
-    mdb_free_catalog(mdb);
+    mdb_free_catalog(&mut *(mdb));
     g_free((*mdb).stats as *mut c_void);
-    g_free((*mdb).backend_name as *mut c_void);
+    // `backend_name` is an owned `Vec<u8>`; it drops with the handle below.
 
     if !(*mdb).f.is_null() {
         if (*(*mdb).f).refs > 1 {
@@ -325,14 +284,14 @@ pub unsafe fn mdb_close(mdb: *mut MdbHandle) {
         }
     }
 
-    mdb_iconv_close(mdb);
-    mdb_remove_backends(mdb);
+    mdb_iconv_close(&mut *mdb);
+    mdb_remove_backends(&mut *mdb);
 
     drop(Box::from_raw(mdb));
 }
 
 /// MdbHandle *mdb_clone_handle(MdbHandle *mdb)
-pub unsafe fn mdb_clone_handle(mdb: *mut MdbHandle) -> *mut MdbHandle {
+pub unsafe fn mdb_clone_handle(mdb: &MdbHandle) -> *mut MdbHandle {
     // Box-allocate a fresh handle and copy only the "cloneable" prefix fields
     // (everything before `catalog`); the rest start at their `Default` and are
     // re-initialised below. (Replaces the old whole-struct `g_memdup2` +
@@ -351,21 +310,21 @@ pub unsafe fn mdb_clone_handle(mdb: *mut MdbHandle) -> *mut MdbHandle {
     (*newmdb).boolean_true_value = (*mdb).boolean_true_value;
     (*newmdb).num_catalog = (*mdb).num_catalog;
 
-    for &entry in &(*mdb).catalog {
-        // `MdbCatalogEntry` is Box-allocated and its `Clone` resets `props` to
-        // an empty `Vec` (the C code memdup'd then nulled `props`).
-        let data = Box::into_raw(Box::new((*entry).clone()));
-        (*data).mdb = newmdb;
+    for entry in &(*mdb).catalog {
+        // `MdbCatalogEntry`'s `Clone` resets `props` to an empty `Vec` (the C
+        // code memdup'd then nulled `props`).
+        let mut data = (*entry).clone();
+        data.mdb = newmdb;
         (*newmdb).catalog.push(data);
     }
 
-    mdb_iconv_init(newmdb);
-    mdb_set_default_backend(newmdb, (*mdb).backend_name);
+    mdb_iconv_init(&mut *newmdb);
+    mdb_set_default_backend(&mut *newmdb, &(*mdb).backend_name);
 
     // formats for the source handle may have been changed from
     // the backend's default formats, so we need to explicitly copy them here
-    mdb_set_date_fmt(&mut *newmdb, (*mdb).date_fmt().as_ptr());
-    mdb_set_shortdate_fmt(&mut *newmdb, (*mdb).shortdate_fmt().as_ptr());
+    mdb_set_date_fmt(&mut *newmdb, (*mdb).date_fmt().to_bytes());
+    mdb_set_shortdate_fmt(&mut *newmdb, (*mdb).shortdate_fmt().to_bytes());
     mdb_set_repid_fmt(&mut *newmdb, (*mdb).repid_fmt);
 
     if !(*mdb).f.is_null() {
@@ -379,7 +338,7 @@ pub unsafe fn mdb_clone_handle(mdb: *mut MdbHandle) -> *mut MdbHandle {
 ** mdb_read a wrapper for read that bails if anything is wrong
 */
 /// ssize_t mdb_read_pg(MdbHandle *mdb, unsigned long pg)
-pub unsafe fn mdb_read_pg(mdb: *mut MdbHandle, pg: u64) -> isize {
+pub unsafe fn mdb_read_pg(mdb: &mut MdbHandle, pg: u64) -> isize {
     // Fast-path early-out reads. Can't hold a &mut across the
     // `_mdb_read_pg(mdb, ...)` call because it also takes the raw pointer.
     if pg != 0 && (*mdb).cur_pg as u64 == pg {
@@ -397,13 +356,13 @@ pub unsafe fn mdb_read_pg(mdb: *mut MdbHandle, pg: u64) -> isize {
 }
 
 /// ssize_t mdb_read_alt_pg(MdbHandle *mdb, unsigned long pg)
-pub unsafe fn mdb_read_alt_pg(mdb: *mut MdbHandle, pg: u64) -> isize {
+pub unsafe fn mdb_read_alt_pg(mdb: &mut MdbHandle, pg: u64) -> isize {
     let alt_ptr = (*mdb).alt_pg_buf.as_mut_ptr() as *mut c_void;
     _mdb_read_pg(mdb, alt_ptr, pg)
 }
 
 /// static ssize_t _mdb_read_pg(MdbHandle *mdb, void *pg_buf, unsigned long pg)
-unsafe fn _mdb_read_pg(mdb: *mut MdbHandle, pg_buf: *mut c_void, pg: u64) -> isize {
+unsafe fn _mdb_read_pg(mdb: &mut MdbHandle, pg_buf: *mut c_void, pg: u64) -> isize {
     // Bind-once: turn the incoming raw pointers into references so the body
     // can use field access (`.fmt`, `.f`, `.stats`) rather than `(*(*mdb).…)`.
     let mdb: &mut MdbHandle = &mut *mdb;

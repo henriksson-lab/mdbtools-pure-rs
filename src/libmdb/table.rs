@@ -54,7 +54,7 @@ fn copy_cstr_into(dst: &mut [u8], src: Option<&[u8]>) {
 
 /// IS_JET3(mdb) macro
 #[inline]
-unsafe fn is_jet3(mdb: *mut MdbHandle) -> bool {
+unsafe fn is_jet3(mdb: &mut MdbHandle) -> bool {
     (*(*mdb).f).jet_version == MDB_VER_JET3 as u32
 }
 
@@ -75,12 +75,12 @@ unsafe extern "C" fn mdb_col_comparer(a: *const c_void, b: *const c_void) -> i32
 }
 
 /// MdbTableDef *mdb_alloc_tabledef(MdbCatalogEntry *entry)
-pub unsafe fn mdb_alloc_tabledef(entry: *mut MdbCatalogEntry) -> *mut MdbTableDef {
+pub unsafe fn mdb_alloc_tabledef(entry: &mut MdbCatalogEntry) -> *mut MdbTableDef {
     // Box-allocated (not `g_new0`-zeroed) because `MdbTableDef` now owns a
     // `Vec` field (`temp_table_pages`); a zeroed `Vec` would be UB.
     let table = Box::into_raw(Box::new(MdbTableDef::default()));
     let t = &mut *table;
-    t.entry = entry;
+    t.entry = entry as *mut MdbCatalogEntry;
     let entry_ref = &*entry;
     let dst = &mut t.name[..];
     copy_cstr_into(dst, Some(entry_ref.name().to_bytes()));
@@ -114,9 +114,11 @@ pub unsafe fn mdb_free_tabledef(table: *mut MdbTableDef) {
 }
 
 /// Read a table definition from a catalog entry.
-pub unsafe fn mdb_read_table(entry: *mut MdbCatalogEntry) -> Option<NonNull<MdbTableDef>> {
+pub unsafe fn mdb_read_table(entry: &mut MdbCatalogEntry) -> Option<NonNull<MdbTableDef>> {
     let table: *mut MdbTableDef;
-    let entry_ref = &*entry;
+    // Read-only view via raw pointer so it doesn't hold a borrow of `entry`
+    // across the `mdb_alloc_tabledef(entry)` (&mut) call below.
+    let entry_ref = &*(entry as *const MdbCatalogEntry);
     let mdb: *mut MdbHandle = entry_ref.mdb;
     let fmt: *const MdbFormatConstants = (*mdb).fmt;
     let mut row_start: i32 = 0;
@@ -124,7 +126,7 @@ pub unsafe fn mdb_read_table(entry: *mut MdbCatalogEntry) -> Option<NonNull<MdbT
     let mut buf: *mut c_void = ptr::null_mut();
     let pg_buf: *mut c_void = (*mdb).pg_buf.as_mut_ptr() as *mut c_void;
 
-    if mdb_read_pg(mdb, entry_ref.table_pg) == 0 {
+    if mdb_read_pg(&mut *mdb, entry_ref.table_pg) == 0 {
         eprintln!("mdb_read_table: Unable to read page {}", entry_ref.table_pg);
         return None;
     }
@@ -225,9 +227,9 @@ pub unsafe fn mdb_read_table(entry: *mut MdbCatalogEntry) -> Option<NonNull<MdbT
         t.first_data_pg = mdb_get_int16(pg_buf, (*fmt).tab_first_dpg_offset as i32) as u32;
 
         if !entry_ref.props.is_empty() {
-            for &props in &entry_ref.props {
-                if (*props).name.is_null() {
-                    t.props = props;
+            for props in &entry_ref.props {
+                if props.name.is_none() {
+                    t.props = props as *const MdbProperties as *mut MdbProperties;
                 }
             }
         }
@@ -238,7 +240,7 @@ pub unsafe fn mdb_read_table(entry: *mut MdbCatalogEntry) -> Option<NonNull<MdbT
 
 /// Read a table definition by table name.
 pub unsafe fn mdb_read_table_by_name(
-    mdb: *mut MdbHandle,
+    mdb: &mut MdbHandle,
     table_name: *mut c_char,
     obj_type: i32,
 ) -> Option<NonNull<MdbTableDef>> {
@@ -248,7 +250,7 @@ pub unsafe fn mdb_read_table_by_name(
     for i in 0..mdb_ref.num_catalog {
         let entry = mdb_catalog_entry(&mdb_ref.catalog, i as usize);
         if ascii_str_eq_ignore_case((*entry).name().to_bytes(), c_str_bytes(table_name)) {
-            return mdb_read_table(entry);
+            return mdb_read_table(&mut *entry);
         }
     }
 
@@ -304,10 +306,8 @@ pub unsafe fn read_pg_if_n(
 
     /* Advance to page which contains the first byte */
     while *cur_pos as isize >= (*mdb.fmt).pg_size {
-        if mdb_read_pg(
-            mdb,
-            mdb_get_int32(mdb.pg_buf.as_mut_ptr() as *mut c_void, 4) as u64,
-        ) == 0
+        let next_pg = mdb_get_int32(mdb.pg_buf.as_mut_ptr() as *mut c_void, 4) as u64;
+        if mdb_read_pg(mdb, next_pg) == 0
         {
             return false;
         }
@@ -330,10 +330,8 @@ pub unsafe fn read_pg_if_n(
             _buf = _buf.add(piece_len);
         }
         len -= piece_len;
-        if mdb_read_pg(
-            mdb,
-            mdb_get_int32(mdb.pg_buf.as_mut_ptr() as *mut c_void, 4) as u64,
-        ) == 0
+        let next_pg = mdb_get_int32(mdb.pg_buf.as_mut_ptr() as *mut c_void, 4) as u64;
+        if mdb_read_pg(mdb, next_pg) == 0
         {
             return false;
         }
@@ -358,25 +356,19 @@ pub unsafe fn read_pg_if_n(
 
 /// Index a column list, returning the raw `*mut MdbColumn` element.
 #[inline]
-pub unsafe fn mdb_column(cols: &[*mut MdbColumn], i: usize) -> *mut MdbColumn {
-    cols[i]
+pub unsafe fn mdb_column(cols: &[Box<MdbColumn>], i: usize) -> *mut MdbColumn {
+    cols[i].as_ref() as *const MdbColumn as *mut MdbColumn
 }
 
 /// Append a cloned column definition to `columns`.
-pub unsafe fn mdb_append_column(columns: &mut Vec<*mut MdbColumn>, in_col: *mut MdbColumn) {
-    columns.push(Box::into_raw(Box::new((*in_col).clone())));
+pub unsafe fn mdb_append_column(columns: &mut Vec<Box<MdbColumn>>, in_col: &mut MdbColumn) {
+    columns.push(Box::new((*in_col).clone()));
 }
 
 /// Free all column definitions in `columns`.
-pub unsafe fn mdb_free_columns(columns: &mut Vec<*mut MdbColumn>) {
-    for &col in columns.iter() {
-        // Free the `g_malloc`'d MdbSarg elements held by the column's sarg
-        // cache; the `Vec` itself drops with the `Box`.
-        for &sarg in &(*col).sargs {
-            g_free(sarg as *mut c_void);
-        }
-        drop(Box::from_raw(col));
-    }
+pub unsafe fn mdb_free_columns(columns: &mut Vec<Box<MdbColumn>>) {
+    // Each owned box drops here, recursively freeing the column's
+    // `sargs`/`idx_sarg_cache` (`Vec<Box<MdbSarg>>`).
     columns.clear();
 }
 
@@ -462,7 +454,9 @@ pub unsafe fn mdb_read_columns(table: &mut MdbTableDef) -> bool {
             }
         }
 
-        table.columns.push(pcol);
+        // `pcol` came from `g_new0` (a `Box::into_raw`); re-take ownership. The
+        // raw `pcol` stays valid afterward (the box keeps a stable address).
+        table.columns.push(Box::from_raw(pcol));
     }
 
     g_free(col as *mut c_void);
@@ -473,7 +467,7 @@ pub unsafe fn mdb_read_columns(table: &mut MdbTableDef) -> bool {
     for i in 0..table.num_cols {
         pcol = mdb_column(&table.columns, i as usize);
 
-        if is_jet3(mdb) {
+        if is_jet3(&mut *mdb) {
             name_sz = read_pg_if_8(&mut *mdb, &mut cur_pos) as usize;
         } else {
             name_sz = read_pg_if_16(&mut *mdb, &mut cur_pos) as usize;
@@ -482,7 +476,7 @@ pub unsafe fn mdb_read_columns(table: &mut MdbTableDef) -> bool {
         if read_pg_if_n(&mut *mdb, tmp_buf as *mut c_void, &mut cur_pos, name_sz) {
             let pc = &mut *pcol;
             mdb_unicode2ascii(
-                mdb,
+                &mut *mdb,
                 tmp_buf,
                 name_sz,
                 pc.name.as_mut_ptr() as *mut c_char,
@@ -503,11 +497,9 @@ pub unsafe fn mdb_read_columns(table: &mut MdbTableDef) -> bool {
             pcol = mdb_column(&table.columns, i as usize);
             let pc = &mut *pcol;
             for j in 0..allprops.len() {
-                let props = allprops[j];
-                if !(*props).name.is_null()
-                    && cstr_eq(c_str_bytes((*props).name), pc.name().to_bytes())
-                {
-                    pc.props = props;
+                let props = &allprops[j];
+                if props.name.as_deref() == Some(pc.name().to_bytes()) {
+                    pc.props = props as *const MdbProperties as *mut MdbProperties;
                     break;
                 }
             }
@@ -521,7 +513,7 @@ pub unsafe fn mdb_read_columns(table: &mut MdbTableDef) -> bool {
 ///
 /// (The original C wrote unconditionally to `stdout`; the Rust port takes any
 ///  `std::io::Write` for testability.)
-pub unsafe fn mdb_table_dump(entry: *mut MdbCatalogEntry, outfile: &mut dyn Write) {
+pub unsafe fn mdb_table_dump(entry: &mut MdbCatalogEntry, outfile: &mut dyn Write) {
     let mut col: *mut MdbColumn;
     let mut coln: i32;
     let mut idx: *mut MdbIndex;
@@ -553,7 +545,7 @@ pub unsafe fn mdb_table_dump(entry: *mut MdbCatalogEntry, outfile: &mut dyn Writ
         let c = &*col;
 
         let name_s = c.name_str();
-        let type_p = mdb_get_colbacktype_string(col);
+        let type_p = mdb_get_colbacktype_string(&*col);
         let type_s = if type_p.is_null() {
             std::borrow::Cow::Borrowed("")
         } else {
@@ -571,7 +563,7 @@ pub unsafe fn mdb_table_dump(entry: *mut MdbCatalogEntry, outfile: &mut dyn Writ
 
     for i in 0..t.num_idxs {
         idx = mdb_index(&t.indices, i as usize);
-        mdb_index_dump(table, idx);
+        mdb_index_dump(&mut *table, &mut *idx);
     }
     if !t.usage_map.is_null() {
         let _ = writeln!(outfile, "pages reserved by this object");
@@ -611,34 +603,32 @@ pub fn mdb_is_system_table(entry: &MdbCatalogEntry) -> i32 {
     (entry.object_type == MDB_TABLE && (entry.flags & 0x80000002u32 as i32) != 0) as i32
 }
 
-/// const char *mdb_table_get_prop(const MdbTableDef *table, const c_char *key)
-pub unsafe fn mdb_table_get_prop(table: *const MdbTableDef, key: *const c_char) -> *const c_char {
-    let t = &*table;
-    if t.props.is_null() {
-        return ptr::null();
-    }
-    let props = &*t.props;
-    props
-        .hash
-        .get(c_str_bytes(key))
-        .map_or(ptr::null(), |v| v.as_ptr() as *const c_char)
+/// Property values are stored NUL-terminated; return the value sans trailing
+/// NUL as raw bytes (Access data is codepage-encoded — no UTF-8 assumption).
+fn prop_value_bytes(v: &[u8]) -> Vec<u8> {
+    let end = if v.last() == Some(&0) { v.len() - 1 } else { v.len() };
+    v[..end].to_vec()
 }
 
-/// const char *mdb_col_get_prop(const MdbColumn *col, const c_char *key)
-pub unsafe fn mdb_col_get_prop(col: *const MdbColumn, key: *const c_char) -> *const c_char {
-    let c = &*col;
-    if c.props.is_null() {
-        return ptr::null();
+/// Look up a table property by `key`, returning its value bytes if present.
+pub unsafe fn mdb_table_get_prop(table: &MdbTableDef, key: &[u8]) -> Option<Vec<u8>> {
+    if table.props.is_null() {
+        return None;
     }
-    let props = &*c.props;
-    props
-        .hash
-        .get(c_str_bytes(key))
-        .map_or(ptr::null(), |v| v.as_ptr() as *const c_char)
+    let props = &*table.props;
+    props.hash.get(key).map(|v| prop_value_bytes(v))
+}
+
+/// Look up a column property by `key`, returning its value bytes if present.
+pub unsafe fn mdb_col_get_prop(col: &MdbColumn, key: &[u8]) -> Option<Vec<u8>> {
+    if col.props.is_null() {
+        return None;
+    }
+    let props = &*col.props;
+    props.hash.get(key).map(|v| prop_value_bytes(v))
 }
 
 /// int mdb_col_is_shortdate(const MdbColumn *col)
-pub unsafe fn mdb_col_is_shortdate(col: *const MdbColumn) -> i32 {
-    let format = mdb_col_get_prop(col, c"Format".as_ptr());
-    (!format.is_null() && cstr_eq(c_str_bytes(format), b"Short Date")) as i32
+pub unsafe fn mdb_col_is_shortdate(col: &MdbColumn) -> i32 {
+    (mdb_col_get_prop(col, b"Format").as_deref() == Some(&b"Short Date"[..])) as i32
 }

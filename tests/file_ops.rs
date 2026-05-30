@@ -23,14 +23,14 @@ fn db_path() -> CString {
 /// Collect the object names from a freshly-read TABLE catalog.
 unsafe fn catalog_table_names(mdb: *mut MdbHandle) -> Vec<String> {
     assert!(
-        mdb_read_catalog(mdb, MDB_TABLE),
+        mdb_read_catalog(&mut *(mdb), MDB_TABLE),
         "mdb_read_catalog returned NULL"
     );
     let catalog = &(*mdb).catalog;
     let len = (&(*mdb).catalog).len();
     let mut names = Vec::new();
     for i in 0..len {
-        let entry = catalog[i];
+        let entry = &catalog[i] as *const MdbCatalogEntry as *mut MdbCatalogEntry;
         names.push((*entry).name_str().into_owned());
     }
     names
@@ -257,7 +257,7 @@ fn test_open_buffer_reads_catalog() {
 #[test]
 fn test_clone_handle_independent_and_shared_state() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null());
@@ -267,7 +267,7 @@ fn test_clone_handle_independent_and_shared_state() {
 
         let refs_before = (*(*mdb).f).refs;
 
-        let clone = mdb_clone_handle(mdb);
+        let clone = mdb_clone_handle(&*(mdb));
         assert!(!clone.is_null(), "mdb_clone_handle returned NULL");
         assert_ne!(clone, mdb, "clone must be a distinct allocation");
 
@@ -296,7 +296,7 @@ fn test_clone_handle_independent_and_shared_state() {
         let clone_cat = &(*clone).catalog;
         let mut clone_names = Vec::new();
         for i in 0..clone_cat.len() {
-            let entry = clone_cat[i];
+            let entry = &clone_cat[i] as *const MdbCatalogEntry as *mut MdbCatalogEntry;
             assert_eq!((*entry).mdb, clone, "cloned entry must point at the clone");
             clone_names.push((*entry).name_str().into_owned());
         }
@@ -304,8 +304,8 @@ fn test_clone_handle_independent_and_shared_state() {
 
         // Both handles independently usable: read pages into each, the page
         // buffers are independent storage.
-        assert!(mdb_read_pg(mdb, 0) > 0);
-        assert!(mdb_read_pg(clone, 0) > 0);
+        assert!(mdb_read_pg(&mut *(mdb), 0) > 0);
+        assert!(mdb_read_pg(&mut *(clone), 0) > 0);
         assert_eq!((*mdb).pg_buf[0], 0x00);
         assert_eq!((*clone).pg_buf[0], 0x00);
         // Scribble on the clone's buffer; original must be unaffected.
@@ -339,15 +339,15 @@ fn test_clone_handle_independent_and_shared_state() {
 #[test]
 fn test_swap_pgbuf_exchanges_buffers() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null());
 
         // Find two pages with different content. Page 0 (db header) differs from
         // most data/table pages; read page 0 into pg_buf and page 1 into alt.
-        assert!(mdb_read_pg(mdb, 0) > 0, "read page 0");
-        assert!(mdb_read_alt_pg(mdb, 1) > 0, "read page 1 into alt");
+        assert!(mdb_read_pg(&mut *(mdb), 0) > 0, "read page 0");
+        assert!(mdb_read_alt_pg(&mut *(mdb), 1) > 0, "read page 1 into alt");
 
         // Snapshot both buffers.
         let pg_before: Vec<u8> = (*mdb).pg_buf.to_vec();

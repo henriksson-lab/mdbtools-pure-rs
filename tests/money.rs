@@ -62,7 +62,7 @@ unsafe fn put_bytes(mdb: *mut MdbHandle, start: usize, bytes: &[u8]) {
 #[test]
 fn test_money_known_values() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null());
@@ -126,7 +126,7 @@ fn numeric_layout(magnitude: u128, neg: bool) -> [u8; 17] {
 #[test]
 fn test_numeric_known_values() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null());
@@ -170,9 +170,9 @@ fn test_numeric_known_values() {
 // ---------------------------------------------------------------------------
 
 unsafe fn open_table(mdb: *mut MdbHandle, name: &str) -> *mut MdbTableDef {
-    let _ = mdb_read_catalog(mdb, MDB_TABLE);
+    let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
     let tname = CString::new(name).unwrap();
-    let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
+    let table = mdb_read_table_by_name(&mut *(mdb), tname.as_ptr() as *mut c_char, MDB_TABLE)
         .expect("table not found")
         .as_ptr();
     assert!(!table.is_null(), "table `{name}` not found");
@@ -184,7 +184,7 @@ unsafe fn open_table(mdb: *mut MdbHandle, name: &str) -> *mut MdbTableDef {
 }
 
 unsafe fn col_at(table: *mut MdbTableDef, i: usize) -> *mut MdbColumn {
-    (&(*table).columns)[i]
+    mdb_column(&(*table).columns, i)
 }
 
 unsafe fn col_index(table: *mut MdbTableDef, name: &str) -> Option<usize> {
@@ -316,7 +316,7 @@ unsafe fn check_money_column(
 #[test]
 fn test_real_currency_products_unitprice() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null());
@@ -329,7 +329,7 @@ fn test_real_currency_products_unitprice() {
 #[test]
 fn test_real_currency_orders_freight() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null());

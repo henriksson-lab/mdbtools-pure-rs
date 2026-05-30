@@ -177,7 +177,7 @@ pub fn run(args: Args) -> i32 {
 
         if let Some(backend) = args.backend.as_deref() {
             let backend_c = std::ffi::CString::new(backend).unwrap();
-            if mdb_set_default_backend(mdb, backend_c.as_ptr()) == 0 {
+            if mdb_set_default_backend(&mut *mdb, backend_c.to_bytes()) == 0 {
                 eprintln!("Invalid backend type");
                 std::process::exit(1);
             }
@@ -201,7 +201,7 @@ pub fn run(args: Args) -> i32 {
         let success = {
             let mut out = std::io::stdout().lock();
             mdb_print_schema(
-                mdb,
+                &mut *mdb,
                 &mut out,
                 tabname_ptr,
                 namespace_ptr,

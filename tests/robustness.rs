@@ -40,13 +40,13 @@ unsafe fn cstr(p: *const c_char) -> String {
 /// Open Customers (catalog populated as a side effect) and read its columns.
 /// Returns (mdb, table). Caller must `mdb_close(mdb)`.
 unsafe fn open_customers() -> (*mut MdbHandle, *mut MdbTableDef) {
-    let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+    let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
         .expect("mdb_open failed")
         .as_ptr();
     assert!(!mdb.is_null(), "mdb_open(nwind.mdb) returned NULL");
-    let _ = mdb_read_catalog(mdb, MDB_TABLE);
+    let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
     let tname = CString::new("Customers").unwrap();
-    let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
+    let table = mdb_read_table_by_name(&mut *(mdb), tname.as_ptr() as *mut c_char, MDB_TABLE)
         .expect("table not found")
         .as_ptr();
     assert!(!table.is_null(), "mdb_read_table_by_name(Customers) NULL");
@@ -70,7 +70,7 @@ fn write_temp(name: &str, bytes: &[u8]) -> CString {
 fn test_open_nonexistent_path() {
     unsafe {
         let p = CString::new("/no/such/file/definitely_missing_xyzzy.mdb").unwrap();
-        let mdb = mdb_open(p.as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb = mdb_open(p.to_bytes(), MdbFileFlags::MDB_NOFLAGS);
         assert!(mdb.is_none(), "open of missing file should return NULL");
     }
 }
@@ -90,7 +90,7 @@ fn test_open_garbage_and_short_files() {
             })
             .collect();
         let gpath = write_temp("garbage.bin", &garbage);
-        let mdb_g = mdb_open(gpath.as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb_g = mdb_open(gpath.to_bytes(), MdbFileFlags::MDB_NOFLAGS);
         // NOTE: With random bytes, pg_buf[0] is almost certainly non-zero, so
         // file.c rejects it at the `pg_buf[0] != 0` check and returns NULL.
         // Observed behavior: returns NULL (no crash).
@@ -101,7 +101,7 @@ fn test_open_garbage_and_short_files() {
         //     is 0xFF so pg_buf[0] != 0 -> NULL.
         let short = vec![0xFFu8, 0x01, 0x02];
         let spath = write_temp("short.bin", &short);
-        let mdb_s = mdb_open(spath.as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb_s = mdb_open(spath.to_bytes(), MdbFileFlags::MDB_NOFLAGS);
         assert!(mdb_s.is_none(), "too-short file should be rejected (NULL)");
 
         // (c) A file whose first byte IS 0 (passes pg_buf[0] check) but whose
@@ -110,7 +110,7 @@ fn test_open_garbage_and_short_files() {
         let mut zeroed = vec![0u8; 4096];
         zeroed[0x14] = 0x7F; // not any known MDB_VER_*
         let zpath = write_temp("zero_badver.bin", &zeroed);
-        let mdb_z = mdb_open(zpath.as_ptr(), MdbFileFlags::MDB_NOFLAGS);
+        let mdb_z = mdb_open(zpath.to_bytes(), MdbFileFlags::MDB_NOFLAGS);
         // NOTE: pg_buf[0]==0 passes the first gate, but version 0x7F is unknown
         // so the version switch returns NULL. Observed: NULL (no crash).
         assert!(
@@ -199,14 +199,14 @@ fn test_open_buffer_garbage() {
 #[test]
 fn test_read_table_by_name_bogus() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null());
-        let _ = mdb_read_catalog(mdb, MDB_TABLE);
+        let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
 
         let bogus = CString::new("NoSuchTable_zzz_42").unwrap();
-        let t = mdb_read_table_by_name(mdb, bogus.as_ptr() as *mut c_char, MDB_TABLE);
+        let t = mdb_read_table_by_name(&mut *(mdb), bogus.as_ptr() as *mut c_char, MDB_TABLE);
         assert!(t.is_none(), "bogus table name should return NULL");
 
         mdb_close(mdb);
@@ -219,14 +219,14 @@ fn test_read_table_by_name_bogus() {
 #[test]
 fn test_read_table_wrong_objtype() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null());
 
         // "Orders" exists as a table but is requested as a form.
         let name = CString::new("Orders").unwrap();
-        let t = mdb_read_table_by_name(mdb, name.as_ptr() as *mut c_char, MDB_FORM);
+        let t = mdb_read_table_by_name(&mut *(mdb), name.as_ptr() as *mut c_char, MDB_FORM);
 
         // NOTE: Northwind has no *form* literally named "Orders", so the
         // form-filtered catalog has no match -> NULL. (If a same-named form
@@ -422,7 +422,7 @@ fn test_rewind_idempotent() {
 #[test]
 fn test_single_open_close_clean() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null(), "fresh open should succeed");

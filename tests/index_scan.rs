@@ -40,13 +40,13 @@ unsafe fn cstr(p: *const c_char) -> String {
 
 /// Open db, read catalog, read a table by name with its columns + indices.
 unsafe fn open_table(name: &str) -> (*mut MdbHandle, *mut MdbTableDef) {
-    let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+    let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
         .expect("mdb_open failed")
         .as_ptr();
     assert!(!mdb.is_null(), "mdb_open failed");
-    let _ = mdb_read_catalog(mdb, MDB_TABLE);
+    let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
     let tname = CString::new(name).unwrap();
-    let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
+    let table = mdb_read_table_by_name(&mut *mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
         .expect("table not found")
         .as_ptr();
     assert!(!table.is_null(), "table {name} not found");
@@ -58,7 +58,7 @@ unsafe fn open_table(name: &str) -> (*mut MdbHandle, *mut MdbTableDef) {
 /// Find the index whose name equals `name`, or null.
 unsafe fn find_index(table: *mut MdbTableDef, name: &str) -> *mut MdbIndex {
     for i in 0..(*table).num_idxs {
-        let idx = (&(*table).indices)[i as usize];
+        let idx = &(&(*table).indices)[i as usize] as *const MdbIndex as *mut MdbIndex;
         if (*idx).name_str() == name {
             return idx;
         }
@@ -97,8 +97,7 @@ fn test_read_indices_metadata() {
 
             // Every index entry must be readable and internally consistent.
             for i in 0..(*table).num_idxs {
-                let idx = (&(*table).indices)[i as usize];
-                assert!(!idx.is_null(), "{tname}: index #{i} is null");
+                let idx = &(&(*table).indices)[i as usize] as *const MdbIndex as *mut MdbIndex;
                 let nkeys = (*idx).num_keys;
                 assert!(
                     nkeys as usize <= MDB_MAX_IDX_COLS,
@@ -147,7 +146,7 @@ fn test_read_indices_metadata() {
             assert_eq!((*pk).key_col_num[0], 1, "{tname}: PrimaryKey key col != 1");
 
             // mdb_index_dump must not crash on a real index.
-            mdb_index_dump(table, pk);
+            mdb_index_dump(&mut *table, &mut *pk);
 
             mdb_close(mdb);
         }
@@ -161,7 +160,7 @@ fn test_customers_primarykey_is_customerid() {
         let (mdb, table) = open_table("Customers");
         let pk = find_index(table, "PrimaryKey");
         assert!(!pk.is_null());
-        let col = (&(*table).columns)[((*pk).key_col_num[0] - 1) as usize];
+        let col = mdb_column(&(*table).columns, ((*pk).key_col_num[0] - 1) as usize);
         assert_eq!((*col).name_str(), "CustomerID");
         mdb_close(mdb);
     }
@@ -181,8 +180,8 @@ fn test_index_walk_customers_primarykey() {
 
         // setup matches prindex.c walk_index()
         let mut chain: MdbIndexChain = std::mem::zeroed();
-        let mdbidx = mdb_clone_handle(mdb);
-        mdb_read_pg(mdbidx, (*idx).first_pg as std::os::raw::c_ulong);
+        let mdbidx = mdb_clone_handle(&*mdb);
+        mdb_read_pg(&mut *mdbidx, (*idx).first_pg as std::os::raw::c_ulong);
 
         let mut pg: guint32 = 0;
         let mut row: guint16 = 0;
@@ -190,7 +189,7 @@ fn test_index_walk_customers_primarykey() {
         // Hard cap well above the expected count guards against a runaway loop
         // if termination is broken.
         let cap = 100_000;
-        while mdb_index_find_next(mdbidx, idx, &mut chain, &mut pg, &mut row) != 0 {
+        while mdb_index_find_next(&mut *mdbidx, &mut *idx, &mut chain, &mut pg, &mut row) != 0 {
             entries.push((pg, row));
             assert!(entries.len() < cap, "index walk did not terminate");
         }
@@ -232,13 +231,13 @@ fn test_index_walk_products_primarykey() {
         assert!(!idx.is_null());
 
         let mut chain: MdbIndexChain = std::mem::zeroed();
-        let mdbidx = mdb_clone_handle(mdb);
-        mdb_read_pg(mdbidx, (*idx).first_pg as std::os::raw::c_ulong);
+        let mdbidx = mdb_clone_handle(&*mdb);
+        mdb_read_pg(&mut *mdbidx, (*idx).first_pg as std::os::raw::c_ulong);
 
         let mut pg: guint32 = 0;
         let mut row: guint16 = 0;
         let mut count = 0usize;
-        while mdb_index_find_next(mdbidx, idx, &mut chain, &mut pg, &mut row) != 0 {
+        while mdb_index_find_next(&mut *mdbidx, &mut *idx, &mut chain, &mut pg, &mut row) != 0 {
             count += 1;
             assert!(count < 100_000, "index walk did not terminate");
         }
@@ -289,7 +288,7 @@ unsafe fn fetch_all(table: *mut MdbTableDef) -> Vec<Vec<String>> {
 /// Index of a column by name.
 unsafe fn col_index(table: *mut MdbTableDef, name: &str) -> usize {
     for i in 0..(*table).num_cols as usize {
-        let col = (&(*table).columns)[i];
+        let col = mdb_column(&(*table).columns, i);
         if (*col).name_str() == name {
             return i;
         }
@@ -333,7 +332,7 @@ fn test_index_scan_vs_table_scan_with_text_sarg() {
         // --- (a) plain table scan with the sarg filter ---
         let (mdb_a, table_a) = open_table("Customers");
         let cust_idx = col_index(table_a, "CustomerID");
-        let col_a = (&(*table_a).columns)[cust_idx];
+        let col_a = mdb_column(&(*table_a).columns, cust_idx);
 
         let mut sarg: MdbSarg = std::mem::zeroed();
         sarg.op = MDB_EQUAL;
@@ -342,7 +341,7 @@ fn test_index_scan_vs_table_scan_with_text_sarg() {
         }
         sarg.value.s[target.len()] = 0;
         assert_eq!(
-            mdb_add_sarg_by_name(table_a, colname.as_ptr() as *mut c_char, &mut sarg),
+            mdb_add_sarg_by_name_bytes(&mut *table_a, colname.to_bytes(), &mut sarg),
             1,
             "mdb_add_sarg_by_name failed"
         );
@@ -368,7 +367,7 @@ fn test_index_scan_vs_table_scan_with_text_sarg() {
 
         // --- (b) index scan over the PrimaryKey index (same sarg) ---
         let (mdb_b, table_b) = open_table("Customers");
-        let col_b = (&(*table_b).columns)[cust_idx];
+        let col_b = mdb_column(&(*table_b).columns, cust_idx);
         let mut sarg_b: MdbSarg = std::mem::zeroed();
         sarg_b.op = MDB_EQUAL;
         for (i, b) in target.bytes().enumerate() {
@@ -376,7 +375,7 @@ fn test_index_scan_vs_table_scan_with_text_sarg() {
         }
         sarg_b.value.s[target.len()] = 0;
         assert_eq!(
-            mdb_add_sarg_by_name(table_b, colname.as_ptr() as *mut c_char, &mut sarg_b),
+            mdb_add_sarg_by_name_bytes(&mut *table_b, colname.to_bytes(), &mut sarg_b),
             1
         );
         let mut node_b: MdbSargNode = std::mem::zeroed();
@@ -393,8 +392,8 @@ fn test_index_scan_vs_table_scan_with_text_sarg() {
         (*table_b).scan_idx = pk;
         (*table_b).chain =
             libc::calloc(1, std::mem::size_of::<MdbIndexChain>()) as *mut MdbIndexChain;
-        (*table_b).mdbidx = mdb_clone_handle(mdb_b);
-        mdb_read_pg((*table_b).mdbidx, (*pk).first_pg as std::os::raw::c_ulong);
+        (*table_b).mdbidx = mdb_clone_handle(&*mdb_b);
+        mdb_read_pg(&mut *(*table_b).mdbidx, (*pk).first_pg as std::os::raw::c_ulong);
 
         let idx_rows = fetch_all(table_b);
         (*table_b).sarg_tree = std::ptr::null_mut();
@@ -454,8 +453,8 @@ fn test_index_scan_full_table_equivalence() {
         (*table_b).scan_idx = pk;
         (*table_b).chain =
             libc::calloc(1, std::mem::size_of::<MdbIndexChain>()) as *mut MdbIndexChain;
-        (*table_b).mdbidx = mdb_clone_handle(mdb_b);
-        mdb_read_pg((*table_b).mdbidx, (*pk).first_pg as std::os::raw::c_ulong);
+        (*table_b).mdbidx = mdb_clone_handle(&*mdb_b);
+        mdb_read_pg(&mut *(*table_b).mdbidx, (*pk).first_pg as std::os::raw::c_ulong);
 
         let idx_rows = fetch_all(table_b);
         mdb_index_scan_free(&mut *table_b);

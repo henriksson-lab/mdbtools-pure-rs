@@ -7,7 +7,7 @@ use crate::mdbtools::*;
 
 /// static gint32 mdb_map_find_next0(MdbHandle *mdb, unsigned char *map, unsigned int map_sz, guint32 start_pg)
 unsafe fn mdb_map_find_next0(
-    _mdb: *mut MdbHandle,
+    _mdb: &mut MdbHandle,
     map: *mut u8,
     map_sz: u32,
     start_pg: u32,
@@ -35,7 +35,7 @@ unsafe fn mdb_map_find_next0(
 }
 
 /// static gint32 mdb_map_find_next1(MdbHandle *mdb, unsigned char *map, unsigned int map_sz, guint32 start_pg)
-unsafe fn mdb_map_find_next1(mdb: *mut MdbHandle, map: *mut u8, map_sz: u32, start_pg: u32) -> i32 {
+unsafe fn mdb_map_find_next1(mdb: &mut MdbHandle, map: *mut u8, map_sz: u32, start_pg: u32) -> i32 {
     /*
      * start_pg will tell us where to (re)start the scan
      * for the next data page.  each usage_map entry points to a
@@ -79,7 +79,7 @@ unsafe fn mdb_map_find_next1(mdb: *mut MdbHandle, map: *mut u8, map_sz: u32, sta
 /* returns -1 on error (unsupported map type) */
 /// gint32 mdb_map_find_next(MdbHandle *mdb, unsigned char *map, unsigned int map_sz, guint32 start_pg)
 pub unsafe fn mdb_map_find_next(
-    mdb: *mut MdbHandle,
+    mdb: &mut MdbHandle,
     map: *mut u8,
     map_sz: u32,
     start_pg: u32,
@@ -108,7 +108,7 @@ pub unsafe fn mdb_map_find_next_freepage(table: &mut MdbTableDef, row_size: i32)
     let mut cur_pg: u32 = 0;
 
     loop {
-        pgnum = mdb_map_find_next(mdb, table.free_usage_map, table.freemap_sz as u32, cur_pg);
+        pgnum = mdb_map_find_next(&mut *mdb, table.free_usage_map, table.freemap_sz as u32, cur_pg);
         //printf("looking at page %d\n", pgnum);
         if pgnum == 0 {
             /* allocate new page */
@@ -119,7 +119,7 @@ pub unsafe fn mdb_map_find_next_freepage(table: &mut MdbTableDef, row_size: i32)
         }
         cur_pg = pgnum as u32;
 
-        mdb_read_pg(mdb, pgnum as u64);
+        mdb_read_pg(&mut *mdb, pgnum as u64);
         let free_space = mdb_pg_get_freespace(&mut *mdb);
 
         if free_space >= row_size {

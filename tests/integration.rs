@@ -13,7 +13,7 @@ use mdbtools::mdbtools::*;
 use mdbtools::libmdb::catalog::{mdb_get_objtype_string, mdb_read_catalog};
 use mdbtools::libmdb::data::{mdb_bind_column, mdb_col_to_string, mdb_fetch_row, mdb_rewind_table};
 use mdbtools::libmdb::file::{mdb_close, mdb_open};
-use mdbtools::libmdb::table::{mdb_read_columns, mdb_read_table_by_name};
+use mdbtools::libmdb::table::{mdb_column, mdb_read_columns, mdb_read_table_by_name};
 
 fn db_path() -> CString {
     let p = format!("{}/tests/data/nwind.mdb", env!("CARGO_MANIFEST_DIR"));
@@ -31,7 +31,7 @@ unsafe fn cstr_to_string(p: *const c_char) -> String {
 #[test]
 fn test_open_close() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null(), "mdb_open returned NULL");
@@ -47,13 +47,13 @@ fn test_open_close() {
 #[test]
 fn test_catalog_table_names() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null());
 
         assert!(
-            mdb_read_catalog(mdb, MDB_TABLE),
+            mdb_read_catalog(&mut *(mdb), MDB_TABLE),
             "mdb_read_catalog returned NULL"
         );
         let catalog = &(*mdb).catalog;
@@ -62,7 +62,7 @@ fn test_catalog_table_names() {
         let len = catalog.len();
         assert!(len > 0, "catalog is empty");
         for i in 0..len {
-            let entry = catalog[i];
+            let entry = &catalog[i] as *const MdbCatalogEntry as *mut MdbCatalogEntry;
             let name = (*entry).name_str().into_owned();
             names.push(name);
         }
@@ -82,15 +82,15 @@ fn test_catalog_table_names() {
 #[test]
 fn test_read_columns() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null());
         // populate the catalog first (mdb_read_table_by_name relies on it)
-        let _ = mdb_read_catalog(mdb, MDB_TABLE);
+        let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
 
         let tname = CString::new("Customers").unwrap();
-        let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
+        let table = mdb_read_table_by_name(&mut *(mdb), tname.as_ptr() as *mut c_char, MDB_TABLE)
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null(), "mdb_read_table_by_name(Customers) NULL");
@@ -105,7 +105,7 @@ fn test_read_columns() {
 
         let mut colnames = Vec::new();
         for i in 0..ncols {
-            let col = cols[i as usize];
+            let col = mdb_column(cols, i as usize);
             colnames.push((*col).name_str().into_owned());
         }
         eprintln!("Customers columns ({ncols}): {:?}", colnames);
@@ -121,14 +121,14 @@ fn test_read_columns() {
 #[test]
 fn test_fetch_rows() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null());
-        let _ = mdb_read_catalog(mdb, MDB_TABLE);
+        let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
 
         let tname = CString::new("Customers").unwrap();
-        let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
+        let table = mdb_read_table_by_name(&mut *(mdb), tname.as_ptr() as *mut c_char, MDB_TABLE)
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null());

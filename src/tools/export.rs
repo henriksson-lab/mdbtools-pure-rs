@@ -36,7 +36,7 @@ unsafe fn quoted_backend_name(
     } else {
         Some(c_str_bytes(namespace))
     };
-    let quoted = mdb_normalise_and_replace(mdb, quote_schema_name(ns, c_str_bytes(name)));
+    let quoted = mdb_normalise_and_replace(&mut *mdb, quote_schema_name(ns, c_str_bytes(name)));
     // Copy the owned bytes into a `g_malloc`'d NUL-terminated buffer for `GPtr`.
     let p = g_malloc(quoted.len() + 1) as *mut c_char;
     std::ptr::copy_nonoverlapping(quoted.as_ptr(), p as *mut u8, quoted.len());
@@ -172,9 +172,9 @@ unsafe fn format_value(
     quote_char: *mut c_char,
     bin_mode: i32,
     export_flags: i32,
-    backend_name: *mut c_char,
+    backend_name: &[u8],
 ) {
-    if cstr_eq(backend_name, b"sqlite")
+    if backend_name == b"sqlite"
         && is_binary_type(col_type)
         && bin_mode == MDB_BINEXPORT_HEXADECIMAL
     {
@@ -189,7 +189,7 @@ unsafe fn format_value(
             escape_char,
             bin_mode | export_flags,
         );
-    } else if cstr_eq(backend_name, b"mysql")
+    } else if backend_name == b"mysql"
         && is_binary_type(col_type)
         && bin_mode == MDB_BINEXPORT_HEXADECIMAL
     {
@@ -204,7 +204,7 @@ unsafe fn format_value(
             escape_char,
             bin_mode | export_flags,
         );
-    } else if cstr_eq(backend_name, b"postgres")
+    } else if backend_name == b"postgres"
         && is_binary_type(col_type)
         && bin_mode == MDB_BINEXPORT_HEXADECIMAL
     {
@@ -269,8 +269,6 @@ pub fn run(args: Args) -> i32 {
         let row_delimiter = cstring_ptr_or_null(&row_delimiter_storage);
         let quote_char = cstring_ptr_or_null(&quote_char_storage);
         let escape_char = cstring_ptr_or_null(&escape_char_storage);
-        let shortdate_fmt = cstring_ptr_or_null(&shortdate_fmt_storage);
-        let date_fmt = cstring_ptr_or_null(&date_fmt_storage);
         let namespace = cstring_ptr_or_null(&namespace_storage);
         let null_text = cstring_ptr_or_null(&null_text_storage);
         // header_row defaults to 1; --no-header (REVERSE flag) clears it.
@@ -313,12 +311,12 @@ pub fn run(args: Args) -> i32 {
         };
         let mdb = db.as_raw();
 
-        if !date_fmt.is_null() {
-            mdb_set_date_fmt(&mut *mdb, date_fmt);
+        if let Some(s) = &date_fmt_storage {
+            mdb_set_date_fmt(&mut *mdb, s.to_bytes());
         }
 
-        if !shortdate_fmt.is_null() {
-            mdb_set_shortdate_fmt(&mut *mdb, shortdate_fmt);
+        if let Some(s) = &shortdate_fmt_storage {
+            mdb_set_shortdate_fmt(&mut *mdb, s.to_bytes());
         }
 
         if boolean_words != 0 {
@@ -328,7 +326,7 @@ pub fn run(args: Args) -> i32 {
         mdb_set_bind_size(&mut *mdb, EXPORT_BIND_SIZE);
 
         if !insert_dialect.is_null() {
-            if mdb_set_default_backend(mdb, insert_dialect) == 0 {
+            if mdb_set_default_backend(&mut *mdb, c_str_bytes(insert_dialect)) == 0 {
                 eprintln!("Invalid backend type");
                 return 1;
             }
@@ -353,7 +351,7 @@ pub fn run(args: Args) -> i32 {
         let num_cols = columns.len();
 
         let mut bound = BindBuffers::new(num_cols, EXPORT_BIND_SIZE);
-        if let Err(column) = bound.bind_all(table) {
+        if let Err(column) = bound.bind_all(&mut *table) {
             eprintln!("Failed to bind column {column}");
             return 1;
         }
@@ -408,7 +406,7 @@ pub fn run(args: Args) -> i32 {
                             if col.col_type() == MDB_OLE {
                                 let mut length = 0;
                                 let value = GPtr::from_raw(
-                                    mdb_ole_read_full(mdb, col.raw(), &mut length).cast(),
+                                    mdb_ole_read_full(&mut *mdb, &mut *col.raw(), &mut length).cast(),
                                 );
                                 format_value(
                                     &mut outfile,
@@ -420,7 +418,7 @@ pub fn run(args: Args) -> i32 {
                                     quote_char,
                                     bin_mode,
                                     export_flags,
-                                    (*mdb).backend_name,
+                                    &(*mdb).backend_name,
                                 );
                             } else {
                                 format_value(
@@ -433,7 +431,7 @@ pub fn run(args: Args) -> i32 {
                                     quote_char,
                                     bin_mode,
                                     export_flags,
-                                    (*mdb).backend_name,
+                                    &(*mdb).backend_name,
                                 );
                             }
                         }
@@ -481,7 +479,7 @@ pub fn run(args: Args) -> i32 {
                             if col.col_type() == MDB_OLE {
                                 let mut length = 0;
                                 let value = GPtr::from_raw(
-                                    mdb_ole_read_full(mdb, col.raw(), &mut length).cast(),
+                                    mdb_ole_read_full(&mut *mdb, &mut *col.raw(), &mut length).cast(),
                                 );
                                 format_value(
                                     &mut outfile,
@@ -493,7 +491,7 @@ pub fn run(args: Args) -> i32 {
                                     quote_char,
                                     bin_mode,
                                     export_flags,
-                                    (*mdb).backend_name,
+                                    &(*mdb).backend_name,
                                 );
                             } else {
                                 format_value(
@@ -506,7 +504,7 @@ pub fn run(args: Args) -> i32 {
                                     quote_char,
                                     bin_mode,
                                     export_flags,
-                                    (*mdb).backend_name,
+                                    &(*mdb).backend_name,
                                 );
                             }
                         }

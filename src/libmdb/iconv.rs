@@ -372,7 +372,7 @@ unsafe fn decompress_unicode(
 
 /// On-disk -> UTF-8 conversion (replaces the iconv-driven helper).
 unsafe fn decompressed_to_utf8(
-    mdb: *mut MdbHandle,
+    mdb: &mut MdbHandle,
     in_ptr: *const c_char,
     len_in: usize,
     dest: *mut c_char,
@@ -408,7 +408,7 @@ unsafe fn decompressed_to_utf8(
 /// dlen is the available size of the destination buffer.
 /// Returns the length of the converted string, not including the terminator.
 pub unsafe fn mdb_unicode2ascii(
-    mdb: *mut MdbHandle,
+    mdb: &mut MdbHandle,
     src: *const c_char,
     slen: usize,
     dest: *mut c_char,
@@ -521,7 +521,7 @@ unsafe fn utf8_to_sbcs(
 /// This function is used in writing text data to an MDB table.
 /// If slen is 0, strlen will be used to calculate src's length.
 pub unsafe fn mdb_ascii2unicode(
-    mdb: *mut MdbHandle,
+    mdb: &mut MdbHandle,
     src: *const c_char,
     slen: usize,
     dest: *mut c_char,
@@ -611,7 +611,7 @@ pub unsafe fn mdb_ascii2unicode(
 /// HAVE_ICONV semantics of returning `$MDBICONV` if set, else "UTF-8". Because
 /// we must return a stable `*const c_char` lifetime, the environment-variable
 /// override is materialized via a `static` slot guarded by `OnceLock`.
-pub unsafe fn mdb_target_charset(_mdb: *mut MdbHandle) -> *const c_char {
+pub unsafe fn mdb_target_charset(_mdb: &mut MdbHandle) -> *const c_char {
     use std::sync::OnceLock;
     static CHARSET: OnceLock<Vec<u8>> = OnceLock::new();
     let bytes = CHARSET.get_or_init(|| {
@@ -645,7 +645,7 @@ fn encoding_for_code_page(code_page: i32) -> Encoding {
 }
 
 /// void mdb_iconv_init(MdbHandle *mdb)
-pub unsafe fn mdb_iconv_init(mdb: *mut MdbHandle) {
+pub unsafe fn mdb_iconv_init(mdb: &mut MdbHandle) {
     // Close any previously installed descriptors (mirroring iconv_open
     // behaviour: a second mdb_iconv_init would leak otherwise).
     mdb_iconv_close(mdb);
@@ -689,7 +689,7 @@ fn encoding_from_iconv_name(name: &str) -> Encoding {
 }
 
 /// void mdb_iconv_close(MdbHandle *mdb)
-pub unsafe fn mdb_iconv_close(mdb: *mut MdbHandle) {
+pub unsafe fn mdb_iconv_close(mdb: &mut MdbHandle) {
     let mdb = &mut *mdb;
     let invalid = invalid_desc();
     if mdb.iconv_in != invalid && !mdb.iconv_in.is_null() {

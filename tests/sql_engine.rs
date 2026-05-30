@@ -46,7 +46,7 @@ unsafe fn cstr(p: *const c_char) -> String {
 unsafe fn open() -> *mut MdbSQL {
     let sql = mdb_sql_init();
     assert!(!sql.is_null());
-    let h = mdb_sql_open(sql, db_path_c().as_ptr() as *mut c_char)
+    let h = mdb_sql_open(&mut *sql, db_path_c().as_ptr() as *mut c_char)
         .expect("mdb_sql_open failed")
         .as_ptr();
     assert!(!h.is_null(), "mdb_sql_open failed");
@@ -61,17 +61,12 @@ unsafe fn open() -> *mut MdbSQL {
 unsafe fn eval(sql: *mut MdbSQL, a: &str, op: i32, b: &str) -> i32 {
     let ca = CString::new(a).unwrap();
     let cb = CString::new(b).unwrap();
-    let rc = mdb_sql_eval_expr(
-        sql,
-        ca.as_ptr() as *mut c_char,
-        op,
-        cb.as_ptr() as *mut c_char,
-    );
+    let rc = mdb_sql_eval_expr_bytes(&mut *sql, ca.to_bytes(), op, cb.to_bytes());
     assert_eq!(
         rc, 0,
         "mdb_sql_eval_expr({a:?},{op},{b:?}) returned error rc={rc}"
     );
-    let node = mdb_sql_pop_node(sql)
+    let node = mdb_sql_pop_node(&mut *sql)
         .expect("eval_expr pushed no node")
         .as_ptr();
     assert!(
@@ -171,12 +166,7 @@ fn test_eval_expr_mixed_is_error() {
         // returns 1 and sets the error state.
         let a = CString::new("'abc'").unwrap();
         let b = CString::new("5").unwrap();
-        let rc = mdb_sql_eval_expr(
-            sql,
-            a.as_ptr() as *mut c_char,
-            MDB_EQUAL,
-            b.as_ptr() as *mut c_char,
-        );
+        let rc = mdb_sql_eval_expr_bytes(&mut *sql, a.to_bytes(), MDB_EQUAL, b.to_bytes());
         assert_eq!(rc, 1, "mixed string/number comparison should return 1");
         assert_ne!(
             mdb_sql_has_error(&*sql),
@@ -204,17 +194,12 @@ fn test_strptime_valid_parse() {
         // trailing '\''); the function strips the quotes itself.
         let data = CString::new("'2000-01-01'").unwrap();
         let fmt = CString::new("'%Y-%m-%d'").unwrap();
-        let res = mdb_sql_strptime(
-            sql,
-            data.as_ptr() as *mut c_char,
-            fmt.as_ptr() as *mut c_char,
-        );
+        let res = mdb_sql_strptime_bytes(&mut *sql, data.to_bytes(), fmt.to_bytes());
         assert!(
-            !res.is_null(),
+            res.is_some(),
             "strptime of a valid date should not be null"
         );
-        let s = cstr(res);
-        libc::free(res as *mut c_void);
+        let s = String::from_utf8_lossy(&res.unwrap()).into_owned();
 
         // The output is a JET serial date rendered with "%lf". The decimal
         // separator is normalised to '.'. We assert it parses as a float and
@@ -249,12 +234,8 @@ fn test_strptime_unquoted_is_error() {
         // Missing surrounding quotes on the data argument -> error, null return.
         let data = CString::new("2000-01-01").unwrap();
         let fmt = CString::new("'%Y-%m-%d'").unwrap();
-        let res = mdb_sql_strptime(
-            sql,
-            data.as_ptr() as *mut c_char,
-            fmt.as_ptr() as *mut c_char,
-        );
-        assert!(res.is_null(), "unquoted data should fail");
+        let res = mdb_sql_strptime_bytes(&mut *sql, data.to_bytes(), fmt.to_bytes());
+        assert!(res.is_none(), "unquoted data should fail");
         assert_ne!(mdb_sql_has_error(&*sql), 0, "error state should be set");
         let msg = cstr(mdb_sql_last_error(&mut *sql));
         assert!(
@@ -275,19 +256,19 @@ fn test_limit_get_set() {
 
         // Plain count limit.
         let ten = CString::new("10").unwrap();
-        let rc = mdb_sql_add_limit(&mut *sql, ten.as_ptr() as *mut c_char, 0);
+        let rc = mdb_sql_add_limit_bytes(&mut *sql, ten.to_bytes(), 0);
         assert_eq!(rc, 0, "add_limit(10,0) should succeed");
         assert_eq!(mdb_sql_get_limit(&*sql), 10, "get_limit should report 10");
 
         // Percent variant within [0,100] is accepted.
         let fifty = CString::new("50").unwrap();
-        let rc = mdb_sql_add_limit(&mut *sql, fifty.as_ptr() as *mut c_char, 1);
+        let rc = mdb_sql_add_limit_bytes(&mut *sql, fifty.to_bytes(), 1);
         assert_eq!(rc, 0, "add_limit(50, percent) should succeed");
         assert_eq!(mdb_sql_get_limit(&*sql), 50);
 
         // Percent out of range (>100) is rejected with rc=1.
         let big = CString::new("150").unwrap();
-        let rc = mdb_sql_add_limit(&mut *sql, big.as_ptr() as *mut c_char, 1);
+        let rc = mdb_sql_add_limit_bytes(&mut *sql, big.to_bytes(), 1);
         assert_eq!(rc, 1, "percent limit > 100 should return 1");
 
         mdb_sql_exit(sql);
@@ -307,21 +288,21 @@ fn test_limit_caps_fetch() {
 
         let five = CString::new("5").unwrap();
         assert_eq!(
-            mdb_sql_add_limit(&mut *sql, five.as_ptr() as *mut c_char, 0),
+            mdb_sql_add_limit_bytes(&mut *sql, five.to_bytes(), 0),
             0
         );
         assert_eq!(mdb_sql_get_limit(&*sql), 5);
 
         let mut n = 0;
         let cur_table = (*sql).cur_table.expect("cur_table").as_ptr();
-        while mdb_sql_fetch_row(sql, cur_table) != 0 {
+        while mdb_sql_fetch_row(&mut *sql, &mut *cur_table) != 0 {
             n += 1;
             if n > 100 {
                 break;
             }
         }
         assert_eq!(n, 5, "LIMIT 5 should cap mdb_sql_fetch_row to 5 rows");
-        mdb_sql_reset(sql);
+        mdb_sql_reset(&mut *sql);
 
         // Without a limit, the same query yields all 91 rows via the raw path.
         let res = mdb_sql_run_query(sql, q.as_ptr());
@@ -335,7 +316,7 @@ fn test_limit_caps_fetch() {
             }
         }
         assert_eq!(all, 91, "unlimited scan should return all 91 customers");
-        mdb_sql_reset(sql);
+        mdb_sql_reset(&mut *sql);
 
         mdb_sql_exit(sql);
     }
@@ -350,9 +331,9 @@ fn test_programmatic_build_all_columns() {
 
         // Build "select * from Customers" with no SQL text.
         let tbl = CString::new("Customers").unwrap();
-        assert_eq!(mdb_sql_add_table(&mut *sql, tbl.as_ptr() as *mut c_char), 0);
+        assert_eq!(mdb_sql_add_table_bytes(&mut *sql, tbl.to_bytes()), 0);
         mdb_sql_all_columns(&mut *sql);
-        mdb_sql_select(sql);
+        mdb_sql_select(&mut *sql);
         assert_eq!(
             mdb_sql_has_error(&*sql),
             0,
@@ -369,7 +350,7 @@ fn test_programmatic_build_all_columns() {
         );
 
         // Bind and fetch -> 91 rows, matching the run_query path.
-        assert_ne!(mdb_sql_bind_all(sql), -1, "bind_all should succeed");
+        assert_ne!(mdb_sql_bind_all(&mut *sql), -1, "bind_all should succeed");
         let mut n = 0;
         let cur_table = (*sql).cur_table.expect("cur_table").as_ptr();
         while mdb_fetch_row(&mut *cur_table) != 0 {
@@ -395,10 +376,10 @@ fn test_programmatic_build_specific_columns() {
         let tbl = CString::new("Customers").unwrap();
         let c1 = CString::new("CustomerID").unwrap();
         let c2 = CString::new("City").unwrap();
-        assert_eq!(mdb_sql_add_table(&mut *sql, tbl.as_ptr() as *mut c_char), 0);
-        assert_eq!(mdb_sql_add_column(&mut *sql, c1.as_ptr() as *mut c_char), 0);
-        assert_eq!(mdb_sql_add_column(&mut *sql, c2.as_ptr() as *mut c_char), 0);
-        mdb_sql_select(sql);
+        assert_eq!(mdb_sql_add_table_bytes(&mut *sql, tbl.to_bytes()), 0);
+        assert_eq!(mdb_sql_add_column_bytes(&mut *sql, c1.to_bytes()), 0);
+        assert_eq!(mdb_sql_add_column_bytes(&mut *sql, c2.to_bytes()), 0);
+        mdb_sql_select(&mut *sql);
         assert_eq!(
             mdb_sql_has_error(&*sql),
             0,
@@ -412,7 +393,7 @@ fn test_programmatic_build_specific_columns() {
         let mut buf2 = vec![0u8; (*(*sql).mdb.expect("mdb").as_ptr()).bind_size as usize];
         assert_ne!(
             mdb_sql_bind_column(
-                sql,
+                &mut *sql,
                 1,
                 buf1.as_mut_ptr() as *mut c_void,
                 std::ptr::null_mut()
@@ -421,7 +402,7 @@ fn test_programmatic_build_specific_columns() {
         );
         assert_ne!(
             mdb_sql_bind_column(
-                sql,
+                &mut *sql,
                 2,
                 buf2.as_mut_ptr() as *mut c_void,
                 std::ptr::null_mut()
@@ -474,10 +455,10 @@ fn test_programmatic_matches_run_query() {
         // programmatic path row count.
         let sql = open();
         let tbl = CString::new("Customers").unwrap();
-        mdb_sql_add_table(&mut *sql, tbl.as_ptr() as *mut c_char);
+        mdb_sql_add_table_bytes(&mut *sql, tbl.to_bytes());
         mdb_sql_all_columns(&mut *sql);
-        mdb_sql_select(sql);
-        mdb_sql_bind_all(sql);
+        mdb_sql_select(&mut *sql);
+        mdb_sql_bind_all(&mut *sql);
         let mut pb = 0;
         let cur_table = (*sql).cur_table.expect("cur_table").as_ptr();
         while mdb_fetch_row(&mut *cur_table) != 0 {
@@ -506,9 +487,9 @@ fn test_error_state_nonexistent_column() {
         // resets the builder state.
         let tbl = CString::new("Customers").unwrap();
         let bad = CString::new("NoSuchColumn").unwrap();
-        mdb_sql_add_table(&mut *sql, tbl.as_ptr() as *mut c_char);
-        mdb_sql_add_column(&mut *sql, bad.as_ptr() as *mut c_char);
-        mdb_sql_select(sql);
+        mdb_sql_add_table_bytes(&mut *sql, tbl.to_bytes());
+        mdb_sql_add_column_bytes(&mut *sql, bad.to_bytes());
+        mdb_sql_select(&mut *sql);
 
         assert_ne!(
             mdb_sql_has_error(&*sql),
@@ -527,7 +508,7 @@ fn test_error_state_nonexistent_column() {
         // mdb_sql_run_query (sql->error_msg[0]='\0'). The Rust port matches
         // this. So we first reset the builder state, then verify a subsequent
         // successful run_query clears the error flag.
-        mdb_sql_reset(sql);
+        mdb_sql_reset(&mut *sql);
         assert_ne!(
             mdb_sql_has_error(&*sql),
             0,
@@ -542,7 +523,7 @@ fn test_error_state_nonexistent_column() {
             0,
             "run_query should clear the error flag"
         );
-        mdb_sql_reset(sql);
+        mdb_sql_reset(&mut *sql);
 
         mdb_sql_exit(sql);
     }
@@ -554,9 +535,9 @@ fn test_error_state_nonexistent_table() {
         let sql = open();
 
         let bad = CString::new("NoSuchTable").unwrap();
-        mdb_sql_add_table(&mut *sql, bad.as_ptr() as *mut c_char);
+        mdb_sql_add_table_bytes(&mut *sql, bad.to_bytes());
         mdb_sql_all_columns(&mut *sql);
-        mdb_sql_select(sql);
+        mdb_sql_select(&mut *sql);
 
         assert_ne!(
             mdb_sql_has_error(&*sql),

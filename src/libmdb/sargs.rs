@@ -30,24 +30,20 @@ fn mdb_is_relational_op(x: i32) -> bool {
 }
 
 /// Walk an sarg tree, calling `func` for each node until it requests pruning.
-pub unsafe fn mdb_sql_walk_tree(node: *mut MdbSargNode, func: MdbSargTreeFunc, data: *mut c_void) {
+pub unsafe fn mdb_sql_walk_tree(node: &mut MdbSargNode, func: MdbSargTreeFunc, data: *mut c_void) {
     if (func.unwrap())(node, data) != 0 {
         return;
     }
     let node_ref = &*node;
     if !node_ref.left.is_null() {
-        mdb_sql_walk_tree(node_ref.left, func, data);
+        mdb_sql_walk_tree(&mut *node_ref.left, func, data);
     }
     if !node_ref.right.is_null() {
-        mdb_sql_walk_tree(node_ref.right, func, data);
+        mdb_sql_walk_tree(&mut *node_ref.right, func, data);
     }
 }
 
-/// int mdb_test_string(MdbSargNode *node, char *s)
-pub unsafe fn mdb_test_string(node: &MdbSargNode, s: *mut c_char) -> i32 {
-    mdb_test_string_bytes(node, c_str_bytes(s))
-}
-
+/// Test a single sarg node against a byte-string column value.
 pub unsafe fn mdb_test_string_bytes(node: &MdbSargNode, s: &[u8]) -> i32 {
     let value = {
         let s = &node.value.s;
@@ -126,7 +122,7 @@ pub unsafe fn mdb_test_double(op: i32, vd: c_double, d: c_double) -> i32 {
 }
 
 /// Mark indexable sargs in an sarg tree.
-pub unsafe fn mdb_find_indexable_sargs(node: *mut MdbSargNode, _data: *mut c_void) -> i32 {
+pub unsafe fn mdb_find_indexable_sargs(node: &mut MdbSargNode, _data: *mut c_void) -> i32 {
     let mut sarg = MdbSarg::default();
     let node = &*node;
 
@@ -158,10 +154,10 @@ pub unsafe fn mdb_find_indexable_sargs(node: *mut MdbSargNode, _data: *mut c_voi
 
 /// int mdb_test_sarg(MdbHandle *mdb, MdbColumn *col, MdbSargNode *node, MdbField *field)
 pub unsafe fn mdb_test_sarg(
-    mdb: *mut MdbHandle,
-    col: *mut MdbColumn,
-    node: *mut MdbSargNode,
-    field: *mut MdbField,
+    mdb: &mut MdbHandle,
+    col: &mut MdbColumn,
+    node: &mut MdbSargNode,
+    field: &mut MdbField,
 ) -> i32 {
     let mut tmpbuf: [u8; 256] = [0; 256];
     let mut ret: i32 = 1;
@@ -221,9 +217,10 @@ pub unsafe fn mdb_test_sarg(
             ret = mdb_test_string_bytes(node_ref, &tmpbuf[..len]);
         }
         MDB_MEMO | MDB_REPID => {
+            let pg_buf = (*mdb).pg_buf.as_mut_ptr() as *mut c_void;
             let val = mdb_col_to_string(
                 mdb,
-                (*mdb).pg_buf.as_mut_ptr() as *mut c_void,
+                pg_buf,
                 field_ref.start,
                 col_ref.col_type,
                 mdb_get_int32(field_ref.value, 0) as i32,
@@ -258,8 +255,8 @@ pub unsafe fn mdb_find_field(col_num: i32, fields: *mut MdbField, num_fields: i3
 
 /// int mdb_test_sarg_node(MdbHandle *mdb, MdbSargNode *node, MdbField *fields, int num_fields)
 pub unsafe fn mdb_test_sarg_node(
-    mdb: *mut MdbHandle,
-    node: *mut MdbSargNode,
+    mdb: &mut MdbHandle,
+    node: &mut MdbSargNode,
     fields: *mut MdbField,
     num_fields: i32,
 ) -> i32 {
@@ -271,27 +268,27 @@ pub unsafe fn mdb_test_sarg_node(
             return node_ref.value.i;
         }
         let elem = mdb_find_field((*col).col_num, fields, num_fields);
-        if mdb_test_sarg(mdb, col, node, fields.add(elem as usize)) == 0 {
+        if mdb_test_sarg(mdb, &mut *col, node, &mut *fields.add(elem as usize)) == 0 {
             return 0;
         }
     } else {
         /* logical op */
         match node_ref.op {
             MDB_NOT => {
-                let rc = mdb_test_sarg_node(mdb, node_ref.left, fields, num_fields);
+                let rc = mdb_test_sarg_node(mdb, &mut *node_ref.left, fields, num_fields);
                 return (rc == 0) as i32;
             }
             MDB_AND => {
-                if mdb_test_sarg_node(mdb, node_ref.left, fields, num_fields) == 0 {
+                if mdb_test_sarg_node(mdb, &mut *node_ref.left, fields, num_fields) == 0 {
                     return 0;
                 }
-                return mdb_test_sarg_node(mdb, node_ref.right, fields, num_fields);
+                return mdb_test_sarg_node(mdb, &mut *node_ref.right, fields, num_fields);
             }
             MDB_OR => {
-                if mdb_test_sarg_node(mdb, node_ref.left, fields, num_fields) != 0 {
+                if mdb_test_sarg_node(mdb, &mut *node_ref.left, fields, num_fields) != 0 {
                     return 1;
                 }
-                return mdb_test_sarg_node(mdb, node_ref.right, fields, num_fields);
+                return mdb_test_sarg_node(mdb, &mut *node_ref.right, fields, num_fields);
             }
             _ => {}
         }
@@ -301,7 +298,7 @@ pub unsafe fn mdb_test_sarg_node(
 
 /// int mdb_test_sargs(MdbTableDef *table, MdbField *fields, int num_fields)
 pub unsafe fn mdb_test_sargs(
-    table: *mut MdbTableDef,
+    table: &mut MdbTableDef,
     fields: *mut MdbField,
     num_fields: i32,
 ) -> i32 {
@@ -316,34 +313,24 @@ pub unsafe fn mdb_test_sargs(
         return 1;
     }
 
-    mdb_test_sarg_node(mdb, node, fields, num_fields)
+    mdb_test_sarg_node(&mut *mdb, &mut *node, fields, num_fields)
 }
 
 /// int mdb_add_sarg(MdbColumn *col, MdbSarg *in_sarg)
 pub unsafe fn mdb_add_sarg(col: &mut MdbColumn, in_sarg: &MdbSarg) -> i32 {
-    let sarg = g_memdup(
-        in_sarg as *const MdbSarg as *const c_void,
-        std::mem::size_of::<MdbSarg>(),
-    ) as *mut MdbSarg;
-    col.sargs.push(sarg);
+    // `MdbSarg` is flat POD (no owned heap); a bitwise copy of the borrowed
+    // source is the value-equivalent of the old `g_memdup`.
+    col.sargs.push(std::ptr::read(in_sarg as *const MdbSarg));
     col.num_sargs += 1;
 
     1
 }
 
-/// int mdb_add_sarg_by_name(MdbTableDef *table, char *colname, MdbSarg *in_sarg)
-pub unsafe fn mdb_add_sarg_by_name(
-    table: *mut MdbTableDef,
-    colname: *mut c_char,
-    in_sarg: *mut MdbSarg,
-) -> i32 {
-    mdb_add_sarg_by_name_bytes(table, c_str_bytes(colname), in_sarg)
-}
 
 pub unsafe fn mdb_add_sarg_by_name_bytes(
-    table: *mut MdbTableDef,
+    table: &mut MdbTableDef,
     colname: &[u8],
-    in_sarg: *mut MdbSarg,
+    in_sarg: &mut MdbSarg,
 ) -> i32 {
     let table_ref = &*table;
     for i in 0..table_ref.num_cols {

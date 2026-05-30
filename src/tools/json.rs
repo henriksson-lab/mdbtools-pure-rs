@@ -188,10 +188,10 @@ pub fn run(args: Args) -> i32 {
             .as_ref()
             .map(|s| std::ffi::CString::new(s.as_str()).unwrap());
         if let Some(fmt) = &date_fmt {
-            mdb_set_date_fmt(&mut *mdb, fmt.as_ptr().cast_mut());
+            mdb_set_date_fmt(&mut *mdb, fmt.to_bytes());
         }
         if let Some(fmt) = &shortdate_fmt {
-            mdb_set_shortdate_fmt(&mut *mdb, fmt.as_ptr().cast_mut());
+            mdb_set_shortdate_fmt(&mut *mdb, fmt.to_bytes());
         }
 
         mdb_set_bind_size(&mut *mdb, EXPORT_BIND_SIZE);
@@ -215,7 +215,7 @@ pub fn run(args: Args) -> i32 {
         let num_cols = columns.len();
 
         let mut bound = BindBuffers::new(num_cols, EXPORT_BIND_SIZE);
-        if let Err(column) = bound.bind_all(table) {
+        if let Err(column) = bound.bind_all(&mut *table) {
             eprintln!("Failed to bind column {column}");
             return 1;
         }
@@ -237,7 +237,7 @@ pub fn run(args: Args) -> i32 {
                     if col.col_type() == MDB_OLE {
                         let mut length = 0;
                         let value =
-                            GPtr::from_raw(mdb_ole_read_full(mdb, col.raw(), &mut length).cast());
+                            GPtr::from_raw(mdb_ole_read_full(&mut *mdb, &mut *col.raw(), &mut length).cast());
                         print_col(
                             &mut outfile,
                             col.name_ptr(),

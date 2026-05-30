@@ -34,12 +34,12 @@ unsafe fn cstr(p: *const c_char) -> String {
 
 /// Find a column of a given `col_type` in a table's columns array.
 unsafe fn find_col_of_type(
-    cols: &[*mut MdbColumn],
+    cols: &[Box<MdbColumn>],
     ncols: usize,
     want: c_int,
 ) -> Option<*mut MdbColumn> {
     for i in 0..ncols {
-        let c = cols[i];
+        let c = mdb_column(cols, i);
         if (*c).col_type == want {
             return Some(c);
         }
@@ -55,13 +55,13 @@ unsafe fn find_col_of_type(
 /// keeps every opened table valid simultaneously.
 unsafe fn open_table(
     mdb: *mut MdbHandle,
-    catalog: &Vec<*mut MdbCatalogEntry>,
+    catalog: &[MdbCatalogEntry],
     name: &str,
 ) -> *mut MdbTableDef {
     for i in 0..catalog.len() {
-        let entry = catalog[i];
+        let entry = mdb_catalog_entry(catalog, i);
         if (*entry).name_str() == name {
-            let table = mdb_read_table(entry)
+            let table = mdb_read_table(&mut *entry)
                 .unwrap_or_else(|| panic!("read_table failed for `{name}`"))
                 .as_ptr();
             assert!(
@@ -76,12 +76,12 @@ unsafe fn open_table(
 
 unsafe fn set_backend(mdb: *mut MdbHandle, name: &str) {
     let c = CString::new(name).unwrap();
-    let rc = mdb_set_default_backend(mdb, c.as_ptr() as *mut c_char);
+    let rc = mdb_set_default_backend(&mut *mdb, c.to_bytes());
     assert_eq!(rc, 1, "mdb_set_default_backend({name}) should succeed");
 }
 
 unsafe fn typestr(col: *mut MdbColumn) -> String {
-    cstr(mdb_get_colbacktype_string(col))
+    cstr(mdb_get_colbacktype_string(&*col))
 }
 
 /// Per-backend type-name mapping for known column types in Customers/Orders.
@@ -90,11 +90,11 @@ unsafe fn typestr(col: *mut MdbColumn) -> String {
 #[test]
 fn test_per_backend_type_mapping() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null());
-        assert!(mdb_read_catalog(mdb, MDB_TABLE));
+        assert!(mdb_read_catalog(&mut *(mdb), MDB_TABLE));
         let catalog = &(*mdb).catalog;
 
         // Customers: CustomerID is TEXT in Northwind. Find a TEXT column.
@@ -113,7 +113,7 @@ fn test_per_backend_type_mapping() {
         let long_col = {
             let mut found = None;
             for i in 0..ord_n {
-                let c = ord_cols[i];
+                let c = mdb_column(ord_cols, i);
                 if (*c).col_type == MDB_LONGINT && (*c).is_long_auto == 0 {
                     found = Some(c);
                     break;
@@ -134,10 +134,10 @@ fn test_per_backend_type_mapping() {
         // access has no type_shortdate -> always the table entry "DateTime".
         assert_eq!(typestr(dt_col), "DateTime");
         // TEXT needs char_length; LONGINT/MONEY/DATETIME do not.
-        assert_eq!(mdb_colbacktype_takes_length(text_col), 1);
-        assert_eq!(mdb_colbacktype_takes_length(long_col), 0);
-        assert_eq!(mdb_colbacktype_takes_length(money_col), 0);
-        assert_eq!(mdb_colbacktype_takes_length(dt_col), 0);
+        assert_eq!(mdb_colbacktype_takes_length(&*text_col), 1);
+        assert_eq!(mdb_colbacktype_takes_length(&*long_col), 0);
+        assert_eq!(mdb_colbacktype_takes_length(&*money_col), 0);
+        assert_eq!(mdb_colbacktype_takes_length(&*dt_col), 0);
 
         // ---- postgres ----
         set_backend(mdb, "postgres");
@@ -153,8 +153,8 @@ fn test_per_backend_type_mapping() {
             pg_dt == "TIMESTAMP WITHOUT TIME ZONE" || pg_dt == "DATE",
             "postgres datetime mapped to unexpected `{pg_dt}`"
         );
-        assert_eq!(mdb_colbacktype_takes_length(text_col), 1);
-        assert_eq!(mdb_colbacktype_takes_length(long_col), 0);
+        assert_eq!(mdb_colbacktype_takes_length(&*text_col), 1);
+        assert_eq!(mdb_colbacktype_takes_length(&*long_col), 0);
 
         // ---- mysql ----
         set_backend(mdb, "mysql");
@@ -166,7 +166,7 @@ fn test_per_backend_type_mapping() {
             my_dt == "datetime" || my_dt == "date",
             "mysql datetime mapped to unexpected `{my_dt}`"
         );
-        assert_eq!(mdb_colbacktype_takes_length(text_col), 1);
+        assert_eq!(mdb_colbacktype_takes_length(&*text_col), 1);
 
         // ---- oracle ----
         set_backend(mdb, "oracle");
@@ -178,7 +178,7 @@ fn test_per_backend_type_mapping() {
             or_dt == "TIMESTAMP" || or_dt == "DATE",
             "oracle datetime mapped to unexpected `{or_dt}`"
         );
-        assert_eq!(mdb_colbacktype_takes_length(text_col), 1);
+        assert_eq!(mdb_colbacktype_takes_length(&*text_col), 1);
 
         // ---- sybase ----
         set_backend(mdb, "sybase");
@@ -190,7 +190,7 @@ fn test_per_backend_type_mapping() {
             sy_dt == "smalldatetime" || sy_dt == "DATE",
             "sybase datetime mapped to unexpected `{sy_dt}`"
         );
-        assert_eq!(mdb_colbacktype_takes_length(text_col), 1);
+        assert_eq!(mdb_colbacktype_takes_length(&*text_col), 1);
 
         // ---- sqlite ----
         set_backend(mdb, "sqlite");
@@ -201,21 +201,21 @@ fn test_per_backend_type_mapping() {
         // sqlite has no type_shortdate -> always table entry "DateTime".
         assert_eq!(typestr(dt_col), "DateTime");
         // sqlite type table has no length flags at all.
-        assert_eq!(mdb_colbacktype_takes_length(text_col), 0);
-        assert_eq!(mdb_colbacktype_takes_length(long_col), 0);
+        assert_eq!(mdb_colbacktype_takes_length(&*text_col), 0);
+        assert_eq!(mdb_colbacktype_takes_length(&*long_col), 0);
 
         // ---- validity of mdb_set_default_backend ----
         for name in ["access", "oracle", "sybase", "postgres", "mysql", "sqlite"] {
             let c = CString::new(name).unwrap();
             assert_eq!(
-                mdb_set_default_backend(mdb, c.as_ptr() as *mut c_char),
+                mdb_set_default_backend(&mut *mdb, c.to_bytes()),
                 1,
                 "valid backend `{name}` rejected"
             );
         }
         let bogus = CString::new("nosuchbackend").unwrap();
         assert_eq!(
-            mdb_set_default_backend(mdb, bogus.as_ptr() as *mut c_char),
+            mdb_set_default_backend(&mut *mdb, bogus.to_bytes()),
             0,
             "bogus backend should be rejected"
         );
@@ -368,15 +368,15 @@ fn test_print_col_text_quoting() {
 #[test]
 fn test_normalise_and_replace() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null());
-        let _ = mdb_read_catalog(mdb, MDB_TABLE);
+        let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
 
         // access -> passthrough_unchanged: bytes returned unchanged.
         set_backend(mdb, "access");
-        let r = mdb_normalise_and_replace(mdb, b"MixedCase".to_vec());
+        let r = mdb_normalise_and_replace(&mut *mdb, b"MixedCase".to_vec());
         assert_eq!(
             r, b"MixedCase",
             "access normalise should pass through unchanged"
@@ -384,7 +384,7 @@ fn test_normalise_and_replace() {
 
         // postgres -> to_lower_case.
         set_backend(mdb, "postgres");
-        let r2 = mdb_normalise_and_replace(mdb, b"MixedCase".to_vec());
+        let r2 = mdb_normalise_and_replace(&mut *mdb, b"MixedCase".to_vec());
         assert_eq!(r2, b"mixedcase", "postgres normalise should lower-case");
 
         mdb_close(mdb);

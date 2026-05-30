@@ -25,9 +25,9 @@ use mdbtools::libmdb::file::{mdb_close, mdb_open};
 use mdbtools::libmdb::iconv::mdb_ascii2unicode;
 use mdbtools::libmdb::sargs::{
     mdb_add_sarg, mdb_find_indexable_sargs, mdb_sql_walk_tree, mdb_test_double, mdb_test_int,
-    mdb_test_sargs, mdb_test_string,
+    mdb_test_sargs, mdb_test_string_bytes,
 };
-use mdbtools::libmdb::table::{mdb_read_columns, mdb_read_table_by_name};
+use mdbtools::libmdb::table::{mdb_column, mdb_read_columns, mdb_read_table_by_name};
 
 fn db_path() -> CString {
     CString::new(format!(
@@ -48,7 +48,7 @@ unsafe fn cstr(p: *const c_char) -> String {
 unsafe fn find_col(table: *mut MdbTableDef, name: &str) -> *mut MdbColumn {
     let ncols = (*table).num_cols as usize;
     for i in 0..ncols {
-        let col = (&(*table).columns)[i];
+        let col = mdb_column(&(*table).columns, i);
         if (*col).name_str() == name {
             return col;
         }
@@ -73,7 +73,7 @@ unsafe fn mk_str(op: c_int, val: &str) -> MdbSargNode {
 
 unsafe fn s_test(node: &mut MdbSargNode, field: &str) -> c_int {
     let f = CString::new(field).unwrap();
-    mdb_test_string(node, f.as_ptr() as *mut c_char)
+    mdb_test_string_bytes(node, f.to_bytes())
 }
 
 #[test]
@@ -228,7 +228,7 @@ impl TextField {
         let mut buf = vec![0u8; 512];
         let src = CString::new(s).unwrap();
         let n = mdb_ascii2unicode(
-            mdb,
+            &mut *mdb,
             src.as_ptr(),
             0,
             buf.as_mut_ptr() as *mut c_char,
@@ -253,13 +253,13 @@ impl TextField {
 #[test]
 fn test_sargs_and_or_not_trees() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null());
-        let _ = mdb_read_catalog(mdb, MDB_TABLE);
+        let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
         let tname = CString::new("Customers").unwrap();
-        let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
+        let table = mdb_read_table_by_name(&mut *mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null());
@@ -283,7 +283,7 @@ fn test_sargs_and_or_not_trees() {
             let mut tf_t = TextField::new(mdb, cty);
             let mut fields = [tf_c.field(country), tf_t.field(city)];
             (*table).sarg_tree = tree;
-            let r = mdb_test_sargs(table, fields.as_mut_ptr(), fields.len() as c_int);
+            let r = mdb_test_sargs(&mut *table, fields.as_mut_ptr(), fields.len() as c_int);
             (*table).sarg_tree = std::ptr::null_mut();
             r
         };
@@ -343,7 +343,7 @@ fn test_sargs_and_or_not_trees() {
         let mut tf = TextField::new(mdb, "anything");
         let mut fields = [tf.field(country)];
         assert_eq!(
-            mdb_test_sargs(table, fields.as_mut_ptr(), 1),
+            mdb_test_sargs(&mut *table, fields.as_mut_ptr(), 1),
             1,
             "no sarg tree => row always passes"
         );
@@ -361,13 +361,13 @@ fn test_end_to_end_and_filter() {
     unsafe {
         // Build the tree wired to a freshly opened table (its columns must be the
         // ones the fetch sees), then fetch through that same table inline.
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null());
-        let _ = mdb_read_catalog(mdb, MDB_TABLE);
+        let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
         let tname = CString::new("Customers").unwrap();
-        let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
+        let table = mdb_read_table_by_name(&mut *mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null());
@@ -403,7 +403,7 @@ fn test_end_to_end_and_filter() {
                 buf as *mut c_void,
                 &mut lens[i],
             );
-            let col = (&(*table).columns)[i];
+            let col = mdb_column(&(*table).columns, i);
             match (*col).name_str().as_ref() {
                 "Country" => ci = i,
                 "City" => ti = i,
@@ -441,12 +441,12 @@ fn test_end_to_end_or_filter_is_union() {
         // Count Germany-only and France-only via two single-leaf trees, then the
         // OR tree, and assert |OR| == |Germany| + |France| (disjoint countries).
         let count_country = |want: &str| -> usize {
-            let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+            let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
                 .expect("mdb_open failed")
                 .as_ptr();
-            let _ = mdb_read_catalog(mdb, MDB_TABLE);
+            let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
             let tname = CString::new("Customers").unwrap();
-            let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
+            let table = mdb_read_table_by_name(&mut *mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
                 .expect("table not found")
                 .as_ptr();
             let _ = mdb_read_columns(&mut *table);
@@ -465,12 +465,12 @@ fn test_end_to_end_or_filter_is_union() {
         assert!(germany > 0 && france > 0);
 
         // OR tree fetched against its own table.
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed")
             .as_ptr();
-        let _ = mdb_read_catalog(mdb, MDB_TABLE);
+        let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
         let tname = CString::new("Customers").unwrap();
-        let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
+        let table = mdb_read_table_by_name(&mut *mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
             .expect("table not found")
             .as_ptr();
         let _ = mdb_read_columns(&mut *table);
@@ -501,7 +501,7 @@ fn test_end_to_end_or_filter_is_union() {
                 buf as *mut c_void,
                 &mut lens[i],
             );
-            let col = (&(*table).columns)[i];
+            let col = mdb_column(&(*table).columns, i);
             if (*col).name_str() == "Country" {
                 ci = i;
             }
@@ -636,13 +636,13 @@ fn test_walk_tree_visits_all_nodes() {
 #[test]
 fn test_find_indexable_sargs_adds_to_indexed_column() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null());
-        let _ = mdb_read_catalog(mdb, MDB_TABLE);
+        let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
         let tname = CString::new("Customers").unwrap();
-        let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
+        let table = mdb_read_table_by_name(&mut *mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null());
@@ -670,7 +670,7 @@ fn test_find_indexable_sargs_adds_to_indexed_column() {
         );
         assert!(!(*pk).sargs.is_empty());
         assert_eq!((&(*pk).sargs).len(), 1);
-        let added = (&(*pk).sargs)[0];
+        let added = &(&(*pk).sargs)[0];
         assert_eq!((*added).op, MDB_EQUAL, "added sarg op preserved");
 
         // A logical OR node returns 1 (not indexable) and adds nothing.
@@ -708,7 +708,7 @@ fn mdb_find_indexable_sargs_cb() -> unsafe extern "C" fn(*mut MdbSargNode, *mut 
     // mdb_find_indexable_sargs has the right signature but is `pub unsafe fn`,
     // not `extern "C"`.  Wrap it so the pointer type matches MdbSargTreeFunc.
     unsafe extern "C" fn shim(node: *mut MdbSargNode, data: *mut c_void) -> c_int {
-        mdb_find_indexable_sargs(node, data)
+        mdb_find_indexable_sargs(&mut *node, data)
     }
     shim
 }

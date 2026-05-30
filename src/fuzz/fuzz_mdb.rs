@@ -12,11 +12,11 @@ use std::os::raw::c_void;
 pub unsafe fn LLVMFuzzerTestOneInput(Data: *const u8, Size: usize) -> i32 {
     if let Some(mdb) = mdb_open_buffer(Data as *mut c_void, Size, MdbFileFlags::MDB_NOFLAGS) {
         let mdb = mdb.as_ptr();
-        mdb_read_catalog(mdb, MDB_TABLE);
+        mdb_read_catalog(&mut *(mdb), MDB_TABLE);
         let mut j = 0;
         while j < (*mdb).num_catalog {
             let entry: *mut MdbCatalogEntry = mdb_catalog_entry(&(*mdb).catalog, j as usize);
-            if let Some(table) = mdb_read_table(entry) {
+            if let Some(table) = mdb_read_table(&mut *entry) {
                 let table = table.as_ptr();
                 mdb_read_columns(&mut *table);
                 mdb_rewind_table(&mut *table);

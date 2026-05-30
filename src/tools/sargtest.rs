@@ -43,22 +43,22 @@ pub fn run(_args: Args) -> i32 {
             .into_iter()
             .map(|col| col.name().to_owned())
             .collect();
-        print_table(table.as_raw(), &column_names);
+        print_table(&mut *table.as_raw(), &column_names);
         0
     }
 }
 
 /// void print_table(MdbTableDef *table)
-unsafe fn print_table(table: *mut MdbTableDef, column_names: &[String]) {
+unsafe fn print_table(table: &mut MdbTableDef, column_names: &[String]) {
     let mut sarg = MdbSarg::default();
 
     sarg.op = MDB_EQUAL;
     // sarg.value.i = 11070;
     cstr_copy(&mut sarg.value.s, b"Reggiani Caseifici");
-    mdb_add_sarg_by_name(
-        table,
-        c"ShipName".as_ptr().cast_mut(),
-        std::ptr::from_mut(&mut sarg),
+    mdb_add_sarg_by_name_bytes(
+        &mut *table,
+        b"ShipName",
+        &mut sarg,
     );
 
     mdb_rewind_table(&mut *table);
@@ -68,7 +68,7 @@ unsafe fn print_table(table: *mut MdbTableDef, column_names: &[String]) {
     // is complete.
     let num_cols = (*table).num_cols;
     let mut bound_values = BindBuffers::new(num_cols as usize, MDB_BIND_SIZE);
-    if let Err(column) = bound_values.bind_all_values_only(table) {
+    if let Err(column) = bound_values.bind_all_values_only(&mut *table) {
         // C: fprintf(stderr, "Failed to bind column {}", j+1);
         eprintln!("Failed to bind column {column}");
         std::process::exit(1);

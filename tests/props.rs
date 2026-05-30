@@ -61,13 +61,13 @@ fn hash_to_pairs(hash: &std::collections::HashMap<Vec<u8>, Vec<u8>>) -> Vec<(Str
 #[test]
 fn test_kkd_to_props_customers_lvprop() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null(), "mdb_open returned NULL");
 
         // Open MSysObjects directly (as mdb-prop does), bind Name + LvProp.
-        let table = mdb_read_table_by_name(mdb, c"MSysObjects".as_ptr() as *mut c_char, MDB_ANY)
+        let table = mdb_read_table_by_name(&mut *mdb, c"MSysObjects".as_ptr() as *mut c_char, MDB_ANY)
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null(), "could not read MSysObjects");
@@ -96,9 +96,9 @@ fn test_kkd_to_props_customers_lvprop() {
         let mut size: usize = 0;
         while mdb_fetch_row(&mut *table) != 0 {
             if libc::strcmp(name, wanted.as_ptr()) == 0 {
-                let col = (&(*table).columns)[(col_num - 1) as usize];
+                let col = mdb_column(&(*table).columns, (col_num - 1) as usize);
                 let mut s: usize = 0;
-                let blob = mdb_ole_read_full(mdb, col, &mut s);
+                let blob = mdb_ole_read_full(&mut *mdb, &mut *col, &mut s);
                 if s != 0 && !blob.is_null() {
                     kkd = blob;
                     size = s;
@@ -115,7 +115,7 @@ fn test_kkd_to_props_customers_lvprop() {
         );
         eprintln!("Customers LvProp blob: {size} bytes");
 
-        let aprops = mdb_kkd_to_props(mdb, kkd, size);
+        let aprops = mdb_kkd_to_props(&mut *mdb, kkd, size);
         assert!(!aprops.is_empty(), "mdb_kkd_to_props returned empty");
         assert!(
             aprops.len() >= 1,
@@ -127,10 +127,12 @@ fn test_kkd_to_props_customers_lvprop() {
         // be non-null and well-formed.
         let mut all_pairs: Vec<(String, String)> = Vec::new();
         for i in 0..aprops.len() {
-            let props = aprops[i];
-            assert!(!props.is_null(), "MdbProperties #{i} is NULL");
-            let pname = cstr((*props).name); // possibly empty
-            let pairs = hash_to_pairs(&(*props).hash);
+            let props = &aprops[i];
+            let pname = props
+                .name
+                .as_deref()
+                .map_or(String::new(), |n| String::from_utf8_lossy(n).into_owned()); // possibly empty
+            let pairs = hash_to_pairs(&props.hash);
             eprintln!("prop block #{i} name={pname:?} entries={:?}", pairs);
             all_pairs.extend(pairs);
         }
@@ -144,8 +146,8 @@ fn test_kkd_to_props_customers_lvprop() {
         // Dump to a Vec<u8> via the &mut dyn Write port and read the text back.
         let mut dump_buf: Vec<u8> = Vec::new();
         for i in 0..aprops.len() {
-            let props = aprops[i];
-            mdb_dump_props(&*props, &mut dump_buf, true);
+            let props = &aprops[i];
+            mdb_dump_props(props, &mut dump_buf, true);
         }
         let dump = String::from_utf8_lossy(&dump_buf).into_owned();
         eprintln!("--- mdb_dump_props output ---\n{dump}\n--- end ---");
@@ -158,8 +160,8 @@ fn test_kkd_to_props_customers_lvprop() {
             "dump missing the `Description` property token"
         );
 
-        // Free every property block; the `Vec` itself drops at scope end.
-        for &props in &aprops {
+        // Free every property block (consumes the owned boxes).
+        for props in aprops {
             mdb_free_props(props);
         }
 
@@ -177,15 +179,15 @@ fn test_kkd_to_props_customers_lvprop() {
 #[test]
 fn test_table_and_column_props_well_formed() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null());
         // mdb_read_catalog parses every object's LvProp into entry->props,
         // which mdb_read_table / mdb_read_columns then propagate.
-        assert!(mdb_read_catalog(mdb, MDB_TABLE));
+        assert!(mdb_read_catalog(&mut *(mdb), MDB_TABLE));
 
-        let table = mdb_read_table_by_name(mdb, c"Customers".as_ptr() as *mut c_char, MDB_TABLE)
+        let table = mdb_read_table_by_name(&mut *mdb, c"Customers".as_ptr() as *mut c_char, MDB_TABLE)
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null(), "mdb_read_table_by_name(Customers) NULL");
@@ -199,16 +201,17 @@ fn test_table_and_column_props_well_formed() {
             let pairs = hash_to_pairs(&(*tp).hash);
             eprintln!(
                 "Customers table props name={:?} entries={:?}",
-                cstr((*tp).name),
+                (*tp).name.as_deref().map(String::from_utf8_lossy),
                 pairs
             );
             // The Customers table object carries a Description in nwind.mdb.
-            let desc = mdb_table_get_prop(table, c"Description".as_ptr());
-            assert!(!desc.is_null(), "Customers table missing Description prop");
+            let desc = mdb_table_get_prop(&*table, b"Description");
+            assert!(desc.is_some(), "Customers table missing Description prop");
+            let desc = String::from_utf8_lossy(&desc.unwrap()).into_owned();
             assert!(
-                cstr(desc).to_lowercase().contains("customer"),
+                desc.to_lowercase().contains("customer"),
                 "table Description didn't mention customer: {:?}",
-                cstr(desc)
+                desc
             );
         } else {
             // NOTE: nwind's table object may not carry a named prop block that
@@ -220,7 +223,7 @@ fn test_table_and_column_props_well_formed() {
         let ncols = (*table).num_cols as usize;
         let mut cols_with_props = 0usize;
         for i in 0..ncols {
-            let col = cols[i];
+            let col = mdb_column(cols, i);
             let cname = (*col).name_str().into_owned();
             if (*col).props.is_null() {
                 continue;
@@ -233,13 +236,13 @@ fn test_table_and_column_props_well_formed() {
             // Spot-check the read-only accessor used by the library itself.
             for (k, v) in &pairs {
                 let key = CString::new(k.as_str()).unwrap();
-                let got = mdb_col_get_prop(col, key.as_ptr());
+                let got = mdb_col_get_prop(&*col, key.to_bytes());
                 assert!(
-                    !got.is_null(),
+                    got.is_some(),
                     "mdb_col_get_prop(`{cname}`, `{k}`) returned NULL despite hash entry"
                 );
                 assert_eq!(
-                    cstr(got),
+                    String::from_utf8_lossy(&got.unwrap()),
                     *v,
                     "mdb_col_get_prop value mismatch for `{cname}`/`{k}`"
                 );
@@ -253,16 +256,16 @@ fn test_table_and_column_props_well_formed() {
 
         // Concrete checks on the CustomerID column (stable in nwind.mdb).
         let cid = (0..ncols)
-            .map(|i| cols[i])
+            .map(|i| mdb_column(cols, i))
             .find(|c| (**c).name_str() == "CustomerID")
             .expect("CustomerID column not found");
         assert!(!(*cid).props.is_null(), "CustomerID has no props");
-        let caption = mdb_col_get_prop(cid, c"Caption".as_ptr());
-        assert!(!caption.is_null(), "CustomerID missing Caption prop");
-        assert_eq!(cstr(caption), "Customer ID");
-        let required = mdb_col_get_prop(cid, c"Required".as_ptr());
-        assert!(!required.is_null(), "CustomerID missing Required prop");
-        assert_eq!(cstr(required), "no", "CustomerID Required mismatch");
+        let caption = mdb_col_get_prop(&*cid, b"Caption");
+        assert!(caption.is_some(), "CustomerID missing Caption prop");
+        assert_eq!(caption.as_deref(), Some(&b"Customer ID"[..]));
+        let required = mdb_col_get_prop(&*cid, b"Required");
+        assert!(required.is_some(), "CustomerID missing Required prop");
+        assert_eq!(required.as_deref(), Some(&b"no"[..]), "CustomerID Required mismatch");
 
         mdb_close(mdb);
     }
@@ -274,12 +277,12 @@ fn test_table_and_column_props_well_formed() {
 #[test]
 fn test_concrete_description_property_value() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null());
 
-        let table = mdb_read_table_by_name(mdb, c"MSysObjects".as_ptr() as *mut c_char, MDB_ANY)
+        let table = mdb_read_table_by_name(&mut *mdb, c"MSysObjects".as_ptr() as *mut c_char, MDB_ANY)
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null());
@@ -308,27 +311,27 @@ fn test_concrete_description_property_value() {
             if libc::strcmp(name, wanted.as_ptr()) != 0 {
                 continue;
             }
-            let col = (&(*table).columns)[(col_num - 1) as usize];
+            let col = mdb_column(&(*table).columns, (col_num - 1) as usize);
             let mut s: usize = 0;
-            let kkd = mdb_ole_read_full(mdb, col, &mut s);
+            let kkd = mdb_ole_read_full(&mut *mdb, &mut *col, &mut s);
             if s == 0 || kkd.is_null() {
                 if !kkd.is_null() {
                     libc::free(kkd);
                 }
                 continue;
             }
-            let aprops = mdb_kkd_to_props(mdb, kkd, s);
+            let aprops = mdb_kkd_to_props(&mut *mdb, kkd, s);
             if !aprops.is_empty() {
                 let key = c"Description";
-                for &props in &aprops {
-                    let v = (&(*props).hash)
+                for props in &aprops {
+                    let v = (&props.hash)
                         .get(key.to_bytes())
                         .map_or(std::ptr::null(), |b| b.as_ptr() as *const c_char);
                     if !v.is_null() {
                         description = Some(cstr(v));
                     }
                 }
-                for &props in &aprops {
+                for props in aprops {
                     mdb_free_props(props);
                 }
             }

@@ -89,8 +89,8 @@ pub fn run(args: Args) -> i32 {
         }
         let Some(prop_col) = (&(*table).columns)
             .iter()
-            .copied()
-            .find(|&col| !col.is_null() && (*col).name() == prop_col_name.as_c_str())
+            .map(|b| b.as_ref() as *const MdbColumn as *mut MdbColumn)
+            .find(|&col| (*col).name() == prop_col_name.as_c_str())
         else {
             let s = prop_col_name.to_string_lossy();
             println!("Column {} not found in MSysObjects!", s);
@@ -107,9 +107,9 @@ pub fn run(args: Args) -> i32 {
 
         if found != 0 {
             let mut size: usize = 0;
-            let kkd = GPtr::from_raw(mdb_ole_read_full(mdb, prop_col, &mut size));
+            let kkd = GPtr::from_raw(mdb_ole_read_full(&mut *mdb, &mut *prop_col, &mut size));
             if size != 0 {
-                dump_kkd(mdb, kkd.as_ptr(), size);
+                dump_kkd(&mut *mdb, kkd.as_ptr(), size);
             } else {
                 println!("No properties.");
             }
@@ -125,14 +125,14 @@ pub fn run(args: Args) -> i32 {
 }
 
 /// void dump_kkd(MdbHandle *mdb, void *kkd, size_t len)
-unsafe fn dump_kkd(mdb: *mut MdbHandle, kkd: *mut c_void, len: usize) {
-    let aprops = mdb_kkd_to_props(mdb, kkd, len);
+unsafe fn dump_kkd(mdb: &mut MdbHandle, kkd: *mut c_void, len: usize) {
+    let aprops = mdb_kkd_to_props(&mut *mdb, kkd, len);
     if aprops.is_empty() {
         return;
     }
     let stdout = std::io::stdout();
     let mut lock = stdout.lock();
-    for &props in &aprops {
-        mdb_dump_props(&*props, &mut lock, true);
+    for props in &aprops {
+        mdb_dump_props(props, &mut lock, true);
     }
 }

@@ -19,7 +19,7 @@ fn cstr_eq(a: &[u8], b: &[u8]) -> bool {
 
 /// Read the property-name list from a KKD/MR2 block.
 unsafe fn mdb_read_props_list(
-    mdb: *mut MdbHandle,
+    mdb: &mut MdbHandle,
     kkd: *mut c_char,
     len: usize,
 ) -> Vec<*mut c_char> {
@@ -61,20 +61,12 @@ unsafe fn mdb_read_props_list(
 }
 
 /// void mdb_free_props(MdbProperties *props)
-pub unsafe fn mdb_free_props(props: *mut MdbProperties) {
-    if props.is_null() {
-        return;
-    }
-    // Bind-once for read access to the fields.
-    let p: &MdbProperties = &*props;
-
-    let name = p.name;
-    if !name.is_null() {
-        g_free(name as *mut c_void);
-    }
+pub unsafe fn mdb_free_props(props: MdbProperties) {
+    // `name` is an owned `Option<Vec<u8>>` that frees itself on drop — no manual
+    // free needed.
     // The `hash` field (a `HashMap` owning `Vec<u8>` keys/values) is dropped
-    // along with the `Box` below — no manual entry freeing needed.
-    drop(Box::from_raw(props));
+    // along with `props` when it falls out of scope — no manual entry freeing
+    // needed.
 }
 
 /// Free property-name strings produced by `mdb_read_props_list`.
@@ -105,7 +97,7 @@ unsafe fn props_hash_insert_bytes(
 
 /// Read one property block using the previously decoded property-name list.
 unsafe fn mdb_read_props(
-    mdb: *mut MdbHandle,
+    mdb: &mut MdbHandle,
     names: &[*mut c_char],
     kkd: *mut c_char,
     len: usize,
@@ -120,19 +112,21 @@ unsafe fn mdb_read_props(
     pos += 2;
     let props: *mut MdbProperties = mdb_alloc_props();
     if name_len != 0 {
-        (*props).name = g_malloc(3 * name_len + 1) as *mut c_char;
-        mdb_unicode2ascii(
+        let mut buf = vec![0u8; 3 * name_len + 1];
+        let n = mdb_unicode2ascii(
             mdb,
             kkd.add(pos) as *const c_char,
             name_len,
-            (*props).name,
-            3 * name_len + 1,
+            buf.as_mut_ptr() as *mut c_char,
+            buf.len(),
         );
+        buf.truncate(n as usize);
         mdb_debug!(
             MDB_DEBUG_PROPS,
             "prop block named: {}",
-            String::from_utf8_lossy(c_str_bytes((*props).name as *const c_char))
+            String::from_utf8_lossy(&buf)
         );
+        (*props).name = Some(buf);
     }
     pos += name_len;
 
@@ -198,8 +192,8 @@ unsafe fn mdb_read_props(
 /// void mdb_dump_props(MdbProperties *props, FILE *outfile, int show_name)
 pub unsafe fn mdb_dump_props(props: &MdbProperties, outfile: &mut dyn Write, show_name: bool) {
     if show_name {
-        let name_s = if !props.name.is_null() {
-            String::from_utf8_lossy(c_str_bytes(props.name as *const c_char)).into_owned()
+        let name_s = if let Some(n) = &props.name {
+            String::from_utf8_lossy(n).into_owned()
         } else {
             "(none)".to_string()
         };
@@ -224,10 +218,10 @@ pub unsafe fn mdb_dump_props(props: &MdbProperties, outfile: &mut dyn Write, sho
 /// That function takes a raw KKD/MR2 binary buffer, typically read from LvProp
 /// in table MSysObjects and returns property blocks.
 pub unsafe fn mdb_kkd_to_props(
-    mdb: *mut MdbHandle,
+    mdb: &mut MdbHandle,
     buffer: *mut c_void,
     len: usize,
-) -> Vec<*mut MdbProperties> {
+) -> Vec<MdbProperties> {
     let mut names: Vec<*mut c_char> = Vec::new();
 
     // #if MDB_DEBUG: mdb_buffer_dump(buffer, 0, len);
@@ -247,7 +241,7 @@ pub unsafe fn mdb_kkd_to_props(
         return Vec::new();
     }
 
-    let mut result: Vec<*mut MdbProperties> = Vec::new();
+    let mut result: Vec<MdbProperties> = Vec::new();
 
     let mut pos: usize = 4;
     while pos < len {
@@ -281,7 +275,9 @@ pub unsafe fn mdb_kkd_to_props(
                         (buffer as *mut c_char).add(pos + 6) as *mut c_char,
                         record_len - 6,
                     );
-                    result.push(props);
+                    // `props` is a `Box::into_raw`'d `mdb_alloc_props`; move the
+                    // value out and free the box allocation.
+                    result.push(*Box::from_raw(props));
                     //mdb_dump_props(props, stderr, 1);
                 }
             }

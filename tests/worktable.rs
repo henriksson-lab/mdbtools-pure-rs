@@ -11,6 +11,7 @@ use std::os::raw::{c_char, c_void};
 
 use mdbtools::libmdb::fakeglib::*;
 use mdbtools::libmdb::file::*;
+use mdbtools::libmdb::table::mdb_column;
 use mdbtools::libmdb::worktable::*;
 use mdbtools::mdbtools::*;
 
@@ -35,7 +36,7 @@ unsafe fn cstr(p: *const c_char) -> String {
 
 unsafe fn open_handle() -> *mut MdbHandle {
     let path = db_path_c();
-    let mdb = mdb_open(path.as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+    let mdb = mdb_open(path.to_bytes(), MdbFileFlags::MDB_NOFLAGS)
         .expect("mdb_open failed")
         .as_ptr();
     assert!(!mdb.is_null(), "mdb_open returned NULL");
@@ -51,7 +52,7 @@ fn test_create_temp_table_and_columns() {
         let mdb = open_handle();
 
         let name = CString::new("mytemp").unwrap();
-        let table = mdb_create_temp_table(mdb, name.as_ptr() as *mut c_char);
+        let table = mdb_create_temp_table(&mut *mdb, name.to_bytes());
         assert!(!table.is_null(), "mdb_create_temp_table returned NULL");
 
         // is_temp_table flag set, columns array allocated, no cols yet.
@@ -132,8 +133,8 @@ fn test_create_temp_table_and_columns() {
 
         // Inspect the *stored* copies (g_memdup'd into the columns array), which
         // is what the rest of the engine reads.
-        let stored0 = (&(*table).columns)[0];
-        let stored1 = (&(*table).columns)[1];
+        let stored0 = mdb_column(&(*table).columns, 0);
+        let stored1 = mdb_column(&(*table).columns, 1);
         assert!(!stored0.is_null() && !stored1.is_null());
 
         assert_eq!((*stored0).name_str(), "name");
@@ -169,7 +170,7 @@ fn test_temp_columns_end_fixed_offsets() {
     unsafe {
         let mdb = open_handle();
         let name = CString::new("fixedtemp").unwrap();
-        let table = mdb_create_temp_table(mdb, name.as_ptr() as *mut c_char);
+        let table = mdb_create_temp_table(&mut *mdb, name.to_bytes());
 
         // col0: fixed INT (size 2), col1: fixed LONGINT (size 4).
         let a = CString::new("a").unwrap();
@@ -187,8 +188,8 @@ fn test_temp_columns_end_fixed_offsets() {
 
         mdb_temp_columns_end(&mut *table);
 
-        let s0 = (&(*table).columns)[0];
-        let s1 = (&(*table).columns)[1];
+        let s0 = mdb_column(&(*table).columns, 0);
+        let s1 = mdb_column(&(*table).columns, 1);
         assert_eq!((*s0).col_size, 2);
         assert_eq!((*s1).col_size, 4);
         // start=0 for first fixed col, then start += 2 -> second offset == 2.
@@ -241,7 +242,7 @@ fn test_sql_list_tables() {
     unsafe {
         let sql = mdb_sql_init();
         assert!(!sql.is_null());
-        let h = mdb_sql_open(sql, db_path_c().as_ptr() as *mut c_char)
+        let h = mdb_sql_open(&mut *sql, db_path_c().as_ptr() as *mut c_char)
             .expect("mdb_sql_open failed")
             .as_ptr();
         assert!(!h.is_null(), "mdb_sql_open failed");
@@ -256,7 +257,7 @@ fn test_sql_list_tables() {
 
         // Single synthetic column named "Tables".
         assert_eq!((*sql).num_columns, 1, "LIST TABLES should yield one column");
-        let col0 = (&(*sql).columns)[0];
+        let col0 = &(&(*sql).columns)[0];
         assert_eq!(
             (*col0).name_string(),
             "Tables",
@@ -279,7 +280,7 @@ fn test_sql_list_tables() {
             "expected Customers in LIST TABLES output"
         );
 
-        mdb_sql_reset(sql);
+        mdb_sql_reset(&mut *sql);
         mdb_sql_exit(sql);
     }
 }
@@ -291,7 +292,7 @@ fn test_sql_describe_table() {
     unsafe {
         let sql = mdb_sql_init();
         assert!(!sql.is_null());
-        let h = mdb_sql_open(sql, db_path_c().as_ptr() as *mut c_char)
+        let h = mdb_sql_open(&mut *sql, db_path_c().as_ptr() as *mut c_char)
             .expect("mdb_sql_open failed")
             .as_ptr();
         assert!(!h.is_null(), "mdb_sql_open failed");
@@ -308,7 +309,7 @@ fn test_sql_describe_table() {
         assert_eq!((*sql).num_columns, 3, "DESCRIBE should yield 3 columns");
         let mut colnames = Vec::new();
         for j in 0..(*sql).num_columns {
-            let c = (&(*sql).columns)[j as usize];
+            let c = &(&(*sql).columns)[j as usize];
             colnames.push((*c).name_string());
         }
         eprintln!("DESCRIBE columns: {:?}", colnames);
@@ -337,7 +338,7 @@ fn test_sql_describe_table() {
             rows
         );
 
-        mdb_sql_reset(sql);
+        mdb_sql_reset(&mut *sql);
         mdb_sql_exit(sql);
     }
 }

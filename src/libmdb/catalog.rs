@@ -100,38 +100,31 @@ pub unsafe fn mdb_get_objtype_string(obj_type: i32) -> *const c_char {
 }
 
 /// void mdb_free_catalog(MdbHandle *mdb)
-pub unsafe fn mdb_free_catalog(mdb: *mut MdbHandle) {
-    if mdb.is_null() || (*mdb).catalog.is_empty() {
+pub unsafe fn mdb_free_catalog(mdb: &mut MdbHandle) {
+    if mdb.catalog.is_empty() {
         return;
     }
-    let mdb = &mut *mdb;
-    for &entry in &mdb.catalog {
-        if !entry.is_null() {
-            for &prop in &(*entry).props {
-                mdb_free_props(prop);
-            }
-            drop(Box::from_raw(entry));
+    for mut entry in mdb.catalog.drain(..) {
+        for prop in entry.props.drain(..) {
+            mdb_free_props(prop);
         }
+        // `entry: MdbCatalogEntry` drops here, freeing the entry value.
     }
-    mdb.catalog.clear();
 }
 
 /// Index a catalog entry list.
 #[inline]
-pub unsafe fn mdb_catalog_entry(cat: &[*mut MdbCatalogEntry], i: usize) -> *mut MdbCatalogEntry {
-    cat[i]
+pub unsafe fn mdb_catalog_entry(cat: &[MdbCatalogEntry], i: usize) -> *mut MdbCatalogEntry {
+    &cat[i] as *const MdbCatalogEntry as *mut MdbCatalogEntry
 }
 
 /// Read catalog entries for `objtype` into `mdb.catalog`.
-pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: i32) -> bool {
+pub unsafe fn mdb_read_catalog(mdb: &mut MdbHandle, objtype: i32) -> bool {
     let mut table: Option<NonNull<MdbTableDef>> = None;
     let mut msysobj = MdbCatalogEntry::default();
     let mut kkd_size_ole: i32 = 0;
 
-    if mdb.is_null() {
-        return false;
-    }
-    if !(*mdb).catalog.is_empty() {
+    if !mdb.catalog.is_empty() {
         mdb_free_catalog(mdb);
     }
     let bind_size;
@@ -166,7 +159,7 @@ pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: i32) -> bool {
     /* mdb_table_dump(&msysobj); */
 
     'cleanup: loop {
-        table = mdb_read_table(ptr::addr_of_mut!(msysobj));
+        table = mdb_read_table(&mut *(ptr::addr_of_mut!(msysobj)));
         let Some(table_ptr) = table else {
             let n = msysobj.name_str();
             eprintln!("Unable to read table {}", n);
@@ -237,9 +230,9 @@ pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: i32) -> bool {
             if objtype == MDB_ANY || type_ == objtype {
                 //fprintf(stderr, "obj_id: %10ld objtype: %-3d (0x%04x) obj_name: %s\n",
                 //	(atol(obj_id) & 0x00FFFFFF), type, type, obj_name);
-                let entry = Box::into_raw(Box::new(MdbCatalogEntry::default()));
+                let mut entry_val = MdbCatalogEntry::default();
                 {
-                    let e = &mut *entry;
+                    let e = &mut entry_val;
                     e.mdb = mdb;
                     let dst = &mut e.object_name[..];
                     copy_bytes_into(dst, nul_terminated_bytes(&obj_name));
@@ -247,17 +240,21 @@ pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: i32) -> bool {
                     e.table_pg = (c_atol_bytes(nul_terminated_bytes(&obj_id)) & 0x00FFFFFF) as u64;
                     e.flags = c_atol_bytes(nul_terminated_bytes(&obj_flags)) as i32;
                 }
-                {
+                // Push the value, then re-derive a raw pointer to it from the
+                // Vec for the `(*entry).props = …` write below (no further
+                // catalog push happens this iteration, so the address is stable).
+                let entry: *mut MdbCatalogEntry = {
                     let m = &mut *mdb;
                     m.num_catalog += 1;
-                    m.catalog.push(entry);
-                }
+                    m.catalog.push(entry_val);
+                    m.catalog.last_mut().unwrap() as *mut MdbCatalogEntry
+                };
                 if kkd_size_ole != 0 {
                     let mut kkd_len: usize = 0;
-                    let kkd = mdb_ole_read_full(mdb, col_props, ptr::addr_of_mut!(kkd_len));
+                    let kkd = mdb_ole_read_full(&mut *mdb, &mut *col_props, ptr::addr_of_mut!(kkd_len));
                     //mdb_buffer_dump(kkd, 0, kkd_len);
                     if !kkd.is_null() {
-                        (*entry).props = mdb_kkd_to_props(mdb, kkd, kkd_len);
+                        (*entry).props = mdb_kkd_to_props(&mut *mdb, kkd, kkd_len);
                         g_free(kkd);
                     }
                 }
@@ -278,7 +275,7 @@ pub unsafe fn mdb_read_catalog(mdb: *mut MdbHandle, objtype: i32) -> bool {
 
 /// Find a catalog entry by name.
 pub unsafe fn mdb_get_catalogentry_by_name(
-    mdb: *mut MdbHandle,
+    mdb: &mut MdbHandle,
     name: *const c_char,
 ) -> Option<NonNull<MdbCatalogEntry>> {
     let mdb_ref = &*mdb;
@@ -295,7 +292,7 @@ pub unsafe fn mdb_get_catalogentry_by_name(
 ///
 /// (The original C wrote unconditionally to `stdout`; the Rust port takes any
 ///  `std::io::Write` for testability.)
-pub unsafe fn mdb_dump_catalog(mdb: *mut MdbHandle, outfile: &mut dyn Write, obj_type: i32) {
+pub unsafe fn mdb_dump_catalog(mdb: &mut MdbHandle, outfile: &mut dyn Write, obj_type: i32) {
     mdb_read_catalog(mdb, obj_type);
     let mdb_ref = &*mdb;
     for i in 0..mdb_ref.num_catalog {

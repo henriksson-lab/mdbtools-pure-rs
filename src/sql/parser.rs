@@ -83,7 +83,7 @@ impl Parser {
     unsafe fn fail(&mut self) {
         if !self.error {
             self.error = true;
-            mdb_sql_reset(self.mdb);
+            mdb_sql_reset(&mut *self.mdb);
         }
     }
 
@@ -151,7 +151,7 @@ impl Parser {
                 if self.error {
                     return;
                 }
-                mdb_sql_select(self.mdb);
+                mdb_sql_select(&mut *self.mdb);
             }
             CONNECT => {
                 self.advance();
@@ -163,11 +163,11 @@ impl Parser {
                 if self.error {
                     return;
                 }
-                with_nul_mut(&db, |db| mdb_sql_open(self.mdb, db));
+                with_nul_mut(&db, |db| mdb_sql_open(&mut *self.mdb, db));
             }
             DISCONNECT => {
                 self.advance();
-                mdb_sql_close(self.mdb);
+                mdb_sql_close(&mut *self.mdb);
             }
             DESCRIBE => {
                 self.advance();
@@ -179,7 +179,7 @@ impl Parser {
                 if self.error {
                     return;
                 }
-                mdb_sql_describe_table(self.mdb);
+                mdb_sql_describe_table(&mut *self.mdb);
             }
             LIST => {
                 self.advance();
@@ -187,7 +187,7 @@ impl Parser {
                 if self.error {
                     return;
                 }
-                mdb_sql_listtables(self.mdb);
+                mdb_sql_listtables(&mut *self.mdb);
             }
             _ => {
                 self.fail();
@@ -274,9 +274,9 @@ impl Parser {
                 return;
             }
             if is_and {
-                mdb_sql_add_and(self.mdb);
+                mdb_sql_add_and(&mut *self.mdb);
             } else {
-                mdb_sql_add_or(self.mdb);
+                mdb_sql_add_or(&mut *self.mdb);
             }
         }
     }
@@ -292,7 +292,7 @@ impl Parser {
                 if self.error {
                     return;
                 }
-                mdb_sql_add_not(self.mdb);
+                mdb_sql_add_not(&mut *self.mdb);
             }
             OPENING => {
                 self.advance();
@@ -325,7 +325,7 @@ impl Parser {
                 if self.error {
                     return;
                 }
-                mdb_sql_add_sarg_bytes(self.mdb, &id.name, op, None);
+                mdb_sql_add_sarg_bytes(&mut *self.mdb, &id.name, op, None);
                 return;
             }
 
@@ -338,7 +338,7 @@ impl Parser {
             if self.error {
                 return;
             }
-            mdb_sql_add_sarg_bytes(self.mdb, &id.name, op, Some(&cst));
+            mdb_sql_add_sarg_bytes(&mut *self.mdb, &id.name, op, Some(&cst));
         } else if is_constant_start(self.tok) {
             // constant operator (identifier | constant)
             let c1 = self.constant();
@@ -360,14 +360,14 @@ impl Parser {
                     MDB_LTEQ => MDB_GTEQ,
                     other => other,
                 };
-                mdb_sql_add_sarg_bytes(self.mdb, &id.name, op, Some(&c1));
+                mdb_sql_add_sarg_bytes(&mut *self.mdb, &id.name, op, Some(&c1));
             } else {
                 // constant operator constant
                 let c2 = self.constant();
                 if self.error {
                     return;
                 }
-                mdb_sql_eval_expr_bytes(self.mdb, &c1, op, &c2);
+                mdb_sql_eval_expr_bytes(&mut *self.mdb, &c1, op, &c2);
             }
         } else {
             self.fail();
@@ -432,7 +432,7 @@ impl Parser {
                 if self.error {
                     return Vec::new();
                 }
-                mdb_sql_strptime_bytes(self.mdb, &c1, &c2).unwrap_or_default()
+                mdb_sql_strptime_bytes(&mut *self.mdb, &c1, &c2).unwrap_or_default()
             }
             NUMBER => {
                 let v = std::mem::take(&mut self.lval);
@@ -530,7 +530,7 @@ fn is_constant_start(tok: i32) -> bool {
 ///
 /// Entry point that drives the recursive-descent parser.  Returns 0 on
 /// success and 1 on a parse error, matching bison's convention.
-pub unsafe fn yyparse(mdb: *mut MdbSQL, lexer: Lexer) -> i32 {
+pub unsafe fn yyparse(mdb: &mut MdbSQL, lexer: Lexer) -> i32 {
     let mut parser = Parser::new(mdb, lexer);
     parser.stmt();
     if parser.error {

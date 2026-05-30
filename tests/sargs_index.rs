@@ -13,9 +13,9 @@ use mdbtools::mdbtools::*;
 use mdbtools::libmdb::catalog::mdb_read_catalog;
 use mdbtools::libmdb::data::{mdb_bind_column, mdb_fetch_row, mdb_rewind_table};
 use mdbtools::libmdb::file::{mdb_close, mdb_open};
-use mdbtools::libmdb::like::{mdb_ilike_cmp, mdb_like_cmp};
-use mdbtools::libmdb::sargs::{mdb_add_sarg_by_name, mdb_test_int, mdb_test_string};
-use mdbtools::libmdb::table::{mdb_read_columns, mdb_read_table_by_name};
+use mdbtools::libmdb::like::{mdb_ilike_cmp_bytes, mdb_like_cmp_bytes};
+use mdbtools::libmdb::sargs::{mdb_add_sarg_by_name_bytes, mdb_test_int, mdb_test_string_bytes};
+use mdbtools::libmdb::table::{mdb_column, mdb_read_columns, mdb_read_table_by_name};
 
 fn db_path() -> CString {
     CString::new(format!(
@@ -33,27 +33,13 @@ unsafe fn cstr(p: *const c_char) -> String {
     }
 }
 
-/// Run mdb_like_cmp with owned CStrings; returns true on match.
+/// Run mdb_like_cmp_bytes with byte slices; returns true on match.
 fn like(s: &str, pat: &str) -> bool {
-    let mut s = CString::new(s).unwrap().into_bytes_with_nul();
-    let mut pat = CString::new(pat).unwrap().into_bytes_with_nul();
-    unsafe {
-        mdb_like_cmp(
-            s.as_mut_ptr() as *mut c_char,
-            pat.as_mut_ptr() as *mut c_char,
-        ) != 0
-    }
+    mdb_like_cmp_bytes(s.as_bytes(), pat.as_bytes()) != 0
 }
 
 fn ilike(s: &str, pat: &str) -> bool {
-    let mut s = CString::new(s).unwrap().into_bytes_with_nul();
-    let mut pat = CString::new(pat).unwrap().into_bytes_with_nul();
-    unsafe {
-        mdb_ilike_cmp(
-            s.as_mut_ptr() as *mut c_char,
-            pat.as_mut_ptr() as *mut c_char,
-        ) != 0
-    }
+    mdb_ilike_cmp_bytes(s.as_bytes(), pat.as_bytes()) != 0
 }
 
 #[test]
@@ -129,63 +115,29 @@ fn test_sarg_string_ops() {
 
         // EQUAL
         let mut n = mk(MDB_EQUAL, "Germany");
-        assert_eq!(
-            mdb_test_string(&mut n, c"Germany".as_ptr() as *mut c_char),
-            1
-        );
-        assert_eq!(
-            mdb_test_string(&mut n, c"France".as_ptr() as *mut c_char),
-            0
-        );
+        assert_eq!(mdb_test_string_bytes(&mut n, b"Germany"), 1);
+        assert_eq!(mdb_test_string_bytes(&mut n, b"France"), 0);
 
         // NEQ
         let mut n = mk(MDB_NEQ, "Germany");
-        assert_eq!(
-            mdb_test_string(&mut n, c"France".as_ptr() as *mut c_char),
-            1
-        );
-        assert_eq!(
-            mdb_test_string(&mut n, c"Germany".as_ptr() as *mut c_char),
-            0
-        );
+        assert_eq!(mdb_test_string_bytes(&mut n, b"France"), 1);
+        assert_eq!(mdb_test_string_bytes(&mut n, b"Germany"), 0);
 
         // GT / LT.  Note mdb_test_string computes strcoll(node.value, s):
         //   GT returns 1 when rc<0, i.e. node.value < s  =>  "field s > node.value".
         // So sarg "GT 'M'" is satisfied by strings collating after "M".
         let mut n = mk(MDB_GT, "M");
-        assert_eq!(
-            mdb_test_string(&mut n, c"Norway".as_ptr() as *mut c_char),
-            1,
-            "Norway > M"
-        );
-        assert_eq!(
-            mdb_test_string(&mut n, c"Austria".as_ptr() as *mut c_char),
-            0,
-            "Austria !> M"
-        );
+        assert_eq!(mdb_test_string_bytes(&mut n, b"Norway"), 1, "Norway > M");
+        assert_eq!(mdb_test_string_bytes(&mut n, b"Austria"), 0, "Austria !> M");
 
         let mut n = mk(MDB_LT, "M");
-        assert_eq!(
-            mdb_test_string(&mut n, c"Austria".as_ptr() as *mut c_char),
-            1,
-            "Austria < M"
-        );
-        assert_eq!(
-            mdb_test_string(&mut n, c"Norway".as_ptr() as *mut c_char),
-            0,
-            "Norway !< M"
-        );
+        assert_eq!(mdb_test_string_bytes(&mut n, b"Austria"), 1, "Austria < M");
+        assert_eq!(mdb_test_string_bytes(&mut n, b"Norway"), 0, "Norway !< M");
 
         // LIKE
         let mut n = mk(MDB_LIKE, "Ger%");
-        assert_eq!(
-            mdb_test_string(&mut n, c"Germany".as_ptr() as *mut c_char),
-            1
-        );
-        assert_eq!(
-            mdb_test_string(&mut n, c"France".as_ptr() as *mut c_char),
-            0
-        );
+        assert_eq!(mdb_test_string_bytes(&mut n, b"Germany"), 1);
+        assert_eq!(mdb_test_string_bytes(&mut n, b"France"), 0);
     }
 }
 
@@ -233,7 +185,7 @@ fn test_sarg_int_ops() {
 unsafe fn find_col(table: *mut MdbTableDef, name: &str) -> *mut MdbColumn {
     let ncols = (*table).num_cols as usize;
     for i in 0..ncols {
-        let col = (&(*table).columns)[i];
+        let col = mdb_column(&(*table).columns, i);
         if (*col).name_str() == name {
             return col;
         }
@@ -248,14 +200,14 @@ unsafe fn find_col(table: *mut MdbTableDef, name: &str) -> *mut MdbColumn {
 #[test]
 fn test_sarg_filter_country_germany() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null());
-        let _ = mdb_read_catalog(mdb, MDB_TABLE);
+        let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
 
         let tname = CString::new("Customers").unwrap();
-        let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
+        let table = mdb_read_table_by_name(&mut *mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null());
@@ -275,7 +227,7 @@ fn test_sarg_filter_country_germany() {
         }
         sarg.value.s[germany.len()] = 0;
         let colname = CString::new("Country").unwrap();
-        let added = mdb_add_sarg_by_name(table, colname.as_ptr() as *mut c_char, &mut sarg);
+        let added = mdb_add_sarg_by_name_bytes(&mut *table, colname.to_bytes(), &mut sarg);
         assert_eq!(added, 1, "mdb_add_sarg_by_name should find the column");
         assert_eq!(
             (*country).num_sargs,
@@ -311,7 +263,7 @@ fn test_sarg_filter_country_germany() {
                 buf as *mut c_void,
                 &mut lens[i],
             );
-            let col = (&(*table).columns)[i];
+            let col = mdb_column(&(*table).columns, i);
             if (*col).name_str() == "Country" {
                 country_idx = i;
             }
@@ -353,14 +305,14 @@ fn test_sarg_filter_country_germany() {
 #[test]
 fn test_money_unitprice_stringifies() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null());
-        let _ = mdb_read_catalog(mdb, MDB_TABLE);
+        let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
 
         let tname = CString::new("Products").unwrap();
-        let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
+        let table = mdb_read_table_by_name(&mut *mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null());
@@ -370,7 +322,7 @@ fn test_money_unitprice_stringifies() {
         // locate the UnitPrice (money) column
         let mut price_idx = usize::MAX;
         for i in 0..ncols {
-            let col = (&(*table).columns)[i];
+            let col = mdb_column(&(*table).columns, i);
             if (*col).name_str() == "UnitPrice" {
                 assert_eq!(
                     (*col).col_type,

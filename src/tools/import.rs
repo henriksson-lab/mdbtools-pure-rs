@@ -151,7 +151,7 @@ pub fn run(args: Args) -> i32 {
             /*
              * all the prep work is done, let's add the row
              */
-            mdb_insert_row(table, num_fields, row_fields.as_mut_ptr());
+            mdb_insert_row(&mut *table, num_fields, row_fields.as_mut_ptr());
         }
 
         drop(in_reader);

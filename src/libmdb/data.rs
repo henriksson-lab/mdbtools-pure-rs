@@ -26,13 +26,13 @@ static noleap_cal: [i32; 13] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304
 static leap_cal: [i32; 13] = [0, 31, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335, 366];
 
 /// static const char boolean_false_number[] = "0";
-static boolean_false_number: &[u8] = b"0\0";
+static boolean_false_number: &[u8] = b"0";
 /// static const char boolean_true_number[] = "1";
-static boolean_true_number: &[u8] = b"1\0";
+static boolean_true_number: &[u8] = b"1";
 /// static const char boolean_false_word[] = "FALSE";
-static boolean_false_word: &[u8] = b"FALSE\0";
+static boolean_false_word: &[u8] = b"FALSE";
 /// static const char boolean_true_word[] = "TRUE";
-static boolean_true_word: &[u8] = b"TRUE\0";
+static boolean_true_word: &[u8] = b"TRUE";
 
 /// static void *reallocf(void *ptr, size_t len)
 unsafe fn reallocf(ptr: *mut c_void, len: usize) -> *mut c_void {
@@ -85,26 +85,14 @@ pub fn mdb_set_bind_size(mdb: &mut MdbHandle, bind_size: usize) {
     mdb.bind_size = bind_size;
 }
 
-/// void mdb_set_date_fmt(MdbHandle *mdb, const char *fmt)
-pub unsafe fn mdb_set_date_fmt(mdb: &mut MdbHandle, fmt: *const c_char) {
-    let dst = &mut mdb.date_fmt[..];
-    let src = if fmt.is_null() {
-        None
-    } else {
-        Some(c_str_bytes(fmt))
-    };
-    copy_cstr_into(dst, src);
+/// Set the date format (a byte string, copied into the handle's fixed buffer).
+pub fn mdb_set_date_fmt(mdb: &mut MdbHandle, fmt: &[u8]) {
+    copy_cstr_into(&mut mdb.date_fmt[..], Some(fmt));
 }
 
-/// void mdb_set_shortdate_fmt(MdbHandle *mdb, const char *fmt)
-pub unsafe fn mdb_set_shortdate_fmt(mdb: &mut MdbHandle, fmt: *const c_char) {
-    let dst = &mut mdb.shortdate_fmt[..];
-    let src = if fmt.is_null() {
-        None
-    } else {
-        Some(c_str_bytes(fmt))
-    };
-    copy_cstr_into(dst, src);
+/// Set the short-date format (a byte string, copied into the fixed buffer).
+pub fn mdb_set_shortdate_fmt(mdb: &mut MdbHandle, fmt: &[u8]) {
+    copy_cstr_into(&mut mdb.shortdate_fmt[..], Some(fmt));
 }
 
 /// void mdb_set_repid_fmt(MdbHandle *mdb, MdbUuidFormat format)
@@ -114,14 +102,14 @@ pub fn mdb_set_repid_fmt(mdb: &mut MdbHandle, format: MdbUuidFormat) {
 
 /// void mdb_set_boolean_fmt_numbers(MdbHandle *mdb)
 pub fn mdb_set_boolean_fmt_numbers(mdb: &mut MdbHandle) {
-    mdb.boolean_false_value = boolean_false_number.as_ptr().cast::<c_char>();
-    mdb.boolean_true_value = boolean_true_number.as_ptr().cast::<c_char>();
+    mdb.boolean_false_value = Some(boolean_false_number);
+    mdb.boolean_true_value = Some(boolean_true_number);
 }
 
 /// void mdb_set_boolean_fmt_words(MdbHandle *mdb)
 pub fn mdb_set_boolean_fmt_words(mdb: &mut MdbHandle) {
-    mdb.boolean_false_value = boolean_false_word.as_ptr().cast::<c_char>();
-    mdb.boolean_true_value = boolean_true_word.as_ptr().cast::<c_char>();
+    mdb.boolean_false_value = Some(boolean_false_word);
+    mdb.boolean_true_value = Some(boolean_true_word);
 }
 
 /// int mdb_bind_column(MdbTableDef *table, int col_num, void *bind_ptr, int *len_ptr)
@@ -287,12 +275,12 @@ pub unsafe fn mdb_is_null(null_mask: *mut u8, col_num: i32) -> i32 {
 unsafe fn mdb_xfer_bound_bool(mdb: &MdbHandle, col: &mut MdbColumn, value: i32) -> usize {
     col.cur_value_len = value;
     if !col.bind_ptr.is_null() {
-        let src_ptr = if value != 0 {
+        let src: &[u8] = if value != 0 {
             mdb.boolean_false_value
         } else {
             mdb.boolean_true_value
-        };
-        let src = c_str_bytes(src_ptr);
+        }
+        .unwrap_or(b"");
         let dst = std::slice::from_raw_parts_mut(col.bind_ptr as *mut u8, src.len() + 1);
         cstrcpy_into(dst, src);
     }
@@ -419,8 +407,8 @@ pub unsafe fn mdb_read_row(table: &mut MdbTableDef, row: u32) -> i32 {
 
     fields = g_new_array::<MdbField>(num_cols as usize);
 
-    num_fields = mdb_crack_row(table_ptr, row_start, row_size, fields);
-    if num_fields < 0 || mdb_test_sargs(table_ptr, fields, num_fields) == 0 {
+    num_fields = mdb_crack_row(&mut *table_ptr, row_start, row_size, fields);
+    if num_fields < 0 || mdb_test_sargs(&mut *table_ptr, fields, num_fields) == 0 {
         g_free(fields as *mut c_void);
         return 0;
     }
@@ -468,7 +456,7 @@ pub unsafe fn mdb_read_next_dpg(table: &mut MdbTableDef) -> i32 {
 
     // #ifndef SLOW_READ
     loop {
-        next_pg = mdb_map_find_next(mdb, table.usage_map, table.map_sz as u32, table.cur_phys_pg);
+        next_pg = mdb_map_find_next(&mut *mdb, table.usage_map, table.map_sz as u32, table.cur_phys_pg);
         if next_pg < 0 {
             break; /* unknow map type: goto fallback */
         }
@@ -479,7 +467,7 @@ pub unsafe fn mdb_read_next_dpg(table: &mut MdbTableDef) -> i32 {
             return 0; /* Infinite loop */
         }
 
-        if mdb_read_pg(mdb, next_pg as u64) == 0 {
+        if mdb_read_pg(&mut *mdb, next_pg as u64) == 0 {
             eprintln!("error: reading page {} failed.", next_pg);
             return 0;
         }
@@ -508,7 +496,7 @@ pub unsafe fn mdb_read_next_dpg(table: &mut MdbTableDef) -> i32 {
     loop {
         let cur = table.cur_phys_pg;
         table.cur_phys_pg += 1;
-        if mdb_read_pg(mdb, cur as u64) == 0 {
+        if mdb_read_pg(&mut *mdb, cur as u64) == 0 {
             return 0;
         }
         let pg_buf = (*mdb).pg_buf.as_mut_ptr() as *mut c_void;
@@ -575,9 +563,9 @@ pub unsafe fn mdb_fetch_row(table: &mut MdbTableDef) -> i32 {
             );
         } else if table.strategy == MdbStrategy::MDB_INDEX_SCAN {
             if mdb_index_find_next(
-                table.mdbidx,
-                table.scan_idx,
-                table.chain,
+                &mut *table.mdbidx,
+                &mut *table.scan_idx,
+                &mut *table.chain,
                 &mut pg,
                 &mut table.cur_row as *mut u32 as *mut u16,
             ) == 0
@@ -585,7 +573,7 @@ pub unsafe fn mdb_fetch_row(table: &mut MdbTableDef) -> i32 {
                 mdb_index_scan_free(table);
                 return 0;
             }
-            mdb_read_pg(mdb, pg as u64);
+            mdb_read_pg(&mut *mdb, pg as u64);
         } else {
             rows = mdb_get_int16(
                 (*mdb).pg_buf.as_mut_ptr() as *mut c_void,
@@ -655,8 +643,8 @@ pub fn mdb_is_fixed_col(col: &MdbColumn) -> i32 {
  */
 /// size_t mdb_ole_read_next(MdbHandle *mdb, MdbColumn *col, void *ole_ptr)
 pub unsafe fn mdb_ole_read_next(
-    mdb: *mut MdbHandle,
-    col: *mut MdbColumn,
+    mdb: &mut MdbHandle,
+    col: &mut MdbColumn,
     ole_ptr: *mut c_void,
 ) -> usize {
     let ole_len: u32;
@@ -713,8 +701,8 @@ pub unsafe fn mdb_ole_read_next(
 
 /// size_t mdb_ole_read(MdbHandle *mdb, MdbColumn *col, void *ole_ptr, size_t chunk_size)
 pub unsafe fn mdb_ole_read(
-    mdb: *mut MdbHandle,
-    col: *mut MdbColumn,
+    mdb: &mut MdbHandle,
+    col: &mut MdbColumn,
     ole_ptr: *mut c_void,
     chunk_size: usize,
 ) -> usize {
@@ -835,8 +823,8 @@ pub unsafe fn mdb_ole_read(
  */
 /// void *mdb_ole_read_full(MdbHandle *mdb, MdbColumn *col, size_t *size)
 pub unsafe fn mdb_ole_read_full(
-    mdb: *mut MdbHandle,
-    col: *mut MdbColumn,
+    mdb: &mut MdbHandle,
+    col: &mut MdbColumn,
     size: *mut usize,
 ) -> *mut c_void {
     let mut ole_ptr: [u8; MDB_MEMO_OVERHEAD as usize] = [0; MDB_MEMO_OVERHEAD as usize];
@@ -884,7 +872,7 @@ pub unsafe fn mdb_ole_read_full(
 
 /// static size_t mdb_copy_ole(MdbHandle *mdb, void *dest, int start, int size)
 /// (only compiled with MDB_COPY_OLE; kept for completeness)
-unsafe fn mdb_copy_ole(mdb: *mut MdbHandle, dest: *mut c_void, start: i32, size: i32) -> usize {
+unsafe fn mdb_copy_ole(mdb: &mut MdbHandle, dest: *mut c_void, start: i32, size: i32) -> usize {
     let ole_len: u32;
     let mut row_start: i32 = 0;
     let mut pg_row: i32;
@@ -981,7 +969,7 @@ unsafe fn mdb_copy_ole(mdb: *mut MdbHandle, dest: *mut c_void, start: i32, size:
 }
 
 /// static char *mdb_memo_to_string(MdbHandle *mdb, int start, int size)
-unsafe fn mdb_memo_to_string(mdb: *mut MdbHandle, start: i32, size: i32) -> *mut c_char {
+unsafe fn mdb_memo_to_string(mdb: &mut MdbHandle, start: i32, size: i32) -> *mut c_char {
     let memo_len: u32;
     let mut row_start: i32 = 0;
     let mut pg_row: i32;
@@ -1165,7 +1153,7 @@ pub unsafe fn mdb_date_to_tm(td: f64, t: *mut Tm) {
 
 /// static char *mdb_date_to_string(MdbHandle *mdb, const char *fmt, void *buf, int start)
 unsafe fn mdb_date_to_string(
-    mdb: *mut MdbHandle,
+    mdb: &mut MdbHandle,
     _fmt: *const c_char,
     buf: *mut c_void,
     start: i32,
@@ -1336,7 +1324,7 @@ pub unsafe fn mdb_uuid_to_string_fmt(
 
 /// char *mdb_col_to_string(MdbHandle *mdb, void *buf, int start, int datatype, int size)
 pub unsafe fn mdb_col_to_string(
-    mdb: *mut MdbHandle,
+    mdb: &mut MdbHandle,
     buf: *mut c_void,
     start: i32,
     datatype: i32,
@@ -1463,7 +1451,7 @@ pub(crate) unsafe fn take_cstr_to_vec(p: *mut c_char) -> Vec<u8> {
 /// Like `mdb_col_to_string`, but returns the formatted text as an owned Rust
 /// `String`. No `g_free` needed.
 pub unsafe fn mdb_col_string(
-    mdb: *mut MdbHandle,
+    mdb: &mut MdbHandle,
     buf: *mut c_void,
     start: i32,
     datatype: i32,

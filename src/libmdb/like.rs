@@ -29,17 +29,11 @@ unsafe fn cstr_bytes<'a>(p: *const c_char) -> &'a [u8] {
     c_str_bytes(p)
 }
 
-/// int mdb_like_cmp(char *s, char *r)
-///
-/// Tests the string @s to see if it matches the search pattern @r.  In the
-/// search pattern, a percent sign indicates matching on any number of
+/// Tests the byte string @s to see if it matches the search pattern @r.  In
+/// the search pattern, a percent sign indicates matching on any number of
 /// characters, and an underscore indicates matching any single character.
 ///
 /// Returns: 1 if the string matches, 0 if the string does not match.
-pub unsafe fn mdb_like_cmp(s: *mut c_char, r: *mut c_char) -> i32 {
-    mdb_like_cmp_bytes(cstr_bytes(s), cstr_bytes(r))
-}
-
 pub fn mdb_like_cmp_bytes(s: &[u8], r: &[u8]) -> i32 {
     unsafe {
         mdb_debug!(
@@ -103,16 +97,10 @@ pub fn mdb_like_cmp_bytes(s: &[u8], r: &[u8]) -> i32 {
     }
 }
 
-/// int mdb_ilike_cmp(char *s, char *r)
-///
-/// Tests the string @s to see if it matches the search pattern @r without
+/// Tests the byte string @s to see if it matches the search pattern @r without
 /// regard to case; this mimics the behavior of the Access LIKE operator.
 ///
 /// Returns: 1 if the string matches, 0 if the string does not match.
-pub unsafe fn mdb_ilike_cmp(s: *mut c_char, r: *mut c_char) -> i32 {
-    mdb_ilike_cmp_bytes(cstr_bytes(s), cstr_bytes(r))
-}
-
 pub fn mdb_ilike_cmp_bytes(s: &[u8], r: &[u8]) -> i32 {
     let s = s.to_ascii_lowercase();
     let r = r.to_ascii_lowercase();

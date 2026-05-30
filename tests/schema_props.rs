@@ -17,7 +17,7 @@ use mdbtools::libmdb::backend::{mdb_print_schema, mdb_set_default_backend};
 use mdbtools::libmdb::catalog::mdb_read_catalog;
 use mdbtools::libmdb::data::{mdb_bind_column, mdb_fetch_row, mdb_ole_read_full, mdb_rewind_table};
 use mdbtools::libmdb::file::{mdb_close, mdb_open};
-use mdbtools::libmdb::table::{mdb_read_columns, mdb_read_table_by_name};
+use mdbtools::libmdb::table::{mdb_column, mdb_read_columns, mdb_read_table_by_name};
 
 fn db_path() -> CString {
     CString::new(format!(
@@ -45,7 +45,7 @@ unsafe fn capture_schema(
     export_options: guint32,
 ) -> String {
     let mut buf: Vec<u8> = Vec::new();
-    let rc = mdb_print_schema(mdb, &mut buf, tabname, std::ptr::null_mut(), export_options);
+    let rc = mdb_print_schema(&mut *mdb, &mut buf, tabname, std::ptr::null_mut(), export_options);
     assert_eq!(rc, 1, "mdb_print_schema reported failure");
     String::from_utf8_lossy(&buf).into_owned()
 }
@@ -54,11 +54,11 @@ unsafe fn capture_schema(
 #[test]
 fn test_schema_whole_db_default_backend() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null());
-        let _ = mdb_read_catalog(mdb, MDB_TABLE);
+        let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
 
         let out = capture_schema(mdb, std::ptr::null_mut(), MDB_SHEXP_DEFAULT as guint32);
         eprintln!(
@@ -88,11 +88,11 @@ fn test_schema_whole_db_default_backend() {
 #[test]
 fn test_schema_single_table() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null());
-        let _ = mdb_read_catalog(mdb, MDB_TABLE);
+        let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
 
         let tab = CString::new("Customers").unwrap();
         let out = capture_schema(
@@ -122,11 +122,11 @@ fn test_schema_single_table() {
 fn test_schema_backends_differ() {
     unsafe {
         // access (default)
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null());
-        let _ = mdb_read_catalog(mdb, MDB_TABLE);
+        let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
         let tab = CString::new("Customers").unwrap();
         let access_out = capture_schema(
             mdb,
@@ -137,7 +137,7 @@ fn test_schema_backends_differ() {
         assert!(!access_out.trim().is_empty());
 
         // switch to postgres
-        let rc = mdb_set_default_backend(mdb, c"postgres".as_ptr() as *mut c_char);
+        let rc = mdb_set_default_backend(&mut *mdb, b"postgres");
         assert_eq!(rc, 1, "mdb_set_default_backend(postgres) failed");
         let pg_out = capture_schema(
             mdb,
@@ -160,11 +160,11 @@ fn test_schema_backends_differ() {
         mdb_close(mdb);
 
         // Bogus backend name must be rejected.
-        let mdb2 = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        let mdb2 = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed")
             .as_ptr();
         assert_eq!(
-            mdb_set_default_backend(mdb2, c"nonexistent".as_ptr() as *mut c_char),
+            mdb_set_default_backend(&mut *mdb2, b"nonexistent"),
             0,
             "unknown backend should return 0"
         );
@@ -177,14 +177,14 @@ fn test_schema_backends_differ() {
 #[test]
 fn test_ole_and_memo() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null());
-        let _ = mdb_read_catalog(mdb, MDB_TABLE);
+        let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
 
         let tname = CString::new("Employees").unwrap();
-        let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
+        let table = mdb_read_table_by_name(&mut *mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null(), "Employees table not found");
@@ -197,7 +197,7 @@ fn test_ole_and_memo() {
         let mut photo_idx: Option<usize> = None;
         let mut col_ptrs: Vec<*mut MdbColumn> = Vec::with_capacity(ncols);
         for i in 0..ncols {
-            let col = cols[i];
+            let col = mdb_column(cols, i);
             col_ptrs.push(col);
             let name = (*col).name_str().into_owned();
             let ctype = (*col).col_type;
@@ -251,7 +251,7 @@ fn test_ole_and_memo() {
         // mdb_ole_read_full reads from col->bind_ptr; the bound buffer carries the
         // OLE descriptor after fetch.
         let mut size: usize = 0;
-        let blob = mdb_ole_read_full(mdb, photo_col, &mut size);
+        let blob = mdb_ole_read_full(&mut *mdb, &mut *photo_col, &mut size);
         eprintln!("Employees row0 Photo OLE size = {size}");
         // NOTE: kept lenient on exact size, but the Northwind Photo OLE objects are
         // bitmap blobs and should be substantial.
@@ -270,14 +270,14 @@ fn test_ole_and_memo() {
 #[test]
 fn test_table_props_lenient() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null());
-        let _ = mdb_read_catalog(mdb, MDB_TABLE);
+        let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
 
         let tname = CString::new("Employees").unwrap();
-        let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
+        let table = mdb_read_table_by_name(&mut *mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null());
@@ -289,7 +289,10 @@ fn test_table_props_lenient() {
             // NOTE: props absent for this table/format; nothing to assert.
             eprintln!("Employees: table->props is NULL (no properties)");
         } else {
-            let name = cstr((*p).name);
+            let name = (*p)
+                .name
+                .as_deref()
+                .map_or(String::new(), |n| String::from_utf8_lossy(n).into_owned());
             // The property hash is now an owned `HashMap`.
             let hsize = (&(*p).hash).len();
             eprintln!("Employees: prop group `{name}`, {hsize} hash entries");

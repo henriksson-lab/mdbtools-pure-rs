@@ -66,13 +66,13 @@ fn db_path() -> CString {
 
 /// Open nwind, read the named table (after populating the catalog) and its columns.
 unsafe fn open_table(name: &str) -> (*mut MdbHandle, *mut MdbTableDef) {
-    let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+    let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
         .expect("mdb_open failed")
         .as_ptr();
     assert!(!mdb.is_null(), "mdb_open returned NULL");
-    let _ = mdb_read_catalog(mdb, MDB_TABLE);
+    let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
     let tname = CString::new(name).unwrap();
-    let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
+    let table = mdb_read_table_by_name(&mut *(mdb), tname.as_ptr() as *mut c_char, MDB_TABLE)
         .expect("table not found")
         .as_ptr();
     assert!(
@@ -195,7 +195,7 @@ fn test_stats_counts_page_reads() {
 fn test_dump_stats_without_collection_is_noop() {
     let _io = io_guard();
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null());
@@ -238,7 +238,7 @@ fn test_free_map_walk() {
         let mut pages: Vec<gint32> = Vec::new();
         let mut iters = 0;
         loop {
-            pgnum = mdb_map_find_next(mdb, map, map_sz as c_uint, pgnum as guint32);
+            pgnum = mdb_map_find_next(&mut *(mdb), map, map_sz as c_uint, pgnum as guint32);
             iters += 1;
             // mdb_map_find_next returns 0 on EOF, -1 on error, else a page number.
             if pgnum <= 0 {
@@ -298,7 +298,7 @@ fn test_pg_get_freespace_sane() {
         assert!(first_dpg > 0, "first_data_pg not set");
 
         // Load the first data page into pg_buf, then query its free space.
-        let got = mdb_read_pg(mdb, first_dpg as std::os::raw::c_ulong);
+        let got = mdb_read_pg(&mut *(mdb), first_dpg as std::os::raw::c_ulong);
         assert_eq!(got, pg_size as isize, "did not read a full data page");
 
         let free = mdb_pg_get_freespace(&mut *mdb);

@@ -60,9 +60,9 @@ pub fn run(args: Args) -> i32 {
         if let Some(table_owner) = db.read_table(&args.table) {
             let table = table_owner.as_raw();
             mdb_read_indices(&mut *table);
-            for idx in table_indices(table) {
+            for idx in table_indices(&*table) {
                 if (*idx).name() == idxname.as_c_str() {
-                    walk_index(mdb, idx);
+                    walk_index(&mut *mdb, &mut *idx);
                 }
             }
         } else {
@@ -74,14 +74,19 @@ pub fn run(args: Args) -> i32 {
     }
 }
 
-unsafe fn table_indices(table: *mut MdbTableDef) -> std::vec::IntoIter<*mut MdbIndex> {
-    (&(*table).indices).to_vec().into_iter()
+unsafe fn table_indices(table: &MdbTableDef) -> std::vec::IntoIter<*mut MdbIndex> {
+    (*table)
+        .indices
+        .iter()
+        .map(|idx| idx as *const MdbIndex as *mut MdbIndex)
+        .collect::<Vec<_>>()
+        .into_iter()
 }
 
-unsafe fn table_column(table: *mut MdbTableDef, one_based_idx: usize) -> Option<*mut MdbColumn> {
+unsafe fn table_column(table: &MdbTableDef, one_based_idx: usize) -> Option<*mut MdbColumn> {
     (&(*table).columns)
         .iter()
-        .copied()
+        .map(|b| b.as_ref() as *const MdbColumn as *mut MdbColumn)
         .nth(one_based_idx.checked_sub(1)?)
 }
 
@@ -99,7 +104,7 @@ pub fn page_name(page_type: i32) -> &'static str {
 }
 
 /// void check_row(MdbHandle *mdb, MdbIndex *idx, guint32 pg, int row)
-pub unsafe fn check_row(mdb: *mut MdbHandle, idx: *mut MdbIndex, pg: u32, row: i32) {
+pub unsafe fn check_row(mdb: &mut MdbHandle, idx: &mut MdbIndex, pg: u32, row: i32) {
     let mut fields: [MdbField; 256] = std::array::from_fn(|_| MdbField::default());
     let mut row_start: i32 = 0;
     let mut row_size: usize = 0;
@@ -107,7 +112,7 @@ pub unsafe fn check_row(mdb: *mut MdbHandle, idx: *mut MdbIndex, pg: u32, row: i
     let mut key: [u8; 256] = [0; 256];
     let table: *mut MdbTableDef = (*idx).table;
 
-    mdb_read_pg(mdb, pg as u64);
+    mdb_read_pg(&mut *mdb, pg as u64);
     mdb_find_row(&mut *mdb, row, &mut row_start, &mut row_size);
 
     // NOTE: upstream prindex.c passes `row_start + row_size - 1` here, but
@@ -115,17 +120,17 @@ pub unsafe fn check_row(mdb: *mut MdbHandle, idx: *mut MdbIndex, pg: u32, row: i
     // every other caller, e.g. data.c's mdb_read_row, uses it). The upstream
     // form double-counts row_start and yields a bogus row_end, reading past the
     // row (UB in C; a crash here). Pass the actual row size. (Fix preserved.)
-    let num_fields = mdb_crack_row(table, row_start, row_size, fields.as_mut_ptr()) as u32;
+    let num_fields = mdb_crack_row(&mut *table, row_start, row_size, fields.as_mut_ptr()) as u32;
     let num_keys = (*idx).num_keys;
     for i in 0..num_keys {
         let key_col = (*idx).key_col_num[i as usize];
-        let Some(col) = table_column(table, key_col as usize) else {
+        let Some(col) = table_column(&*table, key_col as usize) else {
             eprintln!("ERROR Lost column {}", key_col as i32);
             continue;
         };
         let col_ref: &MdbColumn = &*col;
         if col_ref.col_type == MDB_TEXT {
-            mdb_index_hash_text(mdb, buf.as_mut_ptr(), key.as_mut_ptr());
+            mdb_index_hash_text(&mut *mdb, buf.as_mut_ptr(), key.as_mut_ptr());
         }
         let elem = (0..num_fields).find(|&j| fields[j as usize].colnum + 1 == key_col as i32);
         let elem = match elem {
@@ -167,7 +172,7 @@ pub unsafe fn check_row(mdb: *mut MdbHandle, idx: *mut MdbIndex, pg: u32, row: i
 }
 
 /// void walk_index(MdbHandle *mdb, MdbIndex *idx)
-pub unsafe fn walk_index(mdb: *mut MdbHandle, idx: *mut MdbIndex) {
+pub unsafe fn walk_index(mdb: &mut MdbHandle, idx: &mut MdbIndex) {
     let mut pg: u32 = 0;
     let mut row: u16 = 0;
     let mut chain = MdbIndexChain::default();
@@ -190,13 +195,13 @@ pub unsafe fn walk_index(mdb: *mut MdbHandle, idx: *mut MdbIndex) {
     println!("root page {}", first_pg as u64);
     /* clone the handle to search the index, and use the original to read
      * the data */
-    let idx_db = Db::from_raw(mdb_clone_handle(mdb));
+    let idx_db = Db::from_raw(mdb_clone_handle(&*mdb));
     let mdbidx = idx_db.as_raw();
-    mdb_read_pg(mdbidx, first_pg as u64);
+    mdb_read_pg(&mut *mdbidx, first_pg as u64);
     //printf("page type %02x %s\n", mdbidx->pg_buf[0], page_name(mdbidx->pg_buf[0]));
-    while mdb_index_find_next(mdbidx, idx, &mut chain, &mut pg, &mut row) != 0 {
+    while mdb_index_find_next(&mut *mdbidx, &mut *idx, &mut chain, &mut pg, &mut row) != 0 {
         // C: printf("row = %d pg = %lu\n", row, (unsigned long)pg);
         println!("row = {} pg = {}", row as i32, pg as u64);
-        check_row(mdb, idx, pg, row as i32);
+        check_row(&mut *mdb, &mut *idx, pg, row as i32);
     }
 }

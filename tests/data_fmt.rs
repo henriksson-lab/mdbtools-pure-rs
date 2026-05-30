@@ -38,9 +38,9 @@ unsafe fn cstr(p: *const c_char) -> String {
 
 /// Open nwind, populate catalog, and return a table read by name with columns loaded.
 unsafe fn open_table(mdb: *mut MdbHandle, name: &str) -> *mut MdbTableDef {
-    let _ = mdb_read_catalog(mdb, MDB_TABLE);
+    let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
     let tname = CString::new(name).unwrap();
-    let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
+    let table = mdb_read_table_by_name(&mut *(mdb), tname.as_ptr() as *mut c_char, MDB_TABLE)
         .expect("table not found")
         .as_ptr();
     assert!(!table.is_null(), "table `{name}` not found");
@@ -52,7 +52,7 @@ unsafe fn open_table(mdb: *mut MdbHandle, name: &str) -> *mut MdbTableDef {
 }
 
 unsafe fn col_at(table: *mut MdbTableDef, i: usize) -> *mut MdbColumn {
-    (&(*table).columns)[i]
+    mdb_column(&(*table).columns, i)
 }
 
 /// Find a column index by name.
@@ -135,7 +135,7 @@ fn test_col_size_helpers() {
         }
 
         // Cross-check against real Orders columns where we know the type.
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null());
@@ -180,7 +180,7 @@ fn test_col_size_helpers() {
 fn test_datetime_custom_format() {
     unsafe {
         // --- default format pass ---
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null());
@@ -210,11 +210,11 @@ fn test_datetime_custom_format() {
         mdb_close(mdb);
 
         // --- custom %Y-%m-%d pass on a fresh handle ---
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null());
-        mdb_set_date_fmt(&mut *mdb, c"%Y-%m-%d".as_ptr());
+        mdb_set_date_fmt(&mut *mdb, b"%Y-%m-%d");
         let table = open_table(mdb, "Orders");
         let od = col_index(table, "OrderDate").unwrap();
         mdb_rewind_table(&mut *table);
@@ -270,7 +270,7 @@ fn test_datetime_custom_format() {
 fn test_boolean_format() {
     unsafe {
         // Collect WORD renderings.
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null());
@@ -307,7 +307,7 @@ fn test_boolean_format() {
         }
 
         // Collect NUMBER renderings on a fresh handle.
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null());
@@ -360,7 +360,7 @@ fn test_boolean_format() {
 fn test_ole_chunked_equals_full() {
     unsafe {
         // ---- full read ----
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null());
@@ -374,7 +374,7 @@ fn test_ole_chunked_equals_full() {
         let photo_col = col_at(table, pi);
 
         let mut full_size: usize = 0;
-        let full_ptr = mdb_ole_read_full(mdb, photo_col, &mut full_size);
+        let full_ptr = mdb_ole_read_full(&mut *(mdb), &mut *(photo_col), &mut full_size);
         assert!(!full_ptr.is_null(), "mdb_ole_read_full returned NULL");
         assert!(
             full_size > 1000,
@@ -387,7 +387,7 @@ fn test_ole_chunked_equals_full() {
         mdb_close(mdb);
 
         // ---- chunked read on a fresh handle / fresh fetch ----
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null());
@@ -411,13 +411,13 @@ fn test_ole_chunked_equals_full() {
         const CHUNK: usize = 2048;
         let mut chunked: Vec<u8> = Vec::with_capacity(full_size);
 
-        let mut len = mdb_ole_read(mdb, photo_col, ole_ptr.as_mut_ptr() as *mut c_void, CHUNK);
+        let mut len = mdb_ole_read(&mut *(mdb), &mut *(photo_col), ole_ptr.as_mut_ptr() as *mut c_void, CHUNK);
         chunked.extend_from_slice(std::slice::from_raw_parts(
             (*photo_col).bind_ptr as *const u8,
             len,
         ));
         loop {
-            len = mdb_ole_read_next(mdb, photo_col, ole_ptr.as_mut_ptr() as *mut c_void);
+            len = mdb_ole_read_next(&mut *(mdb), &mut *(photo_col), ole_ptr.as_mut_ptr() as *mut c_void);
             if len == 0 {
                 break;
             }
@@ -449,7 +449,7 @@ fn test_ole_chunked_equals_full() {
 #[test]
 fn test_find_pg_row_in_page() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null());

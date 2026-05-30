@@ -265,17 +265,21 @@ pub struct MdbHandle {
     pub date_fmt: [u8; 64],
     pub shortdate_fmt: [u8; 64],
     pub repid_fmt: MdbUuidFormat,
-    pub boolean_false_value: *const c_char,
-    pub boolean_true_value: *const c_char,
+    /// Boolean display strings. Point at `'static` byte slices chosen by
+    /// `mdb_set_boolean_fmt_*` (no heap; codepage-agnostic bytes).
+    pub boolean_false_value: Option<&'static [u8]>,
+    pub boolean_true_value: Option<&'static [u8]>,
     pub num_catalog: u32,
 
     // Non-cloneable fields start here
-    /// Catalog entries. Container owned by this struct (so `MdbHandle` must be
-    /// `Box`-allocated); each element is a `Box`-allocated `MdbCatalogEntry`
-    /// freed via `Box::from_raw` in `mdb_free_catalog`.
-    pub catalog: Vec<*mut MdbCatalogEntry>,
+    /// Catalog entries. Owned `MdbCatalogEntry` values (RAII). Frozen-after-
+    /// build: built in one pass by `mdb_read_catalog`, never regrown while a
+    /// `MdbTableDef.entry` alias is live, so plain `Vec<T>` is sound. `entry`
+    /// aliases an element read-only and never outlives the catalog.
+    pub catalog: Vec<MdbCatalogEntry>,
     pub default_backend: *mut MdbBackend,
-    pub backend_name: *mut c_char,
+    /// Active backend name as owned bytes (set by `mdb_set_default_backend`).
+    pub backend_name: Vec<u8>,
     pub relationships_table: *mut MdbTableDef,
     pub relationships_values: [*mut c_char; 5],
     pub stats: *mut MdbStatistics,
@@ -304,12 +308,12 @@ impl Default for MdbHandle {
             date_fmt: [0; 64],
             shortdate_fmt: [0; 64],
             repid_fmt: MdbUuidFormat::default(),
-            boolean_false_value: std::ptr::null(),
-            boolean_true_value: std::ptr::null(),
+            boolean_false_value: None,
+            boolean_true_value: None,
             num_catalog: 0,
             catalog: Vec::new(),
             default_backend: std::ptr::null_mut(),
-            backend_name: std::ptr::null_mut(),
+            backend_name: Vec::new(),
             relationships_table: std::ptr::null_mut(),
             relationships_values: [std::ptr::null_mut(); 5],
             stats: std::ptr::null_mut(),
@@ -326,10 +330,12 @@ pub struct MdbCatalogEntry {
     pub object_name: [u8; MDB_MAX_OBJ_NAME + 1],
     pub object_type: i32,
     pub table_pg: u64, /* misnomer since object may not be a table */
-    /// Property blocks for this catalog object. Container owned; elements are
-    /// `g_new0`-allocated `MdbProperties` raw pointers freed via
-    /// `mdb_free_props`. Requires `MdbCatalogEntry` to be `Box`-allocated.
-    pub props: Vec<*mut MdbProperties>,
+    /// Property blocks for this catalog object. Owned `MdbProperties` values
+    /// (RAII). Assigned whole-Vec once (`mdb_kkd_to_props`), never appended, so
+    /// plain `Vec<T>` is sound. Aliased read-only via the scalar
+    /// `MdbTableDef.props`/`MdbColumn.props` raw pointers (re-derived from an
+    /// element; never outlive the owning entry).
+    pub props: Vec<MdbProperties>,
     pub flags: i32,
 }
 
@@ -363,7 +369,9 @@ impl Clone for MdbCatalogEntry {
 
 #[repr(C)]
 pub struct MdbProperties {
-    pub name: *mut c_char,
+    /// Property-block name (raw bytes, no trailing NUL), or `None`. Owned —
+    /// freed when the struct drops. No UTF-8 assumption.
+    pub name: Option<Vec<u8>>,
     /// Property name → value, both raw bytes. Keys carry no trailing NUL;
     /// values DO (so `lookup(...).as_ptr() as *const c_char` stays valid for
     /// the C-string consumers). No UTF-8 assumption.
@@ -373,7 +381,7 @@ pub struct MdbProperties {
 impl Default for MdbProperties {
     fn default() -> Self {
         Self {
-            name: std::ptr::null_mut(),
+            name: None,
             hash: HashMap::new(),
         }
     }
@@ -404,11 +412,11 @@ pub struct MdbColumn {
     /// Column properties (currently unused by the read path; kept for parity).
     pub properties: HashMap<Vec<u8>, *mut c_void>,
     pub num_sargs: u32,
-    /// Query sargs for this column. Container owned; elements are `g_malloc`'d
-    /// `MdbSarg` raw pointers freed in `mdb_free_columns`. Requires `MdbColumn`
-    /// to be `Box`-allocated (never `g_new0`/`zeroed`).
-    pub sargs: Vec<*mut MdbSarg>,
-    pub idx_sarg_cache: Vec<*mut MdbSarg>,
+    /// Query sargs for this column. Owned `MdbSarg` values (RAII). These Vecs
+    /// are frozen-after-build (all pushes precede any element alias), so plain
+    /// `Vec<T>` is sound — no stable-address `Box` needed.
+    pub sargs: Vec<MdbSarg>,
+    pub idx_sarg_cache: Vec<MdbSarg>,
     pub is_fixed: u8,
     pub query_order: i32,
     /// current column order, does not include deletes
@@ -573,18 +581,20 @@ pub struct MdbTableDef {
     pub entry: *mut MdbCatalogEntry,
     pub name: [u8; MDB_MAX_OBJ_NAME + 1],
     pub num_cols: u32,
-    /// Column list. The `Vec` (the container) is owned by this struct; each
-    /// element is still a `g_malloc`-allocated `MdbColumn` freed in
-    /// `mdb_free_columns`. (`Vec<*mut _>` keeps element addresses stable across
-    /// growth, so raw `*mut MdbColumn` borrows elsewhere stay valid.)
-    pub columns: Vec<*mut MdbColumn>,
+    /// Column list. Owned `Box<MdbColumn>` elements (RAII — freed when the Vec
+    /// drops). `Box` keeps each element at a stable heap address, so the raw
+    /// `*mut MdbColumn` aliases handed out by `mdb_column` stay valid across
+    /// `Vec` growth.
+    pub columns: Vec<Box<MdbColumn>>,
     pub num_rows: u32,
     pub index_start: i32,
     pub num_real_idxs: u32,
     pub num_idxs: u32,
-    /// Index list. Container owned by this struct; elements are still
-    /// `g_new0`-allocated `MdbIndex` raw pointers freed in `mdb_free_indices`.
-    pub indices: Vec<*mut MdbIndex>,
+    /// Index list. Owned `MdbIndex` values (RAII). Frozen-after-build: the sole
+    /// push loop finishes before any `mdb_index`/`scan_idx` alias is taken, and
+    /// the Vec is never regrown, so plain `Vec<T>` is sound. `scan_idx` aliases
+    /// an element read-only and never outlives the table.
+    pub indices: Vec<MdbIndex>,
     pub first_data_pg: u32,
     pub cur_pg_num: u32,
     pub cur_phys_pg: u32,

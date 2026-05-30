@@ -129,12 +129,11 @@ pub fn run(args: Args) -> i32 {
         let mut query_name_cs: Option<CString> = None;
         let bind_size: usize = QUERY_BIND_SIZE;
 
-        // -d delimiter (keep a CString alive for the raw pointer)
+        // -d delimiter
         let delimiter_cs = args
             .delimiter
             .as_ref()
             .map(|d| CString::new(d.as_str()).unwrap());
-        let delimiter = cstring_ptr_or_null(&delimiter_cs);
 
         let mut fields = QueryFields::new(bind_size);
         let mut sql = SqlParts::new(bind_size);
@@ -199,7 +198,7 @@ pub fn run(args: Args) -> i32 {
         };
 
         if list_only != 0 {
-            list_queries(&catalog, line_break, delimiter);
+            list_queries(&catalog, line_break, delimiter_cs.as_ref().map(|s| s.to_bytes()));
         } else {
             let query_name = query_name_cs.as_ref().unwrap().as_c_str();
             /* let's get the entry for the user specified query */
@@ -219,7 +218,7 @@ pub fn run(args: Args) -> i32 {
             drop(catalog);
 
             /* Let's get the id for the query */
-            let Some(query_id) = mdb_get_query_id(&mut db, query_object_name.as_ptr()) else {
+            let Some(query_id) = mdb_get_query_id(&mut db, query_object_name.to_bytes()) else {
                 return 0;
             };
 
@@ -320,7 +319,7 @@ pub fn run(args: Args) -> i32 {
 }
 
 /// void mdb_list_queries(MdbHandle *mdb, int line_break, char *delimiter)
-unsafe fn list_queries(catalog: &Catalog<'_>, line_break: i32, delimiter: *mut c_char) {
+unsafe fn list_queries(catalog: &Catalog<'_>, line_break: i32, delimiter: Option<&[u8]>) {
     for entry in catalog
         .iter()
         .filter(|entry| entry.object_type() == MDB_QUERY)
@@ -328,8 +327,8 @@ unsafe fn list_queries(catalog: &Catalog<'_>, line_break: i32, delimiter: *mut c
         let name = entry.name();
         if line_break != 0 {
             println!("{}", name);
-        } else if !delimiter.is_null() {
-            let d = String::from_utf8_lossy(c_str_bytes(delimiter));
+        } else if let Some(delim) = delimiter {
+            let d = String::from_utf8_lossy(delim);
             print!("{}{}", name, d);
         } else {
             print!("{} ", name);
@@ -341,7 +340,7 @@ unsafe fn list_queries(catalog: &Catalog<'_>, line_break: i32, delimiter: *mut c
 }
 
 /// char * mdb_get_query_id(MdbHandle *mdb, char *query)
-unsafe fn mdb_get_query_id(db: &mut Db, query: *const c_char) -> Option<CString> {
+unsafe fn mdb_get_query_id(db: &mut Db, query: &[u8]) -> Option<CString> {
     let mdb = db.as_raw();
     let bind_size = (*mdb).bind_size;
     let mut id = RawBuffer::new(bind_size);
@@ -357,7 +356,7 @@ unsafe fn mdb_get_query_id(db: &mut Db, query: *const c_char) -> Option<CString>
     mdb_rewind_table(&mut *table);
 
     while mdb_fetch_row(&mut *table) != 0 {
-        if c_str_bytes(query) == c_str_bytes(name.as_c_char()) {
+        if query == c_str_bytes(name.as_c_char()) {
             result = Some(std::ffi::CString::new(c_str_bytes(id.as_c_char())).unwrap());
             break;
         }

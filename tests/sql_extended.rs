@@ -58,13 +58,13 @@ unsafe fn run_query(sql: *mut MdbSQL, query: &str) -> (Vec<String>, Vec<Vec<Stri
     let ncols = (*sql).num_columns;
     let mut names = Vec::new();
     for j in 0..ncols {
-        let col = (&(*sql).columns)[j as usize];
+        let col = &(&(*sql).columns)[j as usize];
         names.push((*col).name_string());
     }
 
     let mut rows = Vec::new();
     let cur_table = (*sql).cur_table.expect("cur_table").as_ptr();
-    while mdb_sql_fetch_row(sql, cur_table) != 0 {
+    while mdb_sql_fetch_row(&mut *sql, &mut *cur_table) != 0 {
         let mut row = Vec::new();
         for j in 0..ncols {
             let buf = (&(*sql).bound_values)[j as usize];
@@ -75,7 +75,7 @@ unsafe fn run_query(sql: *mut MdbSQL, query: &str) -> (Vec<String>, Vec<Vec<Stri
             break;
         }
     }
-    mdb_sql_reset(sql);
+    mdb_sql_reset(&mut *sql);
     (names, rows)
 }
 
@@ -92,13 +92,13 @@ unsafe fn assert_query_fails(sql: *mut MdbSQL, query: &str) {
         0,
         "error flag should be set for `{query}`"
     );
-    mdb_sql_reset(sql);
+    mdb_sql_reset(&mut *sql);
 }
 
 unsafe fn open() -> *mut MdbSQL {
     let sql = mdb_sql_init();
     assert!(!sql.is_null());
-    let h = mdb_sql_open(sql, db_path_c().as_ptr() as *mut c_char)
+    let h = mdb_sql_open(&mut *sql, db_path_c().as_ptr() as *mut c_char)
         .expect("mdb_sql_open failed")
         .as_ptr();
     assert!(!h.is_null(), "mdb_sql_open failed");
@@ -178,7 +178,7 @@ fn test_top_and_limit_conflict_reports_error() {
             msg.contains("TOP and LIMIT"),
             "unexpected error message: `{msg}`"
         );
-        mdb_sql_reset(sql);
+        mdb_sql_reset(&mut *sql);
         mdb_sql_exit(sql);
     }
 }
@@ -637,7 +637,7 @@ fn test_malformed_queries_fail() {
         let res = mdb_sql_run_query(sql, q.as_ptr());
         assert!(res.is_none(), "selecting a nonexistent column should fail");
         assert_ne!(mdb_sql_has_error(&*sql), 0);
-        mdb_sql_reset(sql);
+        mdb_sql_reset(&mut *sql);
         mdb_sql_exit(sql);
     }
 }

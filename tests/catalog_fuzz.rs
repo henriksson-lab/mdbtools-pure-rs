@@ -87,14 +87,14 @@ fn test_objtype_strings() {
 #[test]
 fn test_read_catalog_any_vs_tables() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null(), "mdb_open returned NULL");
 
         // --- MDB_ANY: all objects ---
         assert!(
-            mdb_read_catalog(mdb, MDB_ANY),
+            mdb_read_catalog(&mut *(mdb), MDB_ANY),
             "mdb_read_catalog(MDB_ANY) returned NULL"
         );
         let catalog = &(*mdb).catalog;
@@ -109,7 +109,7 @@ fn test_read_catalog_any_vs_tables() {
         let mut counts: BTreeMap<c_int, usize> = BTreeMap::new();
         let mut any_names_by_type: BTreeMap<c_int, Vec<String>> = BTreeMap::new();
         for i in 0..any_len {
-            let entry = catalog[i];
+            let entry = &catalog[i] as *const MdbCatalogEntry as *mut MdbCatalogEntry;
             let ot = (*entry).object_type;
             *counts.entry(ot).or_insert(0) += 1;
             any_names_by_type
@@ -154,14 +154,14 @@ fn test_read_catalog_any_vs_tables() {
             .unwrap_or_default();
 
         assert!(
-            mdb_read_catalog(mdb, MDB_TABLE),
+            mdb_read_catalog(&mut *(mdb), MDB_TABLE),
             "mdb_read_catalog(MDB_TABLE) returned NULL"
         );
         let tcatalog = &(*mdb).catalog;
         let tlen = (&(*mdb).catalog).len();
         let mut table_names = Vec::new();
         for i in 0..tlen {
-            let entry = tcatalog[i];
+            let entry = &tcatalog[i] as *const MdbCatalogEntry as *mut MdbCatalogEntry;
             assert_eq!(
                 (*entry).object_type,
                 MDB_TABLE,
@@ -208,7 +208,7 @@ fn test_read_catalog_any_vs_tables() {
 #[test]
 fn test_get_catalogentry_by_name() {
     unsafe {
-        let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null());
@@ -217,10 +217,10 @@ fn test_get_catalogentry_by_name() {
         // has a *form* also named "Customers" (object_type 0) which would
         // otherwise win. Reading the MDB_TABLE catalog is the correct usage when
         // you want the table entry.
-        assert!(mdb_read_catalog(mdb, MDB_TABLE));
+        assert!(mdb_read_catalog(&mut *(mdb), MDB_TABLE));
 
         let cust = CString::new("Customers").unwrap();
-        let entry = mdb_get_catalogentry_by_name(mdb, cust.as_ptr() as *const c_char)
+        let entry = mdb_get_catalogentry_by_name(&mut *(mdb), cust.as_ptr() as *const c_char)
             .expect("Customers not found by name")
             .as_ptr();
         assert_eq!(
@@ -236,7 +236,7 @@ fn test_get_catalogentry_by_name() {
 
         // case-insensitive lookup (g_ascii_strcasecmp).
         let lower = CString::new("customers").unwrap();
-        let entry_lc = mdb_get_catalogentry_by_name(mdb, lower.as_ptr() as *const c_char);
+        let entry_lc = mdb_get_catalogentry_by_name(&mut *(mdb), lower.as_ptr() as *const c_char);
         let entry_lc = entry_lc.expect("case-insensitive lookup failed").as_ptr();
         assert_eq!(
             entry_lc, entry,
@@ -245,7 +245,7 @@ fn test_get_catalogentry_by_name() {
 
         // bogus name -> NULL.
         let bogus = CString::new("ThisTableDoesNotExist_xyzzy").unwrap();
-        let none = mdb_get_catalogentry_by_name(mdb, bogus.as_ptr() as *const c_char);
+        let none = mdb_get_catalogentry_by_name(&mut *(mdb), bogus.as_ptr() as *const c_char);
         assert!(none.is_none(), "bogus name should return NULL");
 
         mdb_close(mdb);

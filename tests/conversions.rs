@@ -36,7 +36,7 @@ fn col_str(v: Vec<u8>) -> String {
 /// Open a real handle so that fields like `date_fmt`, `bind_size`, `repid_fmt`
 /// and `pg_buf` are initialized exactly as in production.
 unsafe fn open() -> *mut MdbHandle {
-    let mdb = mdb_open(db_path().as_ptr(), MdbFileFlags::MDB_NOFLAGS)
+    let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
         .expect("mdb_open failed")
         .as_ptr();
     assert!(!mdb.is_null(), "mdb_open failed");
@@ -265,7 +265,7 @@ fn test_col_to_string_scalars() {
         {
             let buf: [u8; 1] = [200];
             let s = col_str(mdb_col_to_string(
-                mdb,
+                &mut *mdb,
                 buf.as_ptr() as *mut c_void,
                 0,
                 MDB_BYTE,
@@ -279,7 +279,7 @@ fn test_col_to_string_scalars() {
             // -2 = 0xFFFE little-endian
             let buf: [u8; 2] = [0xFE, 0xFF];
             let s = col_str(mdb_col_to_string(
-                mdb,
+                &mut *mdb,
                 buf.as_ptr() as *mut c_void,
                 0,
                 MDB_INT,
@@ -289,7 +289,7 @@ fn test_col_to_string_scalars() {
 
             let buf2: [u8; 2] = [0x39, 0x30]; // 0x3039 = 12345
             let s2 = col_str(mdb_col_to_string(
-                mdb,
+                &mut *mdb,
                 buf2.as_ptr() as *mut c_void,
                 0,
                 MDB_INT,
@@ -303,7 +303,7 @@ fn test_col_to_string_scalars() {
             // -1 = 0xFFFFFFFF
             let buf: [u8; 4] = [0xFF, 0xFF, 0xFF, 0xFF];
             let s = col_str(mdb_col_to_string(
-                mdb,
+                &mut *mdb,
                 buf.as_ptr() as *mut c_void,
                 0,
                 MDB_LONGINT,
@@ -313,7 +313,7 @@ fn test_col_to_string_scalars() {
 
             let buf2: [u8; 4] = [0x40, 0xE2, 0x01, 0x00]; // 123456
             let s2 = col_str(mdb_col_to_string(
-                mdb,
+                &mut *mdb,
                 buf2.as_ptr() as *mut c_void,
                 0,
                 MDB_LONGINT,
@@ -327,7 +327,7 @@ fn test_col_to_string_scalars() {
             let v: f32 = 1.5;
             let buf = v.to_le_bytes();
             let s = col_str(mdb_col_to_string(
-                mdb,
+                &mut *mdb,
                 buf.as_ptr() as *mut c_void,
                 0,
                 MDB_FLOAT,
@@ -341,7 +341,7 @@ fn test_col_to_string_scalars() {
             let v: f64 = 3.25;
             let buf = v.to_le_bytes();
             let s = col_str(mdb_col_to_string(
-                mdb,
+                &mut *mdb,
                 buf.as_ptr() as *mut c_void,
                 0,
                 MDB_DOUBLE,
@@ -357,7 +357,7 @@ fn test_col_to_string_scalars() {
         {
             let buf = (34654.0f64).to_le_bytes();
             let s = col_str(mdb_col_to_string(
-                mdb,
+                &mut *mdb,
                 buf.as_ptr() as *mut c_void,
                 0,
                 MDB_DATETIME,
@@ -382,12 +382,8 @@ fn test_bool_format_strings() {
     unsafe {
         let mdb = open();
         // mdb_open installs mdb_set_boolean_fmt_numbers by default.
-        let f = CStr::from_ptr((*mdb).boolean_false_value)
-            .to_string_lossy()
-            .into_owned();
-        let t = CStr::from_ptr((*mdb).boolean_true_value)
-            .to_string_lossy()
-            .into_owned();
+        let f = String::from_utf8_lossy((*mdb).boolean_false_value.unwrap_or(b"")).into_owned();
+        let t = String::from_utf8_lossy((*mdb).boolean_true_value.unwrap_or(b"")).into_owned();
         eprintln!("bool false=`{f}` true=`{t}`");
         assert_eq!(f, "0");
         assert_eq!(t, "1");
@@ -486,13 +482,13 @@ fn test_numeric_to_string() {
 fn test_real_products_unitprice() {
     use mdbtools::libmdb::catalog::mdb_read_catalog;
     use mdbtools::libmdb::data::{mdb_bind_column, mdb_fetch_row, mdb_rewind_table};
-    use mdbtools::libmdb::table::{mdb_read_columns, mdb_read_table_by_name};
+    use mdbtools::libmdb::table::{mdb_column, mdb_read_columns, mdb_read_table_by_name};
 
     unsafe {
         let mdb = open();
-        let _ = mdb_read_catalog(mdb, MDB_TABLE);
+        let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
         let tname = CString::new("Products").unwrap();
-        let table = mdb_read_table_by_name(mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
+        let table = mdb_read_table_by_name(&mut *mdb, tname.as_ptr() as *mut c_char, MDB_TABLE)
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null(), "Products table not found");
@@ -502,7 +498,7 @@ fn test_real_products_unitprice() {
 
         let mut price_idx = None;
         for i in 0..ncols {
-            let c = cols[i];
+            let c = mdb_column(cols, i);
             let name = (*c).name_str();
             if name == "UnitPrice" {
                 assert_eq!((*c).col_type, MDB_MONEY, "UnitPrice should be MDB_MONEY");

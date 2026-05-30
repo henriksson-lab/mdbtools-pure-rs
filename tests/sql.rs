@@ -38,7 +38,7 @@ unsafe fn run_query(sql: *mut MdbSQL, query: &str) -> (Vec<String>, Vec<Vec<Stri
     let ncols = (*sql).num_columns;
     let mut names = Vec::new();
     for j in 0..ncols {
-        let col = (&(*sql).columns)[j as usize];
+        let col = &(&(*sql).columns)[j as usize];
         names.push((*col).name_string());
     }
 
@@ -55,7 +55,7 @@ unsafe fn run_query(sql: *mut MdbSQL, query: &str) -> (Vec<String>, Vec<Vec<Stri
             break;
         }
     }
-    mdb_sql_reset(sql);
+    mdb_sql_reset(&mut *sql);
     (names, rows)
 }
 
@@ -64,7 +64,7 @@ fn test_sql_select_star() {
     unsafe {
         let sql = mdb_sql_init();
         assert!(!sql.is_null());
-        let h = mdb_sql_open(sql, db_path_c().as_ptr() as *mut c_char)
+        let h = mdb_sql_open(&mut *sql, db_path_c().as_ptr() as *mut c_char)
             .expect("mdb_sql_open failed")
             .as_ptr();
         assert!(!h.is_null(), "mdb_sql_open failed");
@@ -87,7 +87,7 @@ fn test_sql_select_star() {
 fn test_sql_projection() {
     unsafe {
         let sql = mdb_sql_init();
-        let _ = mdb_sql_open(sql, db_path_c().as_ptr() as *mut c_char);
+        let _ = mdb_sql_open(&mut *sql, db_path_c().as_ptr() as *mut c_char);
 
         let (cols, rows) = run_query(sql, "select CustomerID, City from Customers");
         assert_eq!(cols, vec!["CustomerID".to_string(), "City".to_string()]);
@@ -104,7 +104,7 @@ fn test_sql_projection() {
 fn test_sql_where_clause() {
     unsafe {
         let sql = mdb_sql_init();
-        let _ = mdb_sql_open(sql, db_path_c().as_ptr() as *mut c_char);
+        let _ = mdb_sql_open(&mut *sql, db_path_c().as_ptr() as *mut c_char);
 
         let (_cols, rows) = run_query(
             sql,
@@ -126,7 +126,7 @@ fn test_sql_where_clause() {
 fn test_sql_count_star() {
     unsafe {
         let sql = mdb_sql_init();
-        let _ = mdb_sql_open(sql, db_path_c().as_ptr() as *mut c_char);
+        let _ = mdb_sql_open(&mut *sql, db_path_c().as_ptr() as *mut c_char);
 
         let (_cols, rows) = run_query(sql, "select count(*) from Customers");
         eprintln!("count(*) -> {:?}", rows);
@@ -141,7 +141,7 @@ fn test_sql_count_star() {
 fn test_sql_parse_error_is_reported() {
     unsafe {
         let sql = mdb_sql_init();
-        let _ = mdb_sql_open(sql, db_path_c().as_ptr() as *mut c_char);
+        let _ = mdb_sql_open(&mut *sql, db_path_c().as_ptr() as *mut c_char);
 
         let q = CString::new("this is not valid sql").unwrap();
         let res = mdb_sql_run_query(sql, q.as_ptr());

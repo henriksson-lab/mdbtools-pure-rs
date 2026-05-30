@@ -97,7 +97,7 @@ pub fn run(args: Args) -> i32 {
             let colnum = data.bind_by_bytes(table, colname, Some(&mut len));
             // C: printf("column %d\n", colnum);
             println!("column {colnum}");
-            read_to_row(table, args.sargs.as_bytes(), &columns);
+            read_to_row(&mut *table, args.sargs.as_bytes(), &columns);
             // C: printf("current value of %s is %s, changing to %s\n", colname, data, colval);
             {
                 let stdout = std::io::stdout();
@@ -113,7 +113,7 @@ pub fn run(args: Args) -> i32 {
 
             len = colval.len() as i32;
             cstr_copy(data.as_mut_bytes(), colval);
-            mdb_update_row(table);
+            mdb_update_row(&mut *table);
         }
 
         0
@@ -121,7 +121,7 @@ pub fn run(args: Args) -> i32 {
 }
 
 /// void read_to_row(MdbTableDef *table, char *sargname)
-unsafe fn read_to_row(table: *mut MdbTableDef, sargname: &[u8], columns: &[UpdateColumn]) {
+unsafe fn read_to_row(table: &mut MdbTableDef, sargname: &[u8], columns: &[UpdateColumn]) {
     let mut sarg = MdbSargNode::default();
 
     if !sargname.is_empty() {

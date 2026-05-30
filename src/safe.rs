@@ -223,7 +223,7 @@ impl Db {
         })?;
         let cpath = CString::new(s)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL byte"))?;
-        let raw = unsafe { mdb_open(cpath.as_ptr(), flags) };
+        let raw = unsafe { mdb_open(cpath.to_bytes(), flags) };
         let raw =
             raw.ok_or_else(|| io::Error::other(format!("mdb_open failed for `{}`", p.display())))?;
         Ok(Db { raw })
@@ -259,7 +259,7 @@ impl Db {
 
     /// Read `page` into the database handle's page buffer and return it.
     pub fn read_page(&mut self, page: u64) -> io::Result<&[u8]> {
-        let rc = unsafe { mdb_read_pg(self.raw_ptr(), page as u64) };
+        let rc = unsafe { mdb_read_pg(&mut *self.raw_ptr(), page as u64) };
         if rc == 0 {
             Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
@@ -281,7 +281,7 @@ impl Db {
     /// The returned `Catalog` borrows from `self`; you can iterate its
     /// entries, look up by name, etc.
     pub fn read_catalog(&mut self, obj_type: i32) -> Option<Catalog<'_>> {
-        if !unsafe { mdb_read_catalog(self.raw_ptr(), obj_type) } {
+        if !unsafe { mdb_read_catalog(&mut *(self.raw_ptr()), obj_type) } {
             return None;
         }
         Some(Catalog {
@@ -323,7 +323,7 @@ impl Db {
             io::Error::new(io::ErrorKind::InvalidInput, "table name contains NUL byte")
         })?;
         let raw =
-            unsafe { mdb_read_table_by_name(self.raw_ptr(), cname.as_ptr().cast_mut(), MDB_TABLE) };
+            unsafe { mdb_read_table_by_name(&mut *self.raw_ptr(), cname.as_ptr().cast_mut(), MDB_TABLE) };
         let raw = raw.ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotFound, format!("table `{name}` not found"))
         })?;
@@ -949,7 +949,7 @@ impl Sql {
         if raw.is_null() {
             return Err(io::Error::other("mdb_sql_init returned NULL"));
         }
-        let h = unsafe { mdb_sql_open(raw, cpath.as_ptr().cast_mut()) };
+        let h = unsafe { mdb_sql_open(&mut *raw, cpath.as_ptr().cast_mut()) };
         if h.is_none() {
             unsafe { mdb_sql_exit(raw) };
             return Err(io::Error::other(format!(
@@ -1040,8 +1040,8 @@ impl<'a> SqlRows<'a> {
         if idx >= s.num_columns as usize {
             return None;
         }
-        let col = *s.columns.get(idx)?;
-        std::str::from_utf8(unsafe { (&*col).name_bytes() }).ok()
+        let col = s.columns.get(idx)?;
+        std::str::from_utf8(col.name_bytes()).ok()
     }
 
     /// Iterate result column names.
@@ -1063,7 +1063,7 @@ impl<'a> SqlRows<'a> {
             self.exhausted = true;
             return None;
         };
-        let rc = unsafe { mdb_sql_fetch_row(self.sql.as_ptr(), cur.as_ptr()) };
+        let rc = unsafe { mdb_sql_fetch_row(&mut *self.sql.as_ptr(), &mut *cur.as_ptr()) };
         if rc == 0 {
             self.exhausted = true;
             None
@@ -1130,7 +1130,7 @@ impl<'a> Drop for SqlRows<'a> {
         unsafe {
             // mdb_sql_reset is the canonical reset; call via the public
             // re-export.
-            crate::sql::mdbsql::mdb_sql_reset(self.sql.as_ptr());
+            crate::sql::mdbsql::mdb_sql_reset(&mut *self.sql.as_ptr());
         }
     }
 }

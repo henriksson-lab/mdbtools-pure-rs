@@ -67,7 +67,7 @@ pub unsafe fn _mdb_put_int32_mdb(buf: *mut c_void, offset: u32, value: u32) {
 }
 
 /// ssize_t mdb_write_pg(MdbHandle *mdb, unsigned long pg)
-pub unsafe fn mdb_write_pg(mdb: *mut MdbHandle, pg: u64) -> isize {
+pub unsafe fn mdb_write_pg(mdb: &mut MdbHandle, pg: u64) -> isize {
     use std::io::{Seek, SeekFrom, Write};
 
     // Bind-once: pull commonly-used fields out of `mdb`. We don't keep a `&mut
@@ -137,7 +137,7 @@ unsafe fn mdb_is_col_indexed(table: &MdbTableDef, colnum: i32) -> i32 {
 
 /// static int mdb_crack_row4(MdbHandle *mdb, unsigned int row_start, unsigned int row_end, unsigned int bitmask_sz, unsigned int row_var_cols, unsigned int *var_col_offsets)
 unsafe fn mdb_crack_row4(
-    mdb: *mut MdbHandle,
+    mdb: &mut MdbHandle,
     _row_start: u32,
     row_end: u32,
     bitmask_sz: u32,
@@ -160,7 +160,7 @@ unsafe fn mdb_crack_row4(
 
 /// static int mdb_crack_row3(MdbHandle *mdb, unsigned int row_start, unsigned int row_end, unsigned int bitmask_sz, unsigned int row_var_cols, unsigned int *var_col_offsets)
 unsafe fn mdb_crack_row3(
-    mdb: *mut MdbHandle,
+    mdb: &mut MdbHandle,
     row_start: u32,
     row_end: u32,
     bitmask_sz: u32,
@@ -204,7 +204,7 @@ unsafe fn mdb_crack_row3(
 
 /// int mdb_crack_row(MdbTableDef *table, int row_start, size_t row_size, MdbField *fields)
 pub unsafe fn mdb_crack_row(
-    table: *mut MdbTableDef,
+    table: &mut MdbTableDef,
     row_start: i32,
     row_size: usize,
     fields: *mut MdbField,
@@ -257,7 +257,7 @@ pub unsafe fn mdb_crack_row(
         var_col_offsets = var_col_offsets_buf.as_mut_ptr();
         let success = if is_jet3(&*mdb) {
             mdb_crack_row3(
-                mdb,
+                &mut *mdb,
                 row_start as u32,
                 row_end,
                 bitmask_sz,
@@ -266,7 +266,7 @@ pub unsafe fn mdb_crack_row(
             )
         } else {
             mdb_crack_row4(
-                mdb,
+                &mut *mdb,
                 row_start as u32,
                 row_end,
                 bitmask_sz,
@@ -383,7 +383,7 @@ unsafe fn mdb_pack_null_mask(buffer: *mut u8, num_fields: i32, fields: *mut MdbF
 
 /// static int mdb_pack_row4(MdbTableDef *table, unsigned char *row_buffer, unsigned int num_fields, MdbField *fields)
 unsafe fn mdb_pack_row4(
-    table: *mut MdbTableDef,
+    table: &mut MdbTableDef,
     row_buffer: *mut u8,
     num_fields: u32,
     fields: *mut MdbField,
@@ -459,7 +459,7 @@ unsafe fn mdb_pack_row4(
 
 /// static int mdb_pack_row3(MdbTableDef *table, unsigned char *row_buffer, unsigned int num_fields, MdbField *fields)
 unsafe fn mdb_pack_row3(
-    table: *mut MdbTableDef,
+    table: &mut MdbTableDef,
     row_buffer: *mut u8,
     num_fields: u32,
     fields: *mut MdbField,
@@ -552,7 +552,7 @@ unsafe fn mdb_pack_row3(
 
 /// int mdb_pack_row(MdbTableDef *table, unsigned char *row_buffer, int unsigned num_fields, MdbField *fields)
 pub unsafe fn mdb_pack_row(
-    table: *mut MdbTableDef,
+    table: &mut MdbTableDef,
     row_buffer: *mut u8,
     num_fields: u32,
     fields: *mut MdbField,
@@ -624,7 +624,7 @@ pub unsafe fn mdb_new_data_pg(entry: &MdbCatalogEntry) -> *mut c_void {
 
 /// int mdb_update_indexes(MdbTableDef *table, int num_fields, MdbField *fields, guint32 pgnum, guint16 rownum)
 pub unsafe fn mdb_update_indexes(
-    table: *mut MdbTableDef,
+    table: &mut MdbTableDef,
     num_fields: i32,
     fields: *mut MdbField,
     pgnum: u32,
@@ -632,7 +632,7 @@ pub unsafe fn mdb_update_indexes(
 ) -> i32 {
     // Snapshot the loop-invariant fields up front.
     let num_idxs: u32 = (*table).num_idxs;
-    let indices = &(*table).indices;
+    let indices = &(*(table as *const MdbTableDef)).indices;
 
     for i in 0..num_idxs {
         let idx: *mut MdbIndex = mdb_index(indices, i as usize);
@@ -644,28 +644,28 @@ pub unsafe fn mdb_update_indexes(
             idx_ref.index_type
         );
         if idx_ref.index_type == 1 {
-            mdb_update_index(table, idx, num_fields as u32, fields, pgnum, rownum);
+            mdb_update_index(table, &mut *idx, num_fields as u32, fields, pgnum, rownum);
         }
     }
     1
 }
 
 /// int mdb_init_index_chain(MdbTableDef *table, MdbIndex *idx)
-pub unsafe fn mdb_init_index_chain(table: &mut MdbTableDef, idx: *mut MdbIndex) -> i32 {
+pub unsafe fn mdb_init_index_chain(table: &mut MdbTableDef, idx: &mut MdbIndex) -> i32 {
     let mdb: *mut MdbHandle = (*table.entry).mdb;
 
     table.scan_idx = idx;
     table.chain = g_new0::<MdbIndexChain>();
-    table.mdbidx = mdb_clone_handle(mdb);
-    mdb_read_pg(table.mdbidx, (*table.scan_idx).first_pg as u64);
+    table.mdbidx = mdb_clone_handle(&*mdb);
+    mdb_read_pg(&mut *table.mdbidx, (*table.scan_idx).first_pg as u64);
 
     1
 }
 
 /// int mdb_update_index(MdbTableDef *table, MdbIndex *idx, unsigned int num_fields, MdbField *fields, guint32 pgnum, guint16 rownum)
 pub unsafe fn mdb_update_index(
-    table: *mut MdbTableDef,
-    idx: *mut MdbIndex,
+    table: &mut MdbTableDef,
+    idx: &mut MdbIndex,
     num_fields: u32,
     fields: *mut MdbField,
     pgnum: u32,
@@ -691,7 +691,7 @@ pub unsafe fn mdb_update_index(
 
     chain = g_new0::<MdbIndexChain>();
 
-    mdb_index_find_row(mdb, idx, chain, pgnum, rownum);
+    mdb_index_find_row(&mut *mdb, &mut *idx, &mut *chain, pgnum, rownum);
     //printf("chain depth = %d\n", chain->cur_depth);
     //printf("pg = %" G_GUINT32_FORMAT "\n",
     //chain->pages[chain->cur_depth-1].pg);
@@ -699,7 +699,7 @@ pub unsafe fn mdb_update_index(
     mdb_add_row_to_leaf_pg(
         table,
         idx,
-        &mut (*chain).pages[((*chain).cur_depth - 1) as usize] as *mut MdbIndexPage,
+        &mut (*chain).pages[((*chain).cur_depth - 1) as usize],
         idx_fields.as_mut_ptr(),
         pgnum,
         rownum,
@@ -710,7 +710,7 @@ pub unsafe fn mdb_update_index(
 
 /// int mdb_insert_row(MdbTableDef *table, int num_fields, MdbField *fields)
 pub unsafe fn mdb_insert_row(
-    table: *mut MdbTableDef,
+    table: &mut MdbTableDef,
     num_fields: i32,
     fields: *mut MdbField,
 ) -> i32 {
@@ -751,7 +751,7 @@ pub unsafe fn mdb_insert_row(
         );
     }
     mdb_debug!(MDB_DEBUG_WRITE, "writing page {}", pgnum);
-    if mdb_write_pg(mdb, pgnum as u64) == 0 {
+    if mdb_write_pg(&mut *mdb, pgnum as u64) == 0 {
         eprintln!("write failed!");
         return 0;
     }
@@ -763,7 +763,7 @@ pub unsafe fn mdb_insert_row(
 
 /// guint16 mdb_add_row_to_pg(MdbTableDef *table, unsigned char *row_buffer, int new_row_size)
 pub unsafe fn mdb_add_row_to_pg(
-    table: *mut MdbTableDef,
+    table: &mut MdbTableDef,
     row_buffer: *mut u8,
     new_row_size: i32,
 ) -> u16 {
@@ -860,7 +860,7 @@ pub unsafe fn mdb_add_row_to_pg(
 }
 
 /// int mdb_update_row(MdbTableDef *table)
-pub unsafe fn mdb_update_row(table: *mut MdbTableDef) -> i32 {
+pub unsafe fn mdb_update_row(table: &mut MdbTableDef) -> i32 {
     let mut row_start: i32 = 0;
     let row_end: i32;
     let mut col: *mut MdbColumn;
@@ -954,7 +954,7 @@ pub unsafe fn mdb_update_row(table: *mut MdbTableDef) -> i32 {
 
 /// int mdb_replace_row(MdbTableDef *table, int row, void *new_row, int new_row_size)
 pub unsafe fn mdb_replace_row(
-    table: *mut MdbTableDef,
+    table: &mut MdbTableDef,
     row: i32,
     new_row: *mut c_void,
     new_row_size: i32,
@@ -1046,7 +1046,7 @@ pub unsafe fn mdb_replace_row(
         );
     }
     /* drum roll, please */
-    if mdb_write_pg(mdb, (*table).cur_phys_pg as u64) == 0 {
+    if mdb_write_pg(&mut *mdb, (*table).cur_phys_pg as u64) == 0 {
         eprintln!("write failed!");
         return 1;
     }
@@ -1055,9 +1055,9 @@ pub unsafe fn mdb_replace_row(
 
 /// static int mdb_add_row_to_leaf_pg(MdbTableDef *table, MdbIndex *idx, MdbIndexPage *ipg, MdbField *idx_fields, guint32 pgnum, guint16 rownum)
 unsafe fn mdb_add_row_to_leaf_pg(
-    table: *mut MdbTableDef,
-    idx: *mut MdbIndex,
-    ipg: *mut MdbIndexPage,
+    table: &mut MdbTableDef,
+    idx: &mut MdbIndex,
+    ipg: &mut MdbIndexPage,
     idx_fields: *mut MdbField,
     pgnum: u32,
     rownum: u16,
@@ -1075,7 +1075,7 @@ unsafe fn mdb_add_row_to_leaf_pg(
 
     /* reinitial ipg pointers to start of page */
     mdb_index_page_reset(&*mdb, &mut *ipg);
-    mdb_read_pg(mdb, (*ipg).pg as u64);
+    mdb_read_pg(&mut *mdb, (*ipg).pg as u64);
 
     /* do we support this index type yet? */
     if (*idx).num_keys > 1 {
