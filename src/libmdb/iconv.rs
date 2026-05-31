@@ -47,7 +47,7 @@ unsafe fn IS_JET3(mdb: &MdbHandle) -> bool {
 /// **to** UTF-8 (i.e. iconv_in); `false` means **from** UTF-8 to the on-disk
 /// encoding (iconv_out).
 #[derive(Clone, Copy)]
-struct IconvDesc {
+pub struct IconvDesc {
     dir_decode: bool,
     encoding: Encoding,
 }
@@ -63,13 +63,6 @@ enum Encoding {
     /// Used when the database advertises a code page we don't have a table
     /// for. Not exercised by the test suite.
     Bytewise,
-}
-
-/// Sentinel matching glibc's `(iconv_t)-1`, also what `mdb_open` initially
-/// writes into the `iconv_in`/`iconv_out` fields before `mdb_iconv_init`.
-#[inline]
-fn invalid_desc() -> iconv_t {
-    (-1isize) as *mut c_void
 }
 
 /// Convert a CP1252 byte to its Unicode scalar value. The 32 special
@@ -381,13 +374,11 @@ unsafe fn decompressed_to_utf8(
     if dlen == 0 {
         return 0;
     }
-    let desc = (*mdb).iconv_in;
-    if desc == invalid_desc() || desc.is_null() {
+    let Some(desc) = (*mdb).iconv_in else {
         // No descriptor installed: emit an empty NUL-terminated string.
         *dest = 0;
         return 0;
-    }
-    let desc: &IconvDesc = &*(desc as *const IconvDesc);
+    };
     debug_assert!(desc.dir_decode);
     match desc.encoding {
         Encoding::Ucs2Le => ucs2le_to_utf8(in_ptr as *const u8, len_in, dest as *mut u8, dlen),
@@ -531,11 +522,9 @@ pub unsafe fn mdb_ascii2unicode(
         return 0;
     }
 
-    let desc_ptr = (*mdb).iconv_out;
-    if desc_ptr == invalid_desc() || desc_ptr.is_null() {
+    let Some(desc) = (*mdb).iconv_out else {
         return 0;
-    }
-    let desc: &IconvDesc = &*(desc_ptr as *const IconvDesc);
+    };
     debug_assert!(!desc.dir_decode);
 
     let len_in = if slen != 0 {
@@ -661,16 +650,14 @@ pub unsafe fn mdb_iconv_init(mdb: &mut MdbHandle) {
         }
     };
 
-    let inbox = Box::new(IconvDesc {
+    mdb_ref.iconv_in = Some(IconvDesc {
         dir_decode: true,
         encoding,
     });
-    let outbox = Box::new(IconvDesc {
+    mdb_ref.iconv_out = Some(IconvDesc {
         dir_decode: false,
         encoding,
     });
-    mdb_ref.iconv_in = Box::into_raw(inbox) as *mut c_void;
-    mdb_ref.iconv_out = Box::into_raw(outbox) as *mut c_void;
 }
 
 /// Map an iconv-style charset name (uppercase) to one of our `Encoding`
@@ -689,13 +676,6 @@ fn encoding_from_iconv_name(name: &str) -> Encoding {
 /// void mdb_iconv_close(MdbHandle *mdb)
 pub unsafe fn mdb_iconv_close(mdb: &mut MdbHandle) {
     let mdb = &mut *mdb;
-    let invalid = invalid_desc();
-    if mdb.iconv_in != invalid && !mdb.iconv_in.is_null() {
-        let _ = Box::from_raw(mdb.iconv_in as *mut IconvDesc);
-        mdb.iconv_in = invalid;
-    }
-    if mdb.iconv_out != invalid && !mdb.iconv_out.is_null() {
-        let _ = Box::from_raw(mdb.iconv_out as *mut IconvDesc);
-        mdb.iconv_out = invalid;
-    }
+    mdb.iconv_in = None;
+    mdb.iconv_out = None;
 }

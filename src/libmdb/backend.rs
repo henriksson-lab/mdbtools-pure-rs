@@ -1247,9 +1247,7 @@ pub unsafe fn mdbi_register_backend2(
     quote_schema_name: QuoteSchemaNameFunc,
     normalise_case: NormaliseCaseFunc,
 ) -> *mut MdbBackend {
-    // Use Box::into_raw so the reference fields are properly initialised
-    // (zeroed allocation would produce invalid null references).
-    let backend = Box::into_raw(Box::new(MdbBackend {
+    let backend = Box::new(MdbBackend {
         capabilities,
         types_table: backend_type,
         type_shortdate,
@@ -1268,11 +1266,16 @@ pub unsafe fn mdbi_register_backend2(
         quote_schema_name,
         create_table_statement,
         normalise_case,
-    }));
+    });
+    let key = c_str_bytes(backend_name).to_vec();
+    (*mdb).backends.insert(key.clone(), backend);
+    // Return a raw alias into the owned `Box` (stable heap address); the
+    // `default_backend` field still holds such a raw pointer (Phase 3 target).
     (*mdb)
         .backends
-        .insert(c_str_bytes(backend_name).to_vec(), backend);
-    backend
+        .get(&key)
+        .map(|b| b.as_ref() as *const MdbBackend as *mut MdbBackend)
+        .unwrap_or(std::ptr::null_mut())
 }
 
 /// void mdb_register_backend(...)
@@ -1322,13 +1325,9 @@ pub unsafe fn mdb_register_backend(
 
 /// void mdb_remove_backends(MdbHandle *mdb)
 pub unsafe fn mdb_remove_backends(mdb: &mut MdbHandle) {
-    for (_name, &backend) in &(*mdb).backends {
-        if !backend.is_null() {
-            // Allocated via `Box::into_raw` in `mdbi_register_backend2`.
-            drop(Box::from_raw(backend));
-        }
-    }
+    // Owned `Box<MdbBackend>` values drop with the map.
     (*mdb).backends.clear();
+    (*mdb).default_backend = std::ptr::null_mut();
 }
 
 /// int mdb_set_default_backend(MdbHandle *mdb, const char *backend_name)
@@ -1339,7 +1338,7 @@ pub unsafe fn mdb_set_default_backend(mdb: &mut MdbHandle, backend_name: &[u8]) 
     let backend = (*mdb)
         .backends
         .get(backend_name)
-        .copied()
+        .map(|b| b.as_ref() as *const MdbBackend as *mut MdbBackend)
         .unwrap_or(std::ptr::null_mut());
     if !backend.is_null() {
         let date_fmt;

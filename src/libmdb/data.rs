@@ -562,7 +562,7 @@ pub unsafe fn mdb_fetch_row(table: &mut MdbTableDef) -> i32 {
             if mdb_index_find_next(
                 &mut *table.mdbidx,
                 &mut *table.scan_idx,
-                &mut *table.chain,
+                table.chain.as_deref_mut().unwrap(),
                 &mut pg,
                 &mut table.cur_row as *mut u32 as *mut u16,
             ) == 0

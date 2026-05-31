@@ -134,11 +134,11 @@ fn test_stats_counts_page_reads() {
 
         mdb_stats_on(&mut *mdb);
         assert!(
-            !(*mdb).stats.is_null(),
+            (*mdb).stats.is_some(),
             "stats struct not allocated by mdb_stats_on"
         );
         assert_eq!(
-            (*(*mdb).stats).collect,
+            (*mdb).stats.as_ref().unwrap().collect,
             TRUE,
             "collect flag not set after mdb_stats_on"
         );
@@ -147,13 +147,13 @@ fn test_stats_counts_page_reads() {
         eprintln!("Orders: fetched {rows} rows");
         assert!(rows > 0, "fetched zero rows from Orders");
 
-        let reads_after_scan = (*(*mdb).stats).pg_reads;
+        let reads_after_scan = (*mdb).stats.as_ref().unwrap().pg_reads;
         eprintln!("pg_reads after scan = {reads_after_scan}");
         assert!(
             reads_after_scan > 0,
             "expected pg_reads > 0 after a full table scan, got {reads_after_scan}"
         );
-        assert_eq!((*(*mdb).stats).collect, TRUE, "collect should still be on");
+        assert_eq!((*mdb).stats.as_ref().unwrap().collect, TRUE, "collect should still be on");
 
         // Capture mdb_dump_stats output into a Vec<u8> via &mut dyn Write.
         let dumped = capture_dump(|w| mdb_dump_stats(&*mdb, w));
@@ -170,16 +170,16 @@ fn test_stats_counts_page_reads() {
         // Turn stats off: further page reads must NOT be counted.
         mdb_stats_off(&mut *mdb);
         assert_eq!(
-            (*(*mdb).stats).collect,
+            (*mdb).stats.as_ref().unwrap().collect,
             FALSE,
             "collect flag not cleared by mdb_stats_off"
         );
-        let reads_at_off = (*(*mdb).stats).pg_reads;
+        let reads_at_off = (*mdb).stats.as_ref().unwrap().pg_reads;
 
         // Re-scan: this forces fresh page reads, but counting is disabled.
         let rows2 = scan_all_rows(table, 1000);
         assert!(rows2 > 0, "second scan fetched zero rows");
-        let reads_after_off = (*(*mdb).stats).pg_reads;
+        let reads_after_off = (*mdb).stats.as_ref().unwrap().pg_reads;
         eprintln!("pg_reads after stats_off + rescan = {reads_after_off} (was {reads_at_off})");
         assert_eq!(
             reads_after_off, reads_at_off,
@@ -200,7 +200,7 @@ fn test_dump_stats_without_collection_is_noop() {
             .as_ptr();
         assert!(!mdb.is_null());
         assert!(
-            (*mdb).stats.is_null(),
+            (*mdb).stats.is_none(),
             "stats should be NULL on a fresh handle"
         );
         // Must not crash / dereference NULL.

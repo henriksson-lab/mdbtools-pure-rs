@@ -657,7 +657,7 @@ pub unsafe fn mdb_init_index_chain(table: &mut MdbTableDef, idx: &mut MdbIndex) 
     let mdb: *mut MdbHandle = (*table.entry).mdb;
 
     table.scan_idx = idx;
-    table.chain = g_new0::<MdbIndexChain>();
+    table.chain = Some(Box::new(MdbIndexChain::default()));
     table.mdbidx = mdb_clone_handle(&*mdb);
     mdb_read_pg(&mut *table.mdbidx, (*table.scan_idx).first_pg as u64);
 

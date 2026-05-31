@@ -390,8 +390,7 @@ fn test_index_scan_vs_table_scan_with_text_sarg() {
         assert!(!pk.is_null());
         (*table_b).strategy = MdbStrategy::MDB_INDEX_SCAN;
         (*table_b).scan_idx = pk;
-        (*table_b).chain =
-            libc::calloc(1, std::mem::size_of::<MdbIndexChain>()) as *mut MdbIndexChain;
+        (*table_b).chain = Some(Box::new(MdbIndexChain::default()));
         (*table_b).mdbidx = mdb_clone_handle(&*mdb_b);
         mdb_read_pg(&mut *(*table_b).mdbidx, (*pk).first_pg as std::os::raw::c_ulong);
 
@@ -451,8 +450,7 @@ fn test_index_scan_full_table_equivalence() {
         let pk = find_index(table_b, "PrimaryKey");
         (*table_b).strategy = MdbStrategy::MDB_INDEX_SCAN;
         (*table_b).scan_idx = pk;
-        (*table_b).chain =
-            libc::calloc(1, std::mem::size_of::<MdbIndexChain>()) as *mut MdbIndexChain;
+        (*table_b).chain = Some(Box::new(MdbIndexChain::default()));
         (*table_b).mdbidx = mdb_clone_handle(&*mdb_b);
         mdb_read_pg(&mut *(*table_b).mdbidx, (*pk).first_pg as std::os::raw::c_ulong);
 

@@ -21,8 +21,7 @@ pub const MDB_BIND_SIZE: usize = 16384;
 
 pub const MDB_MAX_INDEX_DEPTH: usize = 10;
 
-/// `iconv_t` / locale handle (platform dependent); modelled as an opaque ptr.
-pub type iconv_t = *mut c_void;
+/// locale handle (platform dependent); modelled as an opaque ptr (ODBC only).
 pub type mdb_locale_t = *mut c_void;
 
 /* ------------------------------------------------------------------ */
@@ -91,7 +90,6 @@ pub const MDB_NOTNULL: i32 = 11;
 pub const MDB_ILIKE: i32 = 12;
 pub const MDB_NEQ: i32 = 13;
 
-#[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum MdbStrategy {
     #[default]
@@ -100,7 +98,6 @@ pub enum MdbStrategy {
     MDB_INDEX_SCAN,
 }
 
-#[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MdbFileFlags {
     MDB_NOFLAGS = 0x00,
@@ -117,7 +114,6 @@ pub const MDB_DEBUG_PROPS: i32 = 0x0020;
 pub const MDB_USE_INDEX: i32 = 0x0040;
 pub const MDB_NO_MEMO: i32 = 0x0080;
 
-#[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum MdbUuidFormat {
     /// `"{XXXX-XX-XX-XXXXXXXX}"` format
@@ -202,23 +198,18 @@ pub struct MdbBackend {
     pub normalise_case: NormaliseCaseFunc,
 }
 
-#[repr(C)]
+#[derive(Default)]
 pub struct MdbStatistics {
     pub collect: i32,
     pub pg_reads: u64,
 }
 
-#[repr(C)]
 pub struct MdbFile {
     pub stream: *mut MdbStream,
     pub writable: i32,
     pub jet_version: u32,
     pub db_key: u32,
     pub db_passwd: [u8; 14],
-    pub stats: *mut MdbStatistics,
-    /* free map */
-    pub map_sz: i32,
-    pub free_map: *mut u8,
     /* reference count */
     pub refs: i32,
     pub code_page: u16,
@@ -226,7 +217,6 @@ pub struct MdbFile {
 }
 
 /// offset to row count on data pages...version dependant
-#[repr(C)]
 pub struct MdbFormatConstants {
     pub pg_size: isize,
     pub row_count_offset: u16,
@@ -250,7 +240,6 @@ pub struct MdbFormatConstants {
     pub col_prec_offset: u16,
 }
 
-#[repr(C)]
 pub struct MdbHandle {
     pub f: *mut MdbFile,
     pub cur_pg: u32,
@@ -280,13 +269,12 @@ pub struct MdbHandle {
     pub backend_name: Vec<u8>,
     pub relationships_table: *mut MdbTableDef,
     pub relationships_values: [*mut c_char; 5],
-    pub stats: *mut MdbStatistics,
-    /// Registered SQL backends by name. Owned `HashMap`; the `MdbBackend`
-    /// values are `Box`-allocated and freed in `mdb_remove_backends`.
-    pub backends: HashMap<Vec<u8>, *mut MdbBackend>,
-    /* HAVE_ICONV_H build: iconv descriptors */
-    pub iconv_in: iconv_t,
-    pub iconv_out: iconv_t,
+    pub stats: Option<MdbStatistics>,
+    /// Registered SQL backends by name. Owned `Box<MdbBackend>` values (RAII).
+    pub backends: HashMap<Vec<u8>, Box<MdbBackend>>,
+    /* iconv conversion descriptors (None until `mdb_iconv_init`) */
+    pub iconv_in: Option<crate::libmdb::iconv::IconvDesc>,
+    pub iconv_out: Option<crate::libmdb::iconv::IconvDesc>,
 }
 
 impl Default for MdbHandle {
@@ -314,15 +302,14 @@ impl Default for MdbHandle {
             backend_name: Vec::new(),
             relationships_table: std::ptr::null_mut(),
             relationships_values: [std::ptr::null_mut(); 5],
-            stats: std::ptr::null_mut(),
+            stats: None,
             backends: HashMap::new(),
-            iconv_in: std::ptr::null_mut(),
-            iconv_out: std::ptr::null_mut(),
+            iconv_in: None,
+            iconv_out: None,
         }
     }
 }
 
-#[repr(C)]
 pub struct MdbCatalogEntry {
     pub mdb: *mut MdbHandle,
     pub object_name: [u8; MDB_MAX_OBJ_NAME + 1],
@@ -365,7 +352,6 @@ impl Clone for MdbCatalogEntry {
     }
 }
 
-#[repr(C)]
 pub struct MdbProperties {
     /// Property-block name (raw bytes, no trailing NUL), or `None`. Owned —
     /// freed when the struct drops. No UTF-8 assumption.
@@ -385,7 +371,6 @@ impl Default for MdbProperties {
     }
 }
 
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub union MdbAny {
     pub i: i32,
@@ -399,7 +384,6 @@ impl Default for MdbAny {
     }
 }
 
-#[repr(C)]
 pub struct MdbColumn {
     pub table: *mut MdbTableDef,
     pub name: [u8; MDB_MAX_OBJ_NAME + 1],
@@ -407,8 +391,6 @@ pub struct MdbColumn {
     pub col_size: i32,
     pub bind_ptr: *mut c_void,
     pub len_ptr: *mut i32,
-    /// Column properties (currently unused by the read path; kept for parity).
-    pub properties: HashMap<Vec<u8>, *mut c_void>,
     pub num_sargs: u32,
     /// Query sargs for this column. Owned `MdbSarg` values (RAII). These Vecs
     /// are frozen-after-build (all pushes precede any element alias), so plain
@@ -446,7 +428,6 @@ impl Default for MdbColumn {
             col_size: 0,
             bind_ptr: std::ptr::null_mut(),
             len_ptr: std::ptr::null_mut(),
-            properties: HashMap::new(),
             num_sargs: 0,
             sargs: Vec::new(),
             idx_sarg_cache: Vec::new(),
@@ -482,7 +463,6 @@ impl Clone for MdbColumn {
             col_size: self.col_size,
             bind_ptr: self.bind_ptr,
             len_ptr: self.len_ptr,
-            properties: HashMap::new(),
             num_sargs: 0,
             sargs: Vec::new(),
             idx_sarg_cache: Vec::new(),
@@ -505,7 +485,6 @@ impl Clone for MdbColumn {
     }
 }
 
-#[repr(C)]
 pub struct mdbsargtree {
     pub op: i32,
     pub col: *mut MdbColumn,
@@ -530,7 +509,6 @@ impl Default for mdbsargtree {
     }
 }
 
-#[repr(C)]
 pub struct MdbIndexPage {
     pub pg: u32,
     pub start_pos: i32,
@@ -555,7 +533,6 @@ impl Default for MdbIndexPage {
     }
 }
 
-#[repr(C)]
 pub struct MdbIndexChain {
     pub cur_depth: i32,
     pub last_leaf_found: u32,
@@ -574,7 +551,6 @@ impl Default for MdbIndexChain {
     }
 }
 
-#[repr(C)]
 pub struct MdbTableDef {
     pub entry: *mut MdbCatalogEntry,
     pub name: [u8; MDB_MAX_OBJ_NAME + 1],
@@ -611,7 +587,7 @@ pub struct MdbTableDef {
     pub strategy: MdbStrategy,
     pub scan_idx: *mut MdbIndex,
     pub mdbidx: *mut MdbHandle,
-    pub chain: *mut MdbIndexChain,
+    pub chain: Option<Box<MdbIndexChain>>,
     pub props: *mut MdbProperties,
     pub num_var_cols: u32, /* to know if row has variable columns */
     /* temp table */
@@ -650,7 +626,7 @@ impl Default for MdbTableDef {
             strategy: MdbStrategy::default(),
             scan_idx: std::ptr::null_mut(),
             mdbidx: std::ptr::null_mut(),
-            chain: std::ptr::null_mut(),
+            chain: None,
             props: std::ptr::null_mut(),
             num_var_cols: 0,
             is_temp_table: 0,
@@ -659,7 +635,6 @@ impl Default for MdbTableDef {
     }
 }
 
-#[repr(C)]
 pub struct mdbindex {
     pub index_num: i32,
     pub name: [u8; MDB_MAX_OBJ_NAME + 1],
@@ -673,12 +648,7 @@ pub struct mdbindex {
     pub table: *mut MdbTableDef,
 }
 
-#[repr(C)]
-pub struct MdbColumnProp {
-    pub name: [u8; MDB_MAX_OBJ_NAME + 1],
-}
 
-#[repr(C)]
 #[derive(Default)]
 pub struct MdbField {
     pub value: *mut c_void,
@@ -690,7 +660,6 @@ pub struct MdbField {
     pub offset: i32,
 }
 
-#[repr(C)]
 #[derive(Default)]
 pub struct MdbSarg {
     pub op: i32,
@@ -705,7 +674,6 @@ pub struct MdbSarg {
 ///
 /// Defined here (rather than alongside the date routines) because it is part
 /// of the public conversion API.
-#[repr(C)]
 #[derive(Default, Clone, Copy)]
 pub struct Tm {
     pub tm_sec: i32,
@@ -844,20 +812,6 @@ impl mdbindex {
     }
 }
 
-impl MdbColumnProp {
-    #[inline]
-    pub fn name(&self) -> &std::ffi::CStr {
-        cbuf_to_cstr(&self.name)
-    }
-    #[inline]
-    pub fn name_bytes(&self) -> &[u8] {
-        self.name().to_bytes()
-    }
-    #[inline]
-    pub fn name_str(&self) -> std::borrow::Cow<'_, str> {
-        self.name().to_string_lossy()
-    }
-}
 
 impl MdbHandle {
     /// The current date format (set by `mdb_set_date_fmt`).

@@ -140,8 +140,8 @@ unsafe fn mdb_handle_from_stream(
     mdb_set_repid_fmt(&mut *mdb, MdbUuidFormat::MDB_BRACES_4_2_2_8);
 
     /* HAVE_ICONV */
-    (*mdb).iconv_in = (-1isize) as *mut c_void;
-    (*mdb).iconv_out = (-1isize) as *mut c_void;
+    (*mdb).iconv_in = None;
+    (*mdb).iconv_out = None;
 
     /* need something to bootstrap with, reassign after page 0 is read */
     (*mdb).fmt = &MdbJet3Constants;
@@ -266,7 +266,7 @@ pub unsafe fn mdb_close(mdb: *mut MdbHandle) {
         return;
     }
     mdb_free_catalog(&mut *(mdb));
-    g_free((*mdb).stats as *mut c_void);
+    // `stats` is an `Option<MdbStatistics>`; it drops with the handle below.
     // `backend_name` is an owned `Vec<u8>`; it drops with the handle below.
 
     if !(*mdb).f.is_null() {
@@ -381,8 +381,10 @@ unsafe fn _mdb_read_pg(mdb: &mut MdbHandle, alt: bool, pg: u64) -> isize {
         eprintln!("offset {} is beyond EOF", offset);
         return 0;
     }
-    if !mdb.stats.is_null() && (*mdb.stats).collect != 0 {
-        (*mdb.stats).pg_reads += 1;
+    if let Some(s) = &mut mdb.stats {
+        if s.collect != 0 {
+            s.pg_reads += 1;
+        }
     }
 
     if stream.seek(SeekFrom::Start(offset)).is_err() {

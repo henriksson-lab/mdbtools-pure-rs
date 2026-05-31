@@ -7,24 +7,17 @@ use std::io::Write;
 /// void mdb_stats_on(MdbHandle *mdb)
 ///
 /// Begins collection of statistics on an MDBHandle.
-pub unsafe fn mdb_stats_on(mdb: &mut MdbHandle) {
-    if mdb.stats.is_null() {
-        // g_malloc0(sizeof(MdbStatistics)) == calloc(1, ...)
-        mdb.stats = g_new0::<MdbStatistics>();
-    }
-
-    (*mdb.stats).collect = TRUE;
+pub fn mdb_stats_on(mdb: &mut MdbHandle) {
+    mdb.stats.get_or_insert_with(MdbStatistics::default).collect = TRUE;
 }
 
 /// void mdb_stats_off(MdbHandle *mdb)
 ///
 /// Turns off statistics collection.
-pub unsafe fn mdb_stats_off(mdb: &mut MdbHandle) {
-    if mdb.stats.is_null() {
-        return;
+pub fn mdb_stats_off(mdb: &mut MdbHandle) {
+    if let Some(s) = &mut mdb.stats {
+        s.collect = FALSE;
     }
-
-    (*mdb.stats).collect = FALSE;
 }
 
 /// void mdb_dump_stats(MdbHandle *mdb, FILE *outfile)
@@ -33,10 +26,8 @@ pub unsafe fn mdb_stats_off(mdb: &mut MdbHandle) {
 ///
 /// (The C original wrote unconditionally to `stdout`; the Rust port takes any
 ///  `std::io::Write` for testability.)
-pub unsafe fn mdb_dump_stats(mdb: &MdbHandle, outfile: &mut dyn Write) {
-    if mdb.stats.is_null() {
-        return;
+pub fn mdb_dump_stats(mdb: &MdbHandle, outfile: &mut dyn Write) {
+    if let Some(s) = &mdb.stats {
+        let _ = writeln!(outfile, "Physical Page Reads: {}", s.pg_reads);
     }
-
-    let _ = writeln!(outfile, "Physical Page Reads: {}", (*mdb.stats).pg_reads);
 }

@@ -1107,7 +1107,7 @@ pub unsafe fn mdb_index_scan_init(mdb: &mut MdbHandle, table: &mut MdbTableDef) 
     {
         table.strategy = MdbStrategy::MDB_INDEX_SCAN;
         table.scan_idx = mdb_index(&table.indices, i as usize);
-        table.chain = g_new0::<MdbIndexChain>();
+        table.chain = Some(Box::new(MdbIndexChain::default()));
         table.mdbidx = mdb_clone_handle(mdb);
         mdb_read_pg(&mut *table.mdbidx, (*table.scan_idx).first_pg as u64);
     }
@@ -1115,10 +1115,7 @@ pub unsafe fn mdb_index_scan_init(mdb: &mut MdbHandle, table: &mut MdbTableDef) 
 
 /// void mdb_index_scan_free(MdbTableDef *table)
 pub unsafe fn mdb_index_scan_free(table: &mut MdbTableDef) {
-    if !table.chain.is_null() {
-        g_free(table.chain as *mut std::os::raw::c_void);
-        table.chain = std::ptr::null_mut();
-    }
+    table.chain = None;
     if !table.mdbidx.is_null() {
         mdb_close(table.mdbidx);
         table.mdbidx = std::ptr::null_mut();
