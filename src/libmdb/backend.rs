@@ -996,10 +996,9 @@ fn quote_with_squotes(value: &[u8]) -> Vec<u8> {
 }
 
 /// const MdbBackendType* mdb_get_colbacktype(const MdbColumn *col)
-pub unsafe fn mdb_get_colbacktype(col: &MdbColumn) -> *const MdbBackendType {
+pub unsafe fn mdb_get_colbacktype(mdb: &MdbHandle, col: &MdbColumn) -> *const MdbBackendType {
     let c = &*col;
-    let backend = &*(*(*c.table).entry).mdb;
-    let backend = &*backend.default_backend_ptr();
+    let backend = &*mdb.default_backend_ptr();
     let col_type = c.col_type;
     if col_type > MDB_NUMERIC {
         return ptr::null();
@@ -1028,8 +1027,8 @@ pub unsafe fn mdb_get_colbacktype(col: &MdbColumn) -> *const MdbBackendType {
 /// Returns the backend type name as bytes (without a trailing NUL). For an
 /// unrecognised type the C original formatted `"Unknown_%04x"`; an empty Vec
 /// is returned only in the (defensive) case of a typed entry with no name.
-pub unsafe fn mdb_get_colbacktype_string(col: &MdbColumn) -> Vec<u8> {
-    let type_ = mdb_get_colbacktype(col);
+pub unsafe fn mdb_get_colbacktype_string(mdb: &MdbHandle, col: &MdbColumn) -> Vec<u8> {
+    let type_ = mdb_get_colbacktype(mdb, col);
     if type_.is_null() {
         // sprintf-equivalent of "Unknown_%04x".
         let v = (*col).col_type as u16;
@@ -1045,8 +1044,8 @@ pub unsafe fn mdb_get_colbacktype_string(col: &MdbColumn) -> Vec<u8> {
 }
 
 /// int mdb_colbacktype_takes_length(const MdbColumn *col)
-pub unsafe fn mdb_colbacktype_takes_length(col: &MdbColumn) -> i32 {
-    let type_ = mdb_get_colbacktype(col);
+pub unsafe fn mdb_colbacktype_takes_length(mdb: &MdbHandle, col: &MdbColumn) -> i32 {
+    let type_ = mdb_get_colbacktype(mdb, col);
     if type_.is_null() {
         return 0;
     }
@@ -1056,8 +1055,8 @@ pub unsafe fn mdb_colbacktype_takes_length(col: &MdbColumn) -> i32 {
 }
 
 /// static int mdb_colbacktype_takes_length_in_characters(const MdbColumn *col)
-unsafe fn mdb_colbacktype_takes_length_in_characters(col: &MdbColumn) -> i32 {
-    let type_ = mdb_get_colbacktype(col);
+unsafe fn mdb_colbacktype_takes_length_in_characters(mdb: &MdbHandle, col: &MdbColumn) -> i32 {
+    let type_ = mdb_get_colbacktype(mdb, col);
     if type_.is_null() {
         return 0;
     }
@@ -1879,17 +1878,17 @@ unsafe fn generate_table_schema(
             ((*backend_ptr).quote_schema_name.unwrap())(None, c.name().to_bytes()),
         );
         let qn = String::from_utf8_lossy(&quoted_name);
-        let tp = mdb_get_colbacktype_string(&*col);
+        let tp = mdb_get_colbacktype_string(&*mdb, &*col);
         let tp_s = String::from_utf8_lossy(&tp);
         let _ = write!(outfile, "\t{}\t\t\t{}", qn, tp_s);
 
-        if mdb_colbacktype_takes_length(&*col) != 0 {
+        if mdb_colbacktype_takes_length(&*mdb, &*col) != 0 {
             /* more portable version from DW patch */
             if c.col_size == 0 {
                 let _ = write!(outfile, " (255)");
             } else if c.col_scale != 0 {
                 let _ = write!(outfile, " ({}, {})", c.col_scale, c.col_prec);
-            } else if is_jet3(&*mdb) == 0 && mdb_colbacktype_takes_length_in_characters(&*col) != 0 {
+            } else if is_jet3(&*mdb) == 0 && mdb_colbacktype_takes_length_in_characters(&*mdb, &*col) != 0 {
                 let _ = write!(outfile, " ({})", c.col_size / 2);
             } else {
                 let _ = write!(outfile, " ({})", c.col_size);

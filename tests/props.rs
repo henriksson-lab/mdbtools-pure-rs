@@ -214,11 +214,10 @@ fn test_table_and_column_props_well_formed() {
         for i in 0..ncols {
             let col = mdb_column(cols, i);
             let cname = (*col).name_str().into_owned();
-            let Some(cpi) = (*col).props else {
+            let Some(cp) = (*col).props.as_ref() else {
                 continue;
             };
             cols_with_props += 1;
-            let cp = &(&(*(*(*col).table).entry).props)[cpi];
             let pairs = hash_to_pairs(&cp.hash);
             eprintln!("column `{cname}` props entries={:?}", pairs);
 

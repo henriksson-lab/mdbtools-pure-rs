@@ -1199,7 +1199,7 @@ pub unsafe fn mdb_sql_describe_table(sql: &mut MdbSQL) {
 
         // C: snprintf(tmpstr, sizeof, "%s", mdb_get_colbacktype_string(col))
         {
-            let src = mdb_get_colbacktype_string(&*col);
+            let src = mdb_get_colbacktype_string(&*mdb, &*col);
             write_into_cbuf_bytes(&mut tmpstr, &String::from_utf8_lossy(&src));
         }
         tmpsiz = mdb_ascii2unicode(

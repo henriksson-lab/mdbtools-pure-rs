@@ -517,7 +517,6 @@ impl MdbValue {
 }
 
 pub struct MdbColumn {
-    pub table: *mut MdbTableDef,
     pub name: [u8; MDB_MAX_OBJ_NAME + 1],
     pub col_type: i32,
     pub col_size: i32,
@@ -551,9 +550,11 @@ pub struct MdbColumn {
     pub col_scale: i32,
     pub is_long_auto: u8,
     pub is_uuid_auto: u8,
-    /// Index of this column's property set within the owning
-    /// `MdbCatalogEntry.props` (was a `*mut MdbProperties` alias).
-    pub props: Option<usize>,
+    /// This column's own property block, cloned from the catalog entry at read
+    /// time (was first a `*mut MdbProperties` alias, then an index into
+    /// `entry.props`). Owning it removes the `col.table` back-pointer that the
+    /// index-based form needed to reach `entry.props`.
+    pub props: Option<MdbProperties>,
     /* info needed for handling deleted/added columns */
     pub fixed_offset: i32,
     pub var_col_num: u32,
@@ -564,7 +565,6 @@ pub struct MdbColumn {
 impl Default for MdbColumn {
     fn default() -> Self {
         Self {
-            table: std::ptr::null_mut(),
             name: [0; MDB_MAX_OBJ_NAME + 1],
             col_type: 0,
             col_size: 0,
@@ -600,7 +600,6 @@ impl Clone for MdbColumn {
     /// sargs). This avoids two `MdbColumn`s owning the same `MdbSarg` pointers.
     fn clone(&self) -> Self {
         Self {
-            table: self.table,
             name: self.name,
             col_type: self.col_type,
             col_size: self.col_size,
@@ -623,7 +622,7 @@ impl Clone for MdbColumn {
             col_scale: self.col_scale,
             is_long_auto: self.is_long_auto,
             is_uuid_auto: self.is_uuid_auto,
-            props: self.props,
+            props: self.props.clone(),
             fixed_offset: self.fixed_offset,
             var_col_num: self.var_col_num,
             row_col_num: self.row_col_num,

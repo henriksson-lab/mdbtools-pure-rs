@@ -106,7 +106,7 @@ fn test_create_temp_table_and_columns() {
         );
         assert_eq!(tcol0.col_num, 0, "first col_num should be 0");
         assert_eq!(tcol0.var_col_num, 0, "first var_col_num should be 0");
-        assert_eq!(tcol0.table, table, "col.table backref");
+        // (col.table back-pointer removed — columns no longer alias their table)
 
         // Column 1: fixed INT "id". For non-TEXT/MEMO, fill uses
         // mdb_col_fixed_size -> INT == 2 bytes.

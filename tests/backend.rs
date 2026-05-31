@@ -80,8 +80,8 @@ unsafe fn set_backend(mdb: *mut MdbHandle, name: &str) {
     assert_eq!(rc, 1, "mdb_set_default_backend({name}) should succeed");
 }
 
-unsafe fn typestr(col: *mut MdbColumn) -> String {
-    String::from_utf8_lossy(&mdb_get_colbacktype_string(&*col)).into_owned()
+unsafe fn typestr(mdb: *mut MdbHandle, col: *mut MdbColumn) -> String {
+    String::from_utf8_lossy(&mdb_get_colbacktype_string(&*mdb, &*col)).into_owned()
 }
 
 /// Per-backend type-name mapping for known column types in Customers/Orders.
@@ -128,81 +128,81 @@ fn test_per_backend_type_mapping() {
 
         // ---- access ----
         set_backend(mdb, "access");
-        assert_eq!(typestr(text_col), "Text");
-        assert_eq!(typestr(long_col), "Long Integer");
-        assert_eq!(typestr(money_col), "Currency");
+        assert_eq!(typestr(mdb, text_col), "Text");
+        assert_eq!(typestr(mdb, long_col), "Long Integer");
+        assert_eq!(typestr(mdb, money_col), "Currency");
         // access has no type_shortdate -> always the table entry "DateTime".
-        assert_eq!(typestr(dt_col), "DateTime");
+        assert_eq!(typestr(mdb, dt_col), "DateTime");
         // TEXT needs char_length; LONGINT/MONEY/DATETIME do not.
-        assert_eq!(mdb_colbacktype_takes_length(&*text_col), 1);
-        assert_eq!(mdb_colbacktype_takes_length(&*long_col), 0);
-        assert_eq!(mdb_colbacktype_takes_length(&*money_col), 0);
-        assert_eq!(mdb_colbacktype_takes_length(&*dt_col), 0);
+        assert_eq!(mdb_colbacktype_takes_length(&*mdb, &*text_col), 1);
+        assert_eq!(mdb_colbacktype_takes_length(&*mdb, &*long_col), 0);
+        assert_eq!(mdb_colbacktype_takes_length(&*mdb, &*money_col), 0);
+        assert_eq!(mdb_colbacktype_takes_length(&*mdb, &*dt_col), 0);
 
         // ---- postgres ----
         set_backend(mdb, "postgres");
-        assert_eq!(typestr(text_col), "VARCHAR");
+        assert_eq!(typestr(mdb, text_col), "VARCHAR");
         // both MDB_INT and MDB_LONGINT map to INTEGER in postgres
-        assert_eq!(typestr(long_col), "INTEGER");
-        assert_eq!(typestr(money_col), "NUMERIC(15,2)");
+        assert_eq!(typestr(mdb, long_col), "INTEGER");
+        assert_eq!(typestr(mdb, money_col), "NUMERIC(15,2)");
         // postgres has a shortdate type ("DATE") and datetime
         // ("TIMESTAMP WITHOUT TIME ZONE"); which applies depends on
         // mdb_col_is_shortdate(col).
-        let pg_dt = typestr(dt_col);
+        let pg_dt = typestr(mdb, dt_col);
         assert!(
             pg_dt == "TIMESTAMP WITHOUT TIME ZONE" || pg_dt == "DATE",
             "postgres datetime mapped to unexpected `{pg_dt}`"
         );
-        assert_eq!(mdb_colbacktype_takes_length(&*text_col), 1);
-        assert_eq!(mdb_colbacktype_takes_length(&*long_col), 0);
+        assert_eq!(mdb_colbacktype_takes_length(&*mdb, &*text_col), 1);
+        assert_eq!(mdb_colbacktype_takes_length(&*mdb, &*long_col), 0);
 
         // ---- mysql ----
         set_backend(mdb, "mysql");
-        assert_eq!(typestr(text_col), "varchar");
-        assert_eq!(typestr(long_col), "int");
-        assert_eq!(typestr(money_col), "float");
-        let my_dt = typestr(dt_col);
+        assert_eq!(typestr(mdb, text_col), "varchar");
+        assert_eq!(typestr(mdb, long_col), "int");
+        assert_eq!(typestr(mdb, money_col), "float");
+        let my_dt = typestr(mdb, dt_col);
         assert!(
             my_dt == "datetime" || my_dt == "date",
             "mysql datetime mapped to unexpected `{my_dt}`"
         );
-        assert_eq!(mdb_colbacktype_takes_length(&*text_col), 1);
+        assert_eq!(mdb_colbacktype_takes_length(&*mdb, &*text_col), 1);
 
         // ---- oracle ----
         set_backend(mdb, "oracle");
-        assert_eq!(typestr(text_col), "VARCHAR2");
-        assert_eq!(typestr(long_col), "NUMBER(11)");
-        assert_eq!(typestr(money_col), "NUMBER(15,2)");
-        let or_dt = typestr(dt_col);
+        assert_eq!(typestr(mdb, text_col), "VARCHAR2");
+        assert_eq!(typestr(mdb, long_col), "NUMBER(11)");
+        assert_eq!(typestr(mdb, money_col), "NUMBER(15,2)");
+        let or_dt = typestr(mdb, dt_col);
         assert!(
             or_dt == "TIMESTAMP" || or_dt == "DATE",
             "oracle datetime mapped to unexpected `{or_dt}`"
         );
-        assert_eq!(mdb_colbacktype_takes_length(&*text_col), 1);
+        assert_eq!(mdb_colbacktype_takes_length(&*mdb, &*text_col), 1);
 
         // ---- sybase ----
         set_backend(mdb, "sybase");
-        assert_eq!(typestr(text_col), "nvarchar");
-        assert_eq!(typestr(long_col), "int");
-        assert_eq!(typestr(money_col), "money");
-        let sy_dt = typestr(dt_col);
+        assert_eq!(typestr(mdb, text_col), "nvarchar");
+        assert_eq!(typestr(mdb, long_col), "int");
+        assert_eq!(typestr(mdb, money_col), "money");
+        let sy_dt = typestr(mdb, dt_col);
         assert!(
             sy_dt == "smalldatetime" || sy_dt == "DATE",
             "sybase datetime mapped to unexpected `{sy_dt}`"
         );
-        assert_eq!(mdb_colbacktype_takes_length(&*text_col), 1);
+        assert_eq!(mdb_colbacktype_takes_length(&*mdb, &*text_col), 1);
 
         // ---- sqlite ----
         set_backend(mdb, "sqlite");
         // sqlite TEXT maps to "varchar" but with no length flags set.
-        assert_eq!(typestr(text_col), "varchar");
-        assert_eq!(typestr(long_col), "INTEGER");
-        assert_eq!(typestr(money_col), "REAL");
+        assert_eq!(typestr(mdb, text_col), "varchar");
+        assert_eq!(typestr(mdb, long_col), "INTEGER");
+        assert_eq!(typestr(mdb, money_col), "REAL");
         // sqlite has no type_shortdate -> always table entry "DateTime".
-        assert_eq!(typestr(dt_col), "DateTime");
+        assert_eq!(typestr(mdb, dt_col), "DateTime");
         // sqlite type table has no length flags at all.
-        assert_eq!(mdb_colbacktype_takes_length(&*text_col), 0);
-        assert_eq!(mdb_colbacktype_takes_length(&*long_col), 0);
+        assert_eq!(mdb_colbacktype_takes_length(&*mdb, &*text_col), 0);
+        assert_eq!(mdb_colbacktype_takes_length(&*mdb, &*long_col), 0);
 
         // ---- validity of mdb_set_default_backend ----
         for name in ["access", "oracle", "sybase", "postgres", "mysql", "sqlite"] {

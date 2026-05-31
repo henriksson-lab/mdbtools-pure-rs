@@ -323,11 +323,13 @@ pub unsafe fn mdb_index_swap_n(src: *mut u8, sz: i32, dest: *mut u8) {
 
 /// void mdb_index_cache_sarg(MdbColumn *col, MdbSarg *sarg, MdbSarg *idx_sarg)
 pub unsafe fn mdb_index_cache_sarg(
+    mdb: &mut MdbHandle,
     col: &mut MdbColumn,
     sarg: &MdbSarg,
     idx_sarg: &mut MdbSarg,
 ) {
-    // Bind-once: `col` is read-only; `idx_sarg` is the write target.
+    // Bind-once: `col` is read-only; `idx_sarg` is the write target. `mdb` is
+    // the index-scan handle (was reached via the removed `col.table.mdbidx`).
     let col: &MdbColumn = &*col;
     let idx_sarg: &mut MdbSarg = &mut *idx_sarg;
 
@@ -338,8 +340,7 @@ pub unsafe fn mdb_index_cache_sarg(
             let mut src_nul = src.to_vec();
             src_nul.push(0);
             let mut hashbuf = vec![0u8; src.len() + 1];
-            let idxh = (&mut (*col.table).mdbidx).as_deref_mut().unwrap();
-            mdb_index_hash_text(idxh, src_nul.as_ptr(), hashbuf.as_mut_ptr());
+            mdb_index_hash_text(mdb, src_nul.as_ptr(), hashbuf.as_mut_ptr());
             hashbuf.truncate(src.len()); // drop the trailing NUL the hash wrote
             idx_sarg.value = MdbValue::Text(hashbuf);
         }
@@ -400,7 +401,7 @@ pub unsafe fn mdb_index_test_sargs(
                 // Clone the source sarg (MdbValue is not POD), then let
                 // cache_sarg populate it; push the owned value.
                 let mut idx_sarg_val: MdbSarg = (*sarg).clone();
-                mdb_index_cache_sarg(&mut *col, &*sarg, &mut idx_sarg_val);
+                mdb_index_cache_sarg(&mut *mdb, &mut *col, &*sarg, &mut idx_sarg_val);
                 (*col).idx_sarg_cache.push(idx_sarg_val);
                 j += 1;
             }

@@ -366,8 +366,6 @@ pub unsafe fn mdb_read_columns(table: &mut MdbTableDef) -> bool {
         pcol = Box::into_raw(Box::new(MdbColumn::default()));
         {
             let pc = &mut *pcol;
-            pc.table = table_ptr;
-
             pc.col_type = col[0] as i32;
 
             // col_num_offset == 1 or 5
@@ -465,7 +463,7 @@ pub unsafe fn mdb_read_columns(table: &mut MdbTableDef) -> bool {
             for j in 0..allprops.len() {
                 let props = &allprops[j];
                 if props.name.as_deref() == Some(pc.name().to_bytes()) {
-                    pc.props = Some(j);
+                    pc.props = Some(props.clone());
                     break;
                 }
             }
@@ -511,15 +509,15 @@ pub unsafe fn mdb_table_dump(entry: &mut MdbCatalogEntry, outfile: &mut dyn Writ
         let c = &*col;
 
         let name_s = c.name_str();
-        let type_p = mdb_get_colbacktype_string(&*col);
+        let type_p = mdb_get_colbacktype_string(&*t.entry.mdb, &*col);
         let type_s = String::from_utf8_lossy(&type_p);
         let _ = writeln!(
             outfile,
             "column {} Name: {:<20} Type: {}({})",
             i, name_s, type_s, c.col_size,
         );
-        if let Some(pi) = c.props {
-            mdb_dump_props(&(&(*t.entry).props)[pi], outfile, false);
+        if let Some(p) = &c.props {
+            mdb_dump_props(p, outfile, false);
         }
     }
 
@@ -581,8 +579,7 @@ pub unsafe fn mdb_table_get_prop(table: &MdbTableDef, key: &[u8]) -> Option<Vec<
 
 /// Look up a column property by `key`, returning its value bytes if present.
 pub unsafe fn mdb_col_get_prop(col: &MdbColumn, key: &[u8]) -> Option<Vec<u8>> {
-    let pi = col.props?;
-    let props = &(&(*(*col.table).entry).props)[pi];
+    let props = col.props.as_ref()?;
     props.hash.get(key).map(|v| prop_value_bytes(v))
 }
 
