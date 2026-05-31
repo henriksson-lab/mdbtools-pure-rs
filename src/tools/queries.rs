@@ -314,7 +314,7 @@ pub fn run(args: Args) -> i32 {
 }
 
 /// void mdb_list_queries(MdbHandle *mdb, int line_break, char *delimiter)
-unsafe fn list_queries(catalog: &Catalog<'_>, line_break: i32, delimiter: Option<&[u8]>) {
+fn list_queries(catalog: &Catalog<'_>, line_break: i32, delimiter: Option<&[u8]>) {
     for entry in catalog
         .iter()
         .filter(|entry| entry.object_type() == MDB_QUERY)

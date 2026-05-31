@@ -326,19 +326,19 @@ pub unsafe fn mdb_sql_run_query(
 }
 
 /// void mdb_sql_set_maxrow(MdbSQL *sql, int maxrow)
-pub unsafe fn mdb_sql_set_maxrow(sql: &mut MdbSQL, maxrow: i32) {
+pub fn mdb_sql_set_maxrow(sql: &mut MdbSQL, maxrow: i32) {
     (*sql).max_rows = maxrow as i64;
 }
 
 /// Free SQL column descriptors.
-unsafe fn mdb_sql_free_columns(columns: &mut Vec<Box<MdbSQLColumn>>) {
+fn mdb_sql_free_columns(columns: &mut Vec<Box<MdbSQLColumn>>) {
     for _c in columns.drain(..) {
         // The owned Box drops at end of each iteration.
     }
 }
 
 /// Free SQL table descriptors.
-unsafe fn mdb_sql_free_tables(tables: &mut Vec<MdbSQLTable>) {
+fn mdb_sql_free_tables(tables: &mut Vec<MdbSQLTable>) {
     // Owned `MdbSQLTable` values drop on clear (name `Vec<u8>` / alias freed).
     tables.clear();
 }
@@ -666,7 +666,7 @@ fn r_strptime(data: &[u8], format: &[u8], tm: &mut Tm) -> Result<(), ()> {
 /// fields the SQL engine actually consumes (tm_year, tm_mon, tm_mday,
 /// tm_hour, tm_min, tm_sec). Handles the full positive and negative
 /// timestamp range via day-of-epoch arithmetic.
-unsafe fn unix_to_tm(t: i64, tm: &mut Tm) {
+fn unix_to_tm(t: i64, tm: &mut Tm) {
     let secs_per_day: i64 = 86400;
     let mut days = t.div_euclid(secs_per_day);
     let mut tod = t.rem_euclid(secs_per_day);
@@ -1006,7 +1006,7 @@ pub unsafe fn mdb_sql_reset(sql: &mut MdbSQL) {
 }
 
 /// static void print_break(int sz, int first)
-unsafe fn print_break(sz: i32, first: i32) {
+fn print_break(sz: i32, first: i32) {
     if first != 0 {
         print!("+");
     }

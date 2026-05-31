@@ -151,7 +151,7 @@ impl Lexer {
     /// The scanner entry point.  Mirrors flex `yylex`: returns the next token
     /// code (0 at end of input) and, for value-bearing tokens, stores the
     /// semantic value into `*yylval`.
-    pub unsafe fn yylex(&mut self, yylval: &mut YYSTYPE) -> i32 {
+    pub fn yylex(&mut self, yylval: &mut YYSTYPE) -> i32 {
         loop {
             let rem = self.remaining();
             if rem.is_empty() {

@@ -913,7 +913,7 @@ pub unsafe fn mdb_index_find_row(
 }
 
 /// void mdb_index_walk(MdbTableDef *table, MdbIndex *idx)
-pub unsafe fn mdb_index_walk(_table: &mut MdbTableDef, _idx: &mut MdbIndex) {
+pub fn mdb_index_walk(_table: &mut MdbTableDef, _idx: &mut MdbIndex) {
     /*
         MdbHandle *mdb = table->entry->mdb;
         int cur_pos = 0;
@@ -1131,7 +1131,7 @@ pub unsafe fn mdb_index_scan_free(table: &mut MdbTableDef) {
 }
 
 /// Free all index definitions in `indices`.
-pub unsafe fn mdb_free_indices(indices: &mut Vec<MdbIndex>) {
+pub fn mdb_free_indices(indices: &mut Vec<MdbIndex>) {
     // `MdbIndex` is a flat struct (no inner heap fields); clearing drops the
     // owned values, same as the old per-element `g_free`.
     indices.clear();

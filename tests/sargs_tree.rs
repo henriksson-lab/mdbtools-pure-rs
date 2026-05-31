@@ -184,7 +184,7 @@ fn test_int_leaf_all_ops() {
 
 #[test]
 fn test_double_leaf_all_ops() {
-    unsafe {
+    {
         // mdb_test_double(op, vd, d): vd is the sarg value, d is the field value.
         // EQUAL
         assert_eq!(mdb_test_double(MDB_EQUAL, 1.5, 1.5), 1);

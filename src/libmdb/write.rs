@@ -22,7 +22,7 @@ use std::os::raw::{c_char, c_void};
 /// (a `#[repr(C)]` field), so we deref it inside `unsafe`. Caller passes
 /// `is_jet3(&*mdb)` from an `unsafe` context where `mdb` is known valid.
 #[inline]
-unsafe fn is_jet3(mdb: &MdbHandle) -> bool {
+fn is_jet3(mdb: &MdbHandle) -> bool {
     mdb.f.as_ref().unwrap().borrow().jet_version == MDB_VER_JET3 as u32
 }
 
@@ -212,7 +212,7 @@ unsafe fn mdb_crack_row3(
 /// range afterwards; decoding eagerly means we must not index out of bounds on
 /// a malformed row (callers such as `prindex` deliberately over-state the row
 /// size), so clamp here and let the post-decode guard reject the row.
-unsafe fn pg_field_slice(mdb: &MdbHandle, off: usize, siz: i32) -> &[u8] {
+fn pg_field_slice(mdb: &MdbHandle, off: usize, siz: i32) -> &[u8] {
     let len = mdb.pg_buf.len();
     let start = off.min(len);
     let end = (off + siz.max(0) as usize).min(len);
@@ -617,7 +617,7 @@ pub unsafe fn mdb_pg_get_freespace(mdb: &mut MdbHandle) -> i32 {
 }
 
 /// void *mdb_new_leaf_pg(MdbCatalogEntry *entry)
-pub unsafe fn mdb_new_leaf_pg(mdb: &MdbHandle, entry: &MdbCatalogEntry) -> Vec<u8> {
+pub fn mdb_new_leaf_pg(mdb: &MdbHandle, entry: &MdbCatalogEntry) -> Vec<u8> {
     let pg_size = (*mdb.fmt).pg_size as usize;
     let mut new_pg: Vec<u8> = vec![0u8; pg_size];
 
@@ -628,7 +628,7 @@ pub unsafe fn mdb_new_leaf_pg(mdb: &MdbHandle, entry: &MdbCatalogEntry) -> Vec<u
 }
 
 /// void *mdb_new_data_pg(MdbCatalogEntry *entry)
-pub unsafe fn mdb_new_data_pg(mdb: &MdbHandle, entry: &MdbCatalogEntry) -> Vec<u8> {
+pub fn mdb_new_data_pg(mdb: &MdbHandle, entry: &MdbCatalogEntry) -> Vec<u8> {
     let fmt: &MdbFormatConstants = &*(*mdb).fmt;
     let pg_size = fmt.pg_size as usize;
     let mut new_pg: Vec<u8> = vec![0u8; pg_size];

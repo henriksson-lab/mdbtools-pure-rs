@@ -25,7 +25,7 @@ fn copy_cstr_bounded(dst: &mut [u8], src: &[u8]) {
 }
 
 /// void mdb_fill_temp_col(MdbColumn *tcol, char *col_name, int col_size, int col_type, int is_fixed)
-pub unsafe fn mdb_fill_temp_col(
+pub fn mdb_fill_temp_col(
     tcol: &mut MdbColumn,
     col_name: &[u8],
     col_size: i32,
@@ -89,7 +89,7 @@ pub unsafe fn mdb_create_temp_table(mdb: &mut MdbHandle, name: &[u8]) -> *mut Md
 }
 
 /// void mdb_temp_table_add_col(MdbTableDef *table, MdbColumn *col)
-pub unsafe fn mdb_temp_table_add_col(table: &mut MdbTableDef, col: &mut MdbColumn) {
+pub fn mdb_temp_table_add_col(table: &mut MdbTableDef, col: &mut MdbColumn) {
     col.col_num = table.num_cols as i32;
     if col.is_fixed == 0 {
         col.var_col_num = table.num_var_cols;

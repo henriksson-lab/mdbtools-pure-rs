@@ -101,7 +101,7 @@ fn test_ilike_cmp_case_insensitive() {
 /// Build a string sarg node and run mdb_test_string directly across ops.
 #[test]
 fn test_sarg_string_ops() {
-    unsafe {
+    {
         let mk = |op: c_int, val: &str| -> MdbSargNode {
             let mut node: MdbSargNode = MdbSargNode::default();
             node.op = op;
@@ -140,7 +140,7 @@ fn test_sarg_string_ops() {
 /// Build an int sarg node and run mdb_test_int directly across ops.
 #[test]
 fn test_sarg_int_ops() {
-    unsafe {
+    {
         let mk = |op: c_int, val: c_int| -> MdbSargNode {
             let mut node: MdbSargNode = MdbSargNode::default();
             node.op = op;

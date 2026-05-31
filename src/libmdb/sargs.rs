@@ -56,7 +56,7 @@ pub fn sarg_child_ptr(child: &Option<Box<MdbSargNode>>) -> *mut MdbSargNode {
 }
 
 /// Test a single sarg node against a byte-string column value.
-pub unsafe fn mdb_test_string_bytes(node: &MdbSargNode, s: &[u8]) -> i32 {
+pub fn mdb_test_string_bytes(node: &MdbSargNode, s: &[u8]) -> i32 {
     let value = node.value.as_bytes();
     if node.op == MDB_LIKE {
         return mdb_like_cmp_bytes(s, value);
@@ -80,7 +80,7 @@ pub unsafe fn mdb_test_string_bytes(node: &MdbSargNode, s: &[u8]) -> i32 {
 }
 
 /// int mdb_test_int(MdbSargNode *node, gint32 i)
-pub unsafe fn mdb_test_int(node: &MdbSargNode, i: i32) -> i32 {
+pub fn mdb_test_int(node: &MdbSargNode, i: i32) -> i32 {
     let val: i32 = node.value.as_i32();
     match node.op {
         //fprintf(stderr, "comparing %ld and %ld\n", i, node->value.i);
@@ -110,7 +110,7 @@ fn poor_mans_trunc(x: c_double) -> c_double {
 }
 
 /// int mdb_test_double(int op, double vd, double d)
-pub unsafe fn mdb_test_double(op: i32, vd: c_double, d: c_double) -> i32 {
+pub fn mdb_test_double(op: i32, vd: c_double, d: c_double) -> i32 {
     match op {
         //fprintf(stderr, "comparing %lf and %lf\n", d, node->value.d);
         MDB_EQUAL => (vd == d) as i32,
@@ -128,7 +128,7 @@ pub unsafe fn mdb_test_double(op: i32, vd: c_double, d: c_double) -> i32 {
 
 /// Mark indexable sargs in an sarg tree. `table` owns the columns the node's
 /// `col` index refers to.
-pub unsafe fn mdb_find_indexable_sargs(table: &mut MdbTableDef, node: &mut MdbSargNode) -> i32 {
+pub fn mdb_find_indexable_sargs(table: &mut MdbTableDef, node: &mut MdbSargNode) -> i32 {
     let mut sarg = MdbSarg::default();
     let node = &*node;
 
@@ -306,7 +306,7 @@ pub unsafe fn mdb_test_sargs(
 }
 
 /// int mdb_add_sarg(MdbColumn *col, MdbSarg *in_sarg)
-pub unsafe fn mdb_add_sarg(col: &mut MdbColumn, in_sarg: &MdbSarg) -> i32 {
+pub fn mdb_add_sarg(col: &mut MdbColumn, in_sarg: &MdbSarg) -> i32 {
     // Deep-copy the borrowed source (the value-equivalent of the old
     // `g_memdup`); `MdbSarg` now owns heap data via `MdbValue`, so a bitwise
     // `ptr::read` would double-own the buffer.

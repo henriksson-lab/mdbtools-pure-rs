@@ -64,7 +64,7 @@ unsafe fn mdb_read_props_list(
 }
 
 /// void mdb_free_props(MdbProperties *props)
-pub unsafe fn mdb_free_props(props: MdbProperties) {
+pub fn mdb_free_props(props: MdbProperties) {
     // `name` is an owned `Option<Vec<u8>>` that frees itself on drop — no manual
     // free needed.
     // The `hash` field (a `HashMap` owning `Vec<u8>` keys/values) is dropped
@@ -79,7 +79,7 @@ pub unsafe fn mdb_alloc_props() -> *mut MdbProperties {
 
 /// Insert a (name, value) pair into a property hash. Values are stored with a
 /// trailing NUL because existing property consumers expose them as C strings.
-unsafe fn props_hash_insert_bytes(
+fn props_hash_insert_bytes(
     hash: &mut HashMap<Vec<u8>, Vec<u8>>,
     name: &[u8],
     value: &[u8],
@@ -191,7 +191,7 @@ unsafe fn mdb_read_props(
 }
 
 /// void mdb_dump_props(MdbProperties *props, FILE *outfile, int show_name)
-pub unsafe fn mdb_dump_props(props: &MdbProperties, outfile: &mut dyn Write, show_name: bool) {
+pub fn mdb_dump_props(props: &MdbProperties, outfile: &mut dyn Write, show_name: bool) {
     if show_name {
         let name_s = if let Some(n) = &props.name {
             String::from_utf8_lossy(n).into_owned()

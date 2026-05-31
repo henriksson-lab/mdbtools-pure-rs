@@ -441,7 +441,7 @@ pub fn mdb_get_byte(buf: &[u8], offset: i32) -> u8 {
 }
 
 /// unsigned char mdb_pg_get_byte(MdbHandle *mdb, int offset)
-pub unsafe fn mdb_pg_get_byte(mdb: &mut MdbHandle, offset: i32) -> u8 {
+pub fn mdb_pg_get_byte(mdb: &mut MdbHandle, offset: i32) -> u8 {
     if offset < 0 || (offset + 1) as isize > (*mdb.fmt).pg_size {
         return u8::MAX;
     }
@@ -456,7 +456,7 @@ pub fn mdb_get_int16(buf: &[u8], offset: i32) -> i32 {
 }
 
 /// int mdb_pg_get_int16(MdbHandle *mdb, int offset)
-pub unsafe fn mdb_pg_get_int16(mdb: &mut MdbHandle, offset: i32) -> i32 {
+pub fn mdb_pg_get_int16(mdb: &mut MdbHandle, offset: i32) -> i32 {
     if offset < 0 || (offset + 2) as isize > (*mdb.fmt).pg_size {
         return -1;
     }
@@ -483,7 +483,7 @@ pub fn mdb_get_int32(buf: &[u8], offset: i32) -> i64 {
 }
 
 /// long mdb_pg_get_int32(MdbHandle *mdb, int offset)
-pub unsafe fn mdb_pg_get_int32(mdb: &mut MdbHandle, offset: i32) -> i64 {
+pub fn mdb_pg_get_int32(mdb: &mut MdbHandle, offset: i32) -> i64 {
     if offset < 0 || (offset + 4) as isize > (*mdb.fmt).pg_size {
         return -1;
     }
@@ -502,7 +502,7 @@ pub fn mdb_get_single(buf: &[u8], offset: i32) -> f32 {
 }
 
 /// float mdb_pg_get_single(MdbHandle *mdb, int offset)
-pub unsafe fn mdb_pg_get_single(mdb: &mut MdbHandle, offset: i32) -> f32 {
+pub fn mdb_pg_get_single(mdb: &mut MdbHandle, offset: i32) -> f32 {
     if offset < 0 || (offset + 4) as isize > (*mdb.fmt).pg_size {
         return -1.0;
     }
@@ -525,7 +525,7 @@ pub fn mdb_get_double(buf: &[u8], offset: i32) -> f64 {
 }
 
 /// double mdb_pg_get_double(MdbHandle *mdb, int offset)
-pub unsafe fn mdb_pg_get_double(mdb: &mut MdbHandle, offset: i32) -> f64 {
+pub fn mdb_pg_get_double(mdb: &mut MdbHandle, offset: i32) -> f64 {
     if offset < 0 || (offset + 8) as isize > (*mdb.fmt).pg_size {
         return -1.0;
     }
@@ -534,7 +534,7 @@ pub unsafe fn mdb_pg_get_double(mdb: &mut MdbHandle, offset: i32) -> f64 {
 }
 
 /// int mdb_set_pos(MdbHandle *mdb, int pos)
-pub unsafe fn mdb_set_pos(mdb: &mut MdbHandle, pos: i32) -> i32 {
+pub fn mdb_set_pos(mdb: &mut MdbHandle, pos: i32) -> i32 {
     if pos < 0 || pos as isize >= (*mdb.fmt).pg_size {
         return 0;
     }

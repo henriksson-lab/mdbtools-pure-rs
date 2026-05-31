@@ -6,7 +6,7 @@ use crate::libmdb::write::mdb_pg_get_freespace;
 use crate::mdbtools::*;
 
 /// static gint32 mdb_map_find_next0(MdbHandle *mdb, unsigned char *map, unsigned int map_sz, guint32 start_pg)
-unsafe fn mdb_map_find_next0(_mdb: &mut MdbHandle, map: &[u8], map_sz: u32, start_pg: u32) -> i32 {
+fn mdb_map_find_next0(_mdb: &mut MdbHandle, map: &[u8], map_sz: u32, start_pg: u32) -> i32 {
     if map_sz < 5 {
         return 0;
     }

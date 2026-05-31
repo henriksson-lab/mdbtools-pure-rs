@@ -36,7 +36,7 @@ unsafe fn cstr_len(p: *const c_char) -> usize {
 
 /// `IS_JET3(mdb)` macro: `mdb->f->jet_version == MDB_VER_JET3`.
 #[inline]
-unsafe fn IS_JET3(mdb: &MdbHandle) -> bool {
+fn IS_JET3(mdb: &MdbHandle) -> bool {
     mdb.f.as_ref().unwrap().borrow().jet_version == MDB_VER_JET3 as u32
 }
 
@@ -631,7 +631,7 @@ fn encoding_for_code_page(code_page: i32) -> Encoding {
 }
 
 /// void mdb_iconv_init(MdbHandle *mdb)
-pub unsafe fn mdb_iconv_init(mdb: &mut MdbHandle) {
+pub fn mdb_iconv_init(mdb: &mut MdbHandle) {
     // Close any previously installed descriptors (mirroring iconv_open
     // behaviour: a second mdb_iconv_init would leak otherwise).
     mdb_iconv_close(mdb);
@@ -673,7 +673,7 @@ fn encoding_from_iconv_name(name: &str) -> Encoding {
 }
 
 /// void mdb_iconv_close(MdbHandle *mdb)
-pub unsafe fn mdb_iconv_close(mdb: &mut MdbHandle) {
+pub fn mdb_iconv_close(mdb: &mut MdbHandle) {
     let mdb = &mut *mdb;
     mdb.iconv_in = None;
     mdb.iconv_out = None;

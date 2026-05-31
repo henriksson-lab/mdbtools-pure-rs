@@ -1325,7 +1325,7 @@ pub unsafe fn mdb_register_backend(
 }
 
 /// void mdb_remove_backends(MdbHandle *mdb)
-pub unsafe fn mdb_remove_backends(mdb: &mut MdbHandle) {
+pub fn mdb_remove_backends(mdb: &mut MdbHandle) {
     // Owned `Box<MdbBackend>` values drop with the map; `default_backend()`
     // then resolves to None.
     (*mdb).backends.clear();
@@ -1367,7 +1367,7 @@ pub unsafe fn mdb_set_default_backend(mdb: &mut MdbHandle, backend_name: &[u8]) 
 }
 
 /// static char *mdb_get_index_name(int backend, MdbTableDef *table, MdbIndex *idx)
-unsafe fn mdb_get_index_name(
+fn mdb_get_index_name(
     backend: i32,
     table: &mut MdbTableDef,
     idx: &mut MdbIndex,
@@ -2213,7 +2213,7 @@ pub unsafe fn mdb_print_col(
 
 /// IS_JET3(mdb) macro: (mdb->f->jet_version==MDB_VER_JET3)
 #[inline]
-unsafe fn is_jet3(mdb: &MdbHandle) -> i32 {
+fn is_jet3(mdb: &MdbHandle) -> i32 {
     ((*mdb).f.as_ref().unwrap().borrow().jet_version as i32 == MDB_VER_JET3) as i32
 }
 

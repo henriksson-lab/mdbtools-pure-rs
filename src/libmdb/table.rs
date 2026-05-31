@@ -51,7 +51,7 @@ fn copy_cstr_into(dst: &mut [u8], src: Option<&[u8]>) {
 
 /// IS_JET3(mdb) macro
 #[inline]
-unsafe fn is_jet3(mdb: &mut MdbHandle) -> bool {
+fn is_jet3(mdb: &mut MdbHandle) -> bool {
     (*mdb).f.as_ref().unwrap().borrow().jet_version == MDB_VER_JET3 as u32
 }
 
@@ -330,12 +330,12 @@ pub unsafe fn mdb_column(cols: &[Box<MdbColumn>], i: usize) -> *mut MdbColumn {
 }
 
 /// Append a cloned column definition to `columns`.
-pub unsafe fn mdb_append_column(columns: &mut Vec<Box<MdbColumn>>, in_col: &mut MdbColumn) {
+pub fn mdb_append_column(columns: &mut Vec<Box<MdbColumn>>, in_col: &mut MdbColumn) {
     columns.push(Box::new((*in_col).clone()));
 }
 
 /// Free all column definitions in `columns`.
-pub unsafe fn mdb_free_columns(columns: &mut Vec<Box<MdbColumn>>) {
+pub fn mdb_free_columns(columns: &mut Vec<Box<MdbColumn>>) {
     // Each owned box drops here, recursively freeing the column's
     // `sargs`/`idx_sarg_cache` (`Vec<Box<MdbSarg>>`).
     columns.clear();
@@ -580,19 +580,19 @@ fn prop_value_bytes(v: &[u8]) -> Vec<u8> {
 }
 
 /// Look up a table property by `key`, returning its value bytes if present.
-pub unsafe fn mdb_table_get_prop(table: &MdbTableDef, key: &[u8]) -> Option<Vec<u8>> {
+pub fn mdb_table_get_prop(table: &MdbTableDef, key: &[u8]) -> Option<Vec<u8>> {
     let pi = table.props?;
     let props = &(&(*table.entry).props)[pi];
     props.hash.get(key).map(|v| prop_value_bytes(v))
 }
 
 /// Look up a column property by `key`, returning its value bytes if present.
-pub unsafe fn mdb_col_get_prop(col: &MdbColumn, key: &[u8]) -> Option<Vec<u8>> {
+pub fn mdb_col_get_prop(col: &MdbColumn, key: &[u8]) -> Option<Vec<u8>> {
     let props = col.props.as_ref()?;
     props.hash.get(key).map(|v| prop_value_bytes(v))
 }
 
 /// int mdb_col_is_shortdate(const MdbColumn *col)
-pub unsafe fn mdb_col_is_shortdate(col: &MdbColumn) -> i32 {
+pub fn mdb_col_is_shortdate(col: &MdbColumn) -> i32 {
     (mdb_col_get_prop(col, b"Format").as_deref() == Some(&b"Short Date"[..])) as i32
 }

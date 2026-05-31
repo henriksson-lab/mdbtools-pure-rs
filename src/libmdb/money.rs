@@ -14,7 +14,7 @@ pub const MAX_NUMERIC_PRECISION: usize = 40;
 /// char *mdb_money_to_string(MdbHandle *mdb, int start)
 ///
 /// Returns: the allocated string that has received the value.
-pub unsafe fn mdb_money_to_string(mdb: &MdbHandle, start: i32) -> Vec<u8> {
+pub fn mdb_money_to_string(mdb: &MdbHandle, start: i32) -> Vec<u8> {
     let num_bytes: usize = 8;
     let scale = 4;
     let mut neg = false;
@@ -54,7 +54,7 @@ pub unsafe fn mdb_money_to_string(mdb: &MdbHandle, start: i32) -> Vec<u8> {
 }
 
 /// char *mdb_numeric_to_string(MdbHandle *mdb, int start, int scale, int prec)
-pub unsafe fn mdb_numeric_to_string(
+pub fn mdb_numeric_to_string(
     mdb: &MdbHandle,
     start: i32,
     _scale: i32,
@@ -159,12 +159,12 @@ fn array_to_string(array: &[u8], len: usize, scale: u32, neg: bool) -> Vec<u8> {
 
 /// Like `mdb_money_to_string`, but returns the formatted text as an owned
 /// Rust `String`. No `g_free` needed.
-pub unsafe fn mdb_money_string(mdb: &MdbHandle, start: i32) -> String {
+pub fn mdb_money_string(mdb: &MdbHandle, start: i32) -> String {
     String::from_utf8_lossy(&mdb_money_to_string(mdb, start)).into_owned()
 }
 
 /// Like `mdb_numeric_to_string`, but returns the formatted text as an owned
 /// Rust `String`. No `g_free` needed.
-pub unsafe fn mdb_numeric_string(mdb: &MdbHandle, start: i32, scale: i32, prec: i32) -> String {
+pub fn mdb_numeric_string(mdb: &MdbHandle, start: i32, scale: i32, prec: i32) -> String {
     String::from_utf8_lossy(&mdb_numeric_to_string(mdb, start, scale, prec)).into_owned()
 }

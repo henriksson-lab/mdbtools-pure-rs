@@ -261,7 +261,7 @@ pub unsafe fn mdb_find_row(mdb: &mut MdbHandle, row: i32, start: *mut i32, len: 
 }
 
 /// int mdb_find_end_of_row(MdbHandle *mdb, int row)
-pub unsafe fn mdb_find_end_of_row(mdb: &mut MdbHandle, row: i32) -> i32 {
+pub fn mdb_find_end_of_row(mdb: &mut MdbHandle, row: i32) -> i32 {
     let fmt = &*mdb.fmt;
     let rco: i32 = fmt.row_count_offset as i32;
     let row_end: i32;
@@ -1258,12 +1258,12 @@ unsafe fn rust_strftime(text: *mut c_char, max: usize, fmt: &[u8], t: &Tm) -> us
 }
 
 /// char *mdb_uuid_to_string(const void *buf, int pos)
-pub unsafe fn mdb_uuid_to_string(buf: &[u8], pos: i32) -> Vec<u8> {
+pub fn mdb_uuid_to_string(buf: &[u8], pos: i32) -> Vec<u8> {
     mdb_uuid_to_string_fmt(buf, pos, MdbUuidFormat::MDB_BRACES_4_2_2_8)
 }
 
 /// char *mdb_uuid_to_string_fmt(const void *buf, int pos, MdbUuidFormat format)
-pub unsafe fn mdb_uuid_to_string_fmt(
+pub fn mdb_uuid_to_string_fmt(
     buf: &[u8],
     pos: i32,
     format: MdbUuidFormat,
@@ -1380,13 +1380,13 @@ pub unsafe fn mdb_col_string(
 
 /// Like `mdb_uuid_to_string`, but returns the formatted text as an owned Rust
 /// `String`. No `g_free` needed.
-pub unsafe fn mdb_uuid_string(buf: &[u8], pos: i32) -> String {
+pub fn mdb_uuid_string(buf: &[u8], pos: i32) -> String {
     String::from_utf8_lossy(&mdb_uuid_to_string(buf, pos)).into_owned()
 }
 
 /// Like `mdb_uuid_to_string_fmt`, but returns the formatted text as an owned
 /// Rust `String`. No `g_free` needed.
-pub unsafe fn mdb_uuid_string_fmt(buf: &[u8], pos: i32, format: MdbUuidFormat) -> String {
+pub fn mdb_uuid_string_fmt(buf: &[u8], pos: i32, format: MdbUuidFormat) -> String {
     String::from_utf8_lossy(&mdb_uuid_to_string_fmt(buf, pos, format)).into_owned()
 }
 

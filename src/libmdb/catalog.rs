@@ -104,7 +104,7 @@ pub fn mdb_get_objtype_string(obj_type: i32) -> Option<&'static [u8]> {
 }
 
 /// void mdb_free_catalog(MdbHandle *mdb)
-pub unsafe fn mdb_free_catalog(mdb: &mut MdbHandle) {
+pub fn mdb_free_catalog(mdb: &mut MdbHandle) {
     if mdb.catalog.is_empty() {
         return;
     }
