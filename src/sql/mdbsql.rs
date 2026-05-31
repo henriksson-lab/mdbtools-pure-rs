@@ -70,14 +70,6 @@ fn bytes_lossy(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-unsafe fn sarg_parent_bytes<'a>(parent: *mut c_void) -> Option<&'a [u8]> {
-    if parent.is_null() {
-        None
-    } else {
-        Some(&*(parent as *const Vec<u8>))
-    }
-}
-
 /// Lenient strtod over a byte slice: optional sign, digits, optional
 /// fractional part, optional exponent. Matches `libc::strtod` on success for
 /// these forms; returns 0.0 on no parseable digits.
@@ -408,21 +400,10 @@ pub unsafe fn mdb_sql_open(sql: &mut MdbSQL, db_name: &[u8]) -> Option<NonNull<M
 
 /// void mdb_sql_free_tree(MdbSargNode *tree)
 pub unsafe fn mdb_sql_free_tree(tree: *mut MdbSargNode) {
-    let (left, right, parent) = {
-        let t: &MdbSargNode = &*tree;
-        (t.left, t.right, t.parent)
-    };
-    if !left.is_null() {
-        mdb_sql_free_tree(left);
-    }
-    if !right.is_null() {
-        mdb_sql_free_tree(right);
-    }
-    if !parent.is_null() {
-        drop(Box::from_raw(parent as *mut Vec<u8>));
-    }
-    // Reconstitute the `Box` from `mdb_sql_alloc_node` and drop it (frees the
-    // node and any `Vec` inside its `MdbValue`).
+    // The root was `Box::into_raw`'d by `mdb_sql_alloc_node`; reconstituting and
+    // dropping it recursively drops the whole tree — the `left`/`right` box
+    // edges and the `parent` Vec (and any Vec inside an `MdbValue`) all free
+    // themselves.
     drop(Box::from_raw(tree));
 }
 
@@ -459,7 +440,8 @@ pub unsafe fn mdb_sql_add_not(sql: &mut MdbSQL) {
     {
         let n: &mut MdbSargNode = &mut *node;
         n.op = MDB_NOT;
-        n.left = left;
+        // Take ownership of the popped child into this node's box edge.
+        n.left = Some(Box::from_raw(left));
     }
     mdb_sql_push_node(sql, node);
 }
@@ -477,8 +459,8 @@ pub unsafe fn mdb_sql_add_or(sql: &mut MdbSQL) {
     {
         let n: &mut MdbSargNode = &mut *node;
         n.op = MDB_OR;
-        n.left = left;
-        n.right = right;
+        n.left = Some(Box::from_raw(left));
+        n.right = Some(Box::from_raw(right));
     }
     mdb_sql_push_node(sql, node);
 }
@@ -496,8 +478,8 @@ pub unsafe fn mdb_sql_add_and(sql: &mut MdbSQL) {
     {
         let n: &mut MdbSargNode = &mut *node;
         n.op = MDB_AND;
-        n.left = left;
-        n.right = right;
+        n.left = Some(Box::from_raw(left));
+        n.right = Some(Box::from_raw(right));
     }
     mdb_sql_push_node(sql, node);
 }
@@ -546,8 +528,8 @@ pub unsafe fn mdb_sql_dump_node(node: &mut MdbSargNode, level: i32) {
         }
         _ => {}
     }
-    let left = n.left;
-    let right = n.right;
+    let left = sarg_child_ptr(&n.left);
+    let right = sarg_child_ptr(&n.right);
     if !left.is_null() {
         print!("left  ");
         mdb_sql_dump_node(&mut *left, mylevel);
@@ -861,7 +843,7 @@ pub unsafe fn mdb_sql_eval_expr_bytes(
     {
         let n: &mut MdbSargNode = &mut *node;
         n.op = MDB_EQUAL;
-        n.col = std::ptr::null_mut();
+        n.col = None;
         n.value = MdbValue::Int(if compar != 0 { 1 } else { 0 });
     }
     mdb_sql_push_node(sql, node);
@@ -880,7 +862,7 @@ pub unsafe fn mdb_sql_add_sarg_bytes(
         let n: &mut MdbSargNode = &mut *node;
         n.op = op;
         /* stash the column name until we finish with the grammar */
-        n.parent = Box::into_raw(Box::new(col_name.to_vec())) as *mut c_void;
+        n.parent = Some(col_name.to_vec());
 
         if let Some(constant) = constant {
             if constant.first() == Some(&b'\'') {
@@ -1290,21 +1272,22 @@ pub unsafe fn mdb_sql_find_sargcol(node: &mut MdbSargNode, table: &mut MdbTableD
     if !mdb_is_relational_op(n.op) {
         return 0;
     }
-    if n.parent.is_null() {
-        return 0;
-    }
-
-    let Some(parent) = sarg_parent_bytes(n.parent) else {
+    // Clone the stashed parent column name so the borrow of `n` ends before we
+    // write `n.col` below.
+    let Some(parent) = n.parent.clone() else {
         return 0;
     };
 
-    if let Some(col) = mdb_sql_find_colbyname_bytes(&mut *table, parent) {
-        let col = col.as_ptr();
-        n.col = col;
+    if let Some(col) = mdb_sql_find_colbyname_bytes(&mut *table, &parent) {
+        let col_ptr = col.as_ptr();
+        n.col = (*table)
+            .columns
+            .iter()
+            .position(|c| c.as_ref() as *const MdbColumn == col_ptr);
         /* Do conversion to required target value type.
          * Plain integers are UNIX timestamps for backwards compatibility of parser
          */
-        if (*col).col_type == MDB_DATETIME && n.value.is_int() {
+        if (*col_ptr).col_type == MDB_DATETIME && n.value.is_int() {
             // Hand-rolled gmtime: convert UNIX timestamp seconds into
             // a `Tm`, populating only the fields `mdb_tm_to_date`
             // reads (tm_year, tm_mon, tm_mday, tm_hour, tm_min, tm_sec).
@@ -1456,7 +1439,9 @@ pub unsafe fn mdb_sql_select(sql: &mut MdbSQL) {
         mdb_sql_walk_tree(&mut *sarg_tree, &mut |n| unsafe {
             mdb_sql_find_sargcol(n, &mut *table)
         });
-        mdb_sql_walk_tree(&mut *sarg_tree, &mut |n| unsafe { mdb_find_indexable_sargs(n) });
+        mdb_sql_walk_tree(&mut *sarg_tree, &mut |n| unsafe {
+            mdb_find_indexable_sargs(&mut *table, n)
+        });
     }
     /*
      * move the sarg_tree.

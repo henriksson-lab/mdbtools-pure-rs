@@ -272,18 +272,15 @@ fn test_table_props_lenient() {
         assert!(!table.is_null());
         let _ = mdb_read_columns(&mut *table);
 
-        // (*table).props is a single *mut MdbProperties; may be NULL.
-        let p = (*table).props;
-        if p.is_null() {
-            // NOTE: props absent for this table/format; nothing to assert.
-            eprintln!("Employees: table->props is NULL (no properties)");
-        } else {
-            let name = (*p)
+        // (*table).props is an index into entry.props; may be None.
+        if let Some(pi) = (*table).props {
+            let p = &(&(*(*table).entry).props)[pi];
+            let name = p
                 .name
                 .as_deref()
                 .map_or(String::new(), |n| String::from_utf8_lossy(n).into_owned());
             // The property hash is now an owned `HashMap`.
-            let hsize = (&(*p).hash).len();
+            let hsize = p.hash.len();
             eprintln!("Employees: prop group `{name}`, {hsize} hash entries");
             // NOTE: lenient -- reaching here means props were readable without UB.
             let _ = hsize;

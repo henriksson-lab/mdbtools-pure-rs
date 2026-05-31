@@ -673,10 +673,15 @@ pub unsafe fn mdb_update_indexes(
 pub unsafe fn mdb_init_index_chain(table: &mut MdbTableDef, idx: &mut MdbIndex) -> i32 {
     let mdb: *mut MdbHandle = (*table.entry).mdb;
 
-    table.scan_idx = idx;
+    let idx_ptr = idx as *const MdbIndex;
+    table.scan_idx = table
+        .indices
+        .iter()
+        .position(|e| e as *const MdbIndex == idx_ptr);
     table.chain = Some(Box::new(MdbIndexChain::default()));
-    table.mdbidx = mdb_clone_handle(&*mdb);
-    mdb_read_pg(&mut *table.mdbidx, (*table.scan_idx).first_pg as u64);
+    table.mdbidx = Some(Box::from_raw(mdb_clone_handle(&*mdb)));
+    let first_pg = idx.first_pg;
+    mdb_read_pg(table.mdbidx.as_deref_mut().unwrap(), first_pg as u64);
 
     1
 }

@@ -585,9 +585,11 @@ pub unsafe fn mdb_fetch_row(table: &mut MdbTableDef) -> i32 {
                 (*fmt).pg_size as usize,
             );
         } else if table.strategy == MdbStrategy::MDB_INDEX_SCAN {
+            let si = table.scan_idx.unwrap();
+            let idxh: *mut MdbHandle = table.mdbidx.as_deref_mut().unwrap();
             if mdb_index_find_next(
-                &mut *table.mdbidx,
-                &mut *table.scan_idx,
+                &mut *idxh,
+                &mut table.indices[si],
                 table.chain.as_deref_mut().unwrap(),
                 &mut pg,
                 &mut table.cur_row as *mut u32 as *mut u16,

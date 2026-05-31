@@ -339,11 +339,8 @@ pub unsafe fn mdb_index_cache_sarg(
             let mut src_nul = src.to_vec();
             src_nul.push(0);
             let mut hashbuf = vec![0u8; src.len() + 1];
-            mdb_index_hash_text(
-                &mut *(*col.table).mdbidx,
-                src_nul.as_ptr(),
-                hashbuf.as_mut_ptr(),
-            );
+            let idxh = (&mut (*col.table).mdbidx).as_deref_mut().unwrap();
+            mdb_index_hash_text(idxh, src_nul.as_ptr(), hashbuf.as_mut_ptr());
             hashbuf.truncate(src.len()); // drop the trailing NUL the hash wrote
             idx_sarg.value = MdbValue::Text(hashbuf);
         }
@@ -430,7 +427,7 @@ pub unsafe fn mdb_index_test_sargs(
                 if mdb_test_string_bytes(&mut node, c_str_bytes(buf)) == 0 {
                     return 0;
                 }
-            } else if mdb_test_sarg(mdb, &mut *col, &mut node, &mut field) == 0 {
+            } else if mdb_test_sarg(mdb, &*col, &mut node, &mut field) == 0 {
                 /* sarg didn't match, no sense going on */
                 return 0;
             }
@@ -1118,19 +1115,21 @@ pub unsafe fn mdb_index_scan_init(mdb: &mut MdbHandle, table: &mut MdbTableDef) 
         && mdb_choose_index(table, &mut i) == MdbStrategy::MDB_INDEX_SCAN
     {
         table.strategy = MdbStrategy::MDB_INDEX_SCAN;
-        table.scan_idx = mdb_index(&table.indices, i as usize);
+        table.scan_idx = Some(i as usize);
         table.chain = Some(Box::new(MdbIndexChain::default()));
-        table.mdbidx = mdb_clone_handle(mdb);
-        mdb_read_pg(&mut *table.mdbidx, (*table.scan_idx).first_pg as u64);
+        table.mdbidx = Some(Box::from_raw(mdb_clone_handle(mdb)));
+        let first_pg = table.indices[i as usize].first_pg;
+        mdb_read_pg(table.mdbidx.as_deref_mut().unwrap(), first_pg as u64);
     }
 }
 
 /// void mdb_index_scan_free(MdbTableDef *table)
 pub unsafe fn mdb_index_scan_free(table: &mut MdbTableDef) {
     table.chain = None;
-    if !table.mdbidx.is_null() {
-        mdb_close(table.mdbidx);
-        table.mdbidx = std::ptr::null_mut();
+    if let Some(idxh) = table.mdbidx.take() {
+        // Free via mdb_close (not a plain drop): it also frees the handle's
+        // catalog/iconv/backends, matching the original raw-pointer teardown.
+        mdb_close(Box::into_raw(idxh));
     }
 }
 

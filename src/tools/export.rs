@@ -30,7 +30,7 @@ unsafe fn quoted_backend_name(
     namespace: *const c_char,
     name: *const c_char,
 ) -> GPtr<c_char> {
-    let quote_schema_name = (*(*mdb).default_backend).quote_schema_name.unwrap();
+    let quote_schema_name = (*(*mdb).default_backend_ptr()).quote_schema_name.unwrap();
     let ns: Option<&[u8]> = if namespace.is_null() {
         None
     } else {
@@ -370,7 +370,7 @@ pub fn run(args: Args) -> i32 {
                 write_cstr(&mut outfile, row_delimiter);
             }
 
-            if (*(*mdb).default_backend).capabilities & MDB_SHEXP_BULK_INSERT as u32 != 0 {
+            if (*(*mdb).default_backend_ptr()).capabilities & MDB_SHEXP_BULK_INSERT as u32 != 0 {
                 let mut counter: i32 = 0;
                 while mdb_fetch_row(&mut *table) != 0 {
                     if counter % batch_size == 0 {

@@ -232,7 +232,7 @@ unsafe fn run_query(
             if table_ref.strategy == MdbStrategy::MDB_TABLE_SCAN {
                 println!("Table scanning {}", name);
             } else {
-                let idx_name = (*table_ref.scan_idx).name_str();
+                let idx_name = table_ref.indices[table_ref.scan_idx.unwrap()].name_str();
                 println!("Index scanning {} using {}", name, idx_name);
             }
         }

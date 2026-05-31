@@ -36,13 +36,23 @@ pub unsafe fn mdb_sql_walk_tree(node: &mut MdbSargNode, func: &mut dyn FnMut(&mu
     if func(node) != 0 {
         return;
     }
-    let left = node.left;
-    let right = node.right;
+    let left = sarg_child_ptr(&node.left);
+    let right = sarg_child_ptr(&node.right);
     if !left.is_null() {
         mdb_sql_walk_tree(&mut *left, &mut *func);
     }
     if !right.is_null() {
         mdb_sql_walk_tree(&mut *right, &mut *func);
+    }
+}
+
+/// Raw pointer to a child subtree (or null) — lets the recursive walkers keep
+/// their pointer-based traversal now that the edges are owning `Option<Box>`.
+#[inline]
+pub fn sarg_child_ptr(child: &Option<Box<MdbSargNode>>) -> *mut MdbSargNode {
+    match child {
+        Some(b) => b.as_ref() as *const MdbSargNode as *mut MdbSargNode,
+        None => std::ptr::null_mut(),
     }
 }
 
@@ -117,8 +127,9 @@ pub unsafe fn mdb_test_double(op: i32, vd: c_double, d: c_double) -> i32 {
     }
 }
 
-/// Mark indexable sargs in an sarg tree.
-pub unsafe fn mdb_find_indexable_sargs(node: &mut MdbSargNode) -> i32 {
+/// Mark indexable sargs in an sarg tree. `table` owns the columns the node's
+/// `col` index refers to.
+pub unsafe fn mdb_find_indexable_sargs(table: &mut MdbTableDef, node: &mut MdbSargNode) -> i32 {
     let mut sarg = MdbSarg::default();
     let node = &*node;
 
@@ -139,11 +150,13 @@ pub unsafe fn mdb_find_indexable_sargs(node: &mut MdbSargNode) -> i32 {
      * a pretty worthless test for indexes, ie NOT col1 = 3, we are
      * probably better off table scanning.
      */
-    if mdb_is_relational_op(node.op) && !node.col.is_null() {
-        //printf("op = %d value = %s\n", node->op, node->value.s);
-        sarg.op = node.op;
-        sarg.value = node.value.clone();
-        mdb_add_sarg(&mut *node.col, &sarg);
+    if mdb_is_relational_op(node.op) {
+        if let Some(ci) = node.col {
+            //printf("op = %d value = %s\n", node->op, node->value.s);
+            sarg.op = node.op;
+            sarg.value = node.value.clone();
+            mdb_add_sarg(&mut table.columns[ci], &sarg);
+        }
     }
     0
 }
@@ -151,7 +164,7 @@ pub unsafe fn mdb_find_indexable_sargs(node: &mut MdbSargNode) -> i32 {
 /// int mdb_test_sarg(MdbHandle *mdb, MdbColumn *col, MdbSargNode *node, MdbField *field)
 pub unsafe fn mdb_test_sarg(
     mdb: &mut MdbHandle,
-    col: &mut MdbColumn,
+    col: &MdbColumn,
     node: &mut MdbSargNode,
     field: &mut MdbField,
 ) -> i32 {
@@ -226,41 +239,50 @@ pub unsafe fn mdb_find_field(col_num: i32, fields: *mut MdbField, num_fields: i3
 }
 
 /// int mdb_test_sarg_node(MdbHandle *mdb, MdbSargNode *node, MdbField *fields, int num_fields)
+///
+/// `table` owns the columns the node's `col` index refers to (the node tree no
+/// longer stores a raw `*mut MdbColumn`).
 pub unsafe fn mdb_test_sarg_node(
     mdb: &mut MdbHandle,
+    table: &MdbTableDef,
     node: &mut MdbSargNode,
     fields: *mut MdbField,
     num_fields: i32,
 ) -> i32 {
     let node_ref = &*node;
     if mdb_is_relational_op(node_ref.op) {
-        let col = node_ref.col;
         /* for const = const expressions */
-        if col.is_null() {
+        let Some(ci) = node_ref.col else {
             return node_ref.value.as_i32();
-        }
-        let elem = mdb_find_field((*col).col_num, fields, num_fields);
-        if mdb_test_sarg(mdb, &mut *col, node, &mut *fields.add(elem as usize)) == 0 {
+        };
+        let col: &MdbColumn = table.columns[ci].as_ref();
+        let elem = mdb_find_field(col.col_num, fields, num_fields);
+        if mdb_test_sarg(mdb, col, node, &mut *fields.add(elem as usize)) == 0 {
             return 0;
         }
     } else {
         /* logical op */
         match node_ref.op {
             MDB_NOT => {
-                let rc = mdb_test_sarg_node(mdb, &mut *node_ref.left, fields, num_fields);
+                let left = sarg_child_ptr(&node_ref.left);
+                let rc = mdb_test_sarg_node(mdb, table, &mut *left, fields, num_fields);
                 return (rc == 0) as i32;
             }
             MDB_AND => {
-                if mdb_test_sarg_node(mdb, &mut *node_ref.left, fields, num_fields) == 0 {
+                let left = sarg_child_ptr(&node_ref.left);
+                let right = sarg_child_ptr(&node_ref.right);
+                if mdb_test_sarg_node(mdb, table, &mut *left, fields, num_fields) == 0 {
                     return 0;
                 }
-                return mdb_test_sarg_node(mdb, &mut *node_ref.right, fields, num_fields);
+                return mdb_test_sarg_node(mdb, table, &mut *right, fields, num_fields);
             }
             MDB_OR => {
-                if mdb_test_sarg_node(mdb, &mut *node_ref.left, fields, num_fields) != 0 {
+                let left = sarg_child_ptr(&node_ref.left);
+                let right = sarg_child_ptr(&node_ref.right);
+                if mdb_test_sarg_node(mdb, table, &mut *left, fields, num_fields) != 0 {
                     return 1;
                 }
-                return mdb_test_sarg_node(mdb, &mut *node_ref.right, fields, num_fields);
+                return mdb_test_sarg_node(mdb, table, &mut *right, fields, num_fields);
             }
             _ => {}
         }
@@ -285,7 +307,7 @@ pub unsafe fn mdb_test_sargs(
         return 1;
     }
 
-    mdb_test_sarg_node(&mut *mdb, &mut *node, fields, num_fields)
+    mdb_test_sarg_node(&mut *mdb, &*table, &mut *node, fields, num_fields)
 }
 
 /// int mdb_add_sarg(MdbColumn *col, MdbSarg *in_sarg)

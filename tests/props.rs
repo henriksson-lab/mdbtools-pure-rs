@@ -185,12 +185,12 @@ fn test_table_and_column_props_well_formed() {
 
         // Table-level props: may or may not be present, but if present must be
         // well-formed and walkable.
-        if !(*table).props.is_null() {
-            let tp = (*table).props;
-            let pairs = hash_to_pairs(&(*tp).hash);
+        if let Some(pi) = (*table).props {
+            let tp = &(&(*(*table).entry).props)[pi];
+            let pairs = hash_to_pairs(&tp.hash);
             eprintln!(
                 "Customers table props name={:?} entries={:?}",
-                (*tp).name.as_deref().map(String::from_utf8_lossy),
+                tp.name.as_deref().map(String::from_utf8_lossy),
                 pairs
             );
             // The Customers table object carries a Description in nwind.mdb.
@@ -214,12 +214,12 @@ fn test_table_and_column_props_well_formed() {
         for i in 0..ncols {
             let col = mdb_column(cols, i);
             let cname = (*col).name_str().into_owned();
-            if (*col).props.is_null() {
+            let Some(cpi) = (*col).props else {
                 continue;
-            }
+            };
             cols_with_props += 1;
-            let cp = (*col).props;
-            let pairs = hash_to_pairs(&(*cp).hash);
+            let cp = &(&(*(*(*col).table).entry).props)[cpi];
+            let pairs = hash_to_pairs(&cp.hash);
             eprintln!("column `{cname}` props entries={:?}", pairs);
 
             // Spot-check the read-only accessor used by the library itself.
@@ -248,7 +248,7 @@ fn test_table_and_column_props_well_formed() {
             .map(|i| mdb_column(cols, i))
             .find(|c| (**c).name_str() == "CustomerID")
             .expect("CustomerID column not found");
-        assert!(!(*cid).props.is_null(), "CustomerID has no props");
+        assert!((*cid).props.is_some(), "CustomerID has no props");
         let caption = mdb_col_get_prop(&*cid, b"Caption");
         assert!(caption.is_some(), "CustomerID missing Caption prop");
         assert_eq!(caption.as_deref(), Some(&b"Customer ID"[..]));

@@ -66,6 +66,11 @@ unsafe fn find_index(table: *mut MdbTableDef, name: &str) -> *mut MdbIndex {
     std::ptr::null_mut()
 }
 
+/// Position of the named index within `table.indices` (for `scan_idx`).
+unsafe fn find_index_num(table: *mut MdbTableDef, name: &str) -> Option<usize> {
+    (0..(*table).num_idxs as usize).find(|&i| (&(*table).indices)[i].name_str() == name)
+}
+
 /// 1. `mdb_read_indices` parses Customers/Orders/Products index metadata.
 ///
 /// Concrete expectations were captured from the fixture itself.  In Northwind
@@ -320,7 +325,6 @@ fn test_index_scan_vs_table_scan_with_text_sarg() {
         // --- (a) plain table scan with the sarg filter ---
         let (mdb_a, table_a) = open_table("Customers");
         let cust_idx = col_index(table_a, "CustomerID");
-        let col_a = mdb_column(&(*table_a).columns, cust_idx);
 
         let mut sarg: MdbSarg = MdbSarg::default();
         sarg.op = MDB_EQUAL;
@@ -333,7 +337,7 @@ fn test_index_scan_vs_table_scan_with_text_sarg() {
 
         let mut node_a: MdbSargNode = MdbSargNode::default();
         node_a.op = MDB_EQUAL;
-        node_a.col = col_a;
+        node_a.col = Some(cust_idx);
         node_a.value = sarg.value.clone();
         (*table_a).sarg_tree = &mut node_a;
 
@@ -352,7 +356,6 @@ fn test_index_scan_vs_table_scan_with_text_sarg() {
 
         // --- (b) index scan over the PrimaryKey index (same sarg) ---
         let (mdb_b, table_b) = open_table("Customers");
-        let col_b = mdb_column(&(*table_b).columns, cust_idx);
         let mut sarg_b: MdbSarg = MdbSarg::default();
         sarg_b.op = MDB_EQUAL;
         sarg_b.value = MdbValue::Text(target.as_bytes().to_vec());
@@ -362,7 +365,7 @@ fn test_index_scan_vs_table_scan_with_text_sarg() {
         );
         let mut node_b: MdbSargNode = MdbSargNode::default();
         node_b.op = MDB_EQUAL;
-        node_b.col = col_b;
+        node_b.col = Some(cust_idx);
         node_b.value = sarg_b.value.clone();
         (*table_b).sarg_tree = &mut node_b;
 
@@ -371,10 +374,10 @@ fn test_index_scan_vs_table_scan_with_text_sarg() {
         let pk = find_index(table_b, "PrimaryKey");
         assert!(!pk.is_null());
         (*table_b).strategy = MdbStrategy::MDB_INDEX_SCAN;
-        (*table_b).scan_idx = pk;
+        (*table_b).scan_idx = find_index_num(table_b, "PrimaryKey");
         (*table_b).chain = Some(Box::new(MdbIndexChain::default()));
-        (*table_b).mdbidx = mdb_clone_handle(&*mdb_b);
-        mdb_read_pg(&mut *(*table_b).mdbidx, (*pk).first_pg as std::os::raw::c_ulong);
+        (*table_b).mdbidx = Some(Box::from_raw(mdb_clone_handle(&*mdb_b)));
+        mdb_read_pg((&mut (*table_b).mdbidx).as_deref_mut().unwrap(), (*pk).first_pg as std::os::raw::c_ulong);
 
         let idx_rows = fetch_all(table_b);
         (*table_b).sarg_tree = std::ptr::null_mut();
@@ -431,10 +434,10 @@ fn test_index_scan_full_table_equivalence() {
         let (mdb_b, table_b) = open_table("Customers");
         let pk = find_index(table_b, "PrimaryKey");
         (*table_b).strategy = MdbStrategy::MDB_INDEX_SCAN;
-        (*table_b).scan_idx = pk;
+        (*table_b).scan_idx = find_index_num(table_b, "PrimaryKey");
         (*table_b).chain = Some(Box::new(MdbIndexChain::default()));
-        (*table_b).mdbidx = mdb_clone_handle(&*mdb_b);
-        mdb_read_pg(&mut *(*table_b).mdbidx, (*pk).first_pg as std::os::raw::c_ulong);
+        (*table_b).mdbidx = Some(Box::from_raw(mdb_clone_handle(&*mdb_b)));
+        mdb_read_pg((&mut (*table_b).mdbidx).as_deref_mut().unwrap(), (*pk).first_pg as std::os::raw::c_ulong);
 
         let idx_rows = fetch_all(table_b);
         mdb_index_scan_free(&mut *table_b);

@@ -199,9 +199,9 @@ pub unsafe fn mdb_read_table(entry: &mut MdbCatalogEntry) -> Option<NonNull<MdbT
         t.first_data_pg = mdb_get_int16(&(*mdb).pg_buf, (*fmt).tab_first_dpg_offset as i32) as u32;
 
         if !entry_ref.props.is_empty() {
-            for props in &entry_ref.props {
+            for (i, props) in entry_ref.props.iter().enumerate() {
                 if props.name.is_none() {
-                    t.props = props as *const MdbProperties as *mut MdbProperties;
+                    t.props = Some(i);
                 }
             }
         }
@@ -459,7 +459,7 @@ pub unsafe fn mdb_read_columns(table: &mut MdbTableDef) -> bool {
             for j in 0..allprops.len() {
                 let props = &allprops[j];
                 if props.name.as_deref() == Some(pc.name().to_bytes()) {
-                    pc.props = props as *const MdbProperties as *mut MdbProperties;
+                    pc.props = Some(j);
                     break;
                 }
             }
@@ -492,8 +492,8 @@ pub unsafe fn mdb_table_dump(entry: &mut MdbCatalogEntry, outfile: &mut dyn Writ
         let _ = writeln!(outfile, "number of columns   = {}", t.num_cols);
         let _ = writeln!(outfile, "number of indices   = {}", t.num_real_idxs);
 
-        if !t.props.is_null() {
-            mdb_dump_props(&*t.props, outfile, false);
+        if let Some(pi) = t.props {
+            mdb_dump_props(&(&(*t.entry).props)[pi], outfile, false);
         }
     }
     mdb_read_columns(&mut *table);
@@ -512,8 +512,8 @@ pub unsafe fn mdb_table_dump(entry: &mut MdbCatalogEntry, outfile: &mut dyn Writ
             "column {} Name: {:<20} Type: {}({})",
             i, name_s, type_s, c.col_size,
         );
-        if !c.props.is_null() {
-            mdb_dump_props(&*c.props, outfile, false);
+        if let Some(pi) = c.props {
+            mdb_dump_props(&(&(*t.entry).props)[pi], outfile, false);
         }
     }
 
@@ -568,19 +568,15 @@ fn prop_value_bytes(v: &[u8]) -> Vec<u8> {
 
 /// Look up a table property by `key`, returning its value bytes if present.
 pub unsafe fn mdb_table_get_prop(table: &MdbTableDef, key: &[u8]) -> Option<Vec<u8>> {
-    if table.props.is_null() {
-        return None;
-    }
-    let props = &*table.props;
+    let pi = table.props?;
+    let props = &(&(*table.entry).props)[pi];
     props.hash.get(key).map(|v| prop_value_bytes(v))
 }
 
 /// Look up a column property by `key`, returning its value bytes if present.
 pub unsafe fn mdb_col_get_prop(col: &MdbColumn, key: &[u8]) -> Option<Vec<u8>> {
-    if col.props.is_null() {
-        return None;
-    }
-    let props = &*col.props;
+    let pi = col.props?;
+    let props = &(&(*(*col.table).entry).props)[pi];
     props.hash.get(key).map(|v| prop_value_bytes(v))
 }
 

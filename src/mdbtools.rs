@@ -269,10 +269,13 @@ pub struct MdbHandle {
     /// `MdbTableDef.entry` alias is live, so plain `Vec<T>` is sound. `entry`
     /// aliases an element read-only and never outlives the catalog.
     pub catalog: Vec<MdbCatalogEntry>,
-    pub default_backend: *mut MdbBackend,
-    /// Active backend name as owned bytes (set by `mdb_set_default_backend`).
+    /// Active backend name as owned bytes (set by `mdb_set_default_backend`);
+    /// the active backend itself is resolved on demand via
+    /// [`MdbHandle::default_backend`].
     pub backend_name: Vec<u8>,
-    pub relationships_table: *mut MdbTableDef,
+    /// Cached MSysRelationships table, iterated by `mdb_get_relationships`.
+    /// Owned (was a leaked `*mut MdbTableDef`); dropping frees it.
+    pub relationships_table: Option<Box<MdbTableDef>>,
     /// The 5 bound columns of MSysRelationships, iterated by
     /// `mdb_get_relationships`. Each column owns its output buffer (read via
     /// `mdb_col_bound_*`); these are just non-owning pointers into the table.
@@ -306,9 +309,8 @@ impl Default for MdbHandle {
             boolean_true_value: None,
             num_catalog: 0,
             catalog: Vec::new(),
-            default_backend: std::ptr::null_mut(),
             backend_name: Vec::new(),
-            relationships_table: std::ptr::null_mut(),
+            relationships_table: None,
             relationships_cols: [std::ptr::null_mut(); 5],
             stats: None,
             backends: HashMap::new(),
@@ -548,7 +550,9 @@ pub struct MdbColumn {
     pub col_scale: i32,
     pub is_long_auto: u8,
     pub is_uuid_auto: u8,
-    pub props: *mut MdbProperties,
+    /// Index of this column's property set within the owning
+    /// `MdbCatalogEntry.props` (was a `*mut MdbProperties` alias).
+    pub props: Option<usize>,
     /* info needed for handling deleted/added columns */
     pub fixed_offset: i32,
     pub var_col_num: u32,
@@ -580,7 +584,7 @@ impl Default for MdbColumn {
             col_scale: 0,
             is_long_auto: 0,
             is_uuid_auto: 0,
-            props: std::ptr::null_mut(),
+            props: None,
             fixed_offset: 0,
             var_col_num: 0,
             row_col_num: 0,
@@ -628,22 +632,28 @@ impl Clone for MdbColumn {
 
 pub struct mdbsargtree {
     pub op: i32,
-    pub col: *mut MdbColumn,
+    /// Column this leaf predicate tests: an index into the scanned table's
+    /// `columns` (was a `*mut MdbColumn` alias). `None` for const-vs-const nodes.
+    pub col: Option<usize>,
     pub value: MdbValue,
-    pub parent: *mut c_void,
-    pub left: *mut MdbSargNode,
-    pub right: *mut MdbSargNode,
+    /// Owning child edges of the sarg tree (was `*mut MdbSargNode`). Dropping a
+    /// node recursively drops its subtree.
+    pub left: Option<Box<MdbSargNode>>,
+    pub right: Option<Box<MdbSargNode>>,
+    /// Column name this sarg applies to (was a `Box::into_raw`'d `Vec<u8>`
+    /// behind a `*mut c_void`).
+    pub parent: Option<Vec<u8>>,
 }
 
 impl Default for mdbsargtree {
     fn default() -> Self {
         Self {
             op: 0,
-            col: std::ptr::null_mut(),
+            col: None,
             value: MdbValue::Null,
-            parent: std::ptr::null_mut(),
-            left: std::ptr::null_mut(),
-            right: std::ptr::null_mut(),
+            left: None,
+            right: None,
+            parent: None,
         }
     }
 }
@@ -724,10 +734,16 @@ pub struct MdbTableDef {
     /* query planner */
     pub sarg_tree: *mut MdbSargNode,
     pub strategy: MdbStrategy,
-    pub scan_idx: *mut MdbIndex,
-    pub mdbidx: *mut MdbHandle,
+    /// Index used by an index scan: an index into [`indices`](Self::indices)
+    /// (was a `*mut MdbIndex` alias).
+    pub scan_idx: Option<usize>,
+    /// Cloned handle used to walk the index during an index scan. Owned (was a
+    /// `*mut MdbHandle`); freed via `mdb_close` in `mdb_index_scan_free`.
+    pub mdbidx: Option<Box<MdbHandle>>,
     pub chain: Option<Box<MdbIndexChain>>,
-    pub props: *mut MdbProperties,
+    /// Index of this table's property set within the owning
+    /// `MdbCatalogEntry.props` (was a `*mut MdbProperties` alias).
+    pub props: Option<usize>,
     pub num_var_cols: u32, /* to know if row has variable columns */
     /* temp table */
     pub is_temp_table: u32,
@@ -763,10 +779,10 @@ impl Default for MdbTableDef {
             free_usage_map: Vec::new(),
             sarg_tree: std::ptr::null_mut(),
             strategy: MdbStrategy::default(),
-            scan_idx: std::ptr::null_mut(),
-            mdbidx: std::ptr::null_mut(),
+            scan_idx: None,
+            mdbidx: None,
             chain: None,
-            props: std::ptr::null_mut(),
+            props: None,
             num_var_cols: 0,
             is_temp_table: 0,
             temp_table_pages: Vec::new(),
@@ -953,6 +969,19 @@ impl mdbindex {
 
 
 impl MdbHandle {
+    /// The active SQL backend, resolved from `backend_name` (was the
+    /// `default_backend: *mut MdbBackend` alias into `backends`).
+    #[inline]
+    pub fn default_backend(&self) -> Option<&MdbBackend> {
+        self.backends.get(&self.backend_name).map(|b| b.as_ref())
+    }
+    /// Raw-pointer view of [`default_backend`](Self::default_backend) for the
+    /// call sites that still thread a `*const MdbBackend`. Null if unset.
+    #[inline]
+    pub fn default_backend_ptr(&self) -> *const MdbBackend {
+        self.default_backend()
+            .map_or(std::ptr::null(), |b| b as *const MdbBackend)
+    }
     /// The current date format (set by `mdb_set_date_fmt`).
     #[inline]
     pub fn date_fmt(&self) -> &std::ffi::CStr {

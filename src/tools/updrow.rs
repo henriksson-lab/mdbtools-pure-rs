@@ -125,8 +125,10 @@ unsafe fn read_to_row(table: &mut MdbTableDef, sargname: &[u8], columns: &[Updat
     if !sargname.is_empty() {
         let mut parts = sargname.split(|&b| b == b' ').filter(|p| !p.is_empty());
         let sargcol = parts.next().unwrap_or_default();
-        if let Some(col) = columns.iter().find(|col| col.matches_ascii_case(sargcol)) {
-            sarg.col = col.raw;
+        // `columns` is built in table-column order, so the slice position is
+        // the column's index within `table.columns`.
+        if let Some(ci) = columns.iter().position(|col| col.matches_ascii_case(sargcol)) {
+            sarg.col = Some(ci);
         }
 
         let sargop = parts.next().unwrap_or_default();

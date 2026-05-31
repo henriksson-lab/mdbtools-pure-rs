@@ -58,6 +58,13 @@ unsafe fn find_col(table: *mut MdbTableDef, name: &str) -> *mut MdbColumn {
     std::ptr::null_mut()
 }
 
+/// Index of a column (given its pointer) within `table.columns`, for the
+/// `MdbSargNode.col` field (now an `Option<usize>` rather than a `*mut`).
+unsafe fn col_idx(table: *mut MdbTableDef, colptr: *mut MdbColumn) -> Option<usize> {
+    (0..(*table).num_cols as usize)
+        .find(|&i| (&(*table).columns)[i].as_ref() as *const MdbColumn == colptr as *const MdbColumn)
+}
+
 // ---------------------------------------------------------------------------
 // 1. Leaf predicates: mdb_test_string / mdb_test_int / mdb_test_double
 // ---------------------------------------------------------------------------
@@ -267,11 +274,13 @@ fn test_sargs_and_or_not_trees() {
         assert_eq!((*country).col_type, MDB_TEXT);
         assert_eq!((*city).col_type, MDB_TEXT);
 
-        // Leaf nodes: Country = 'Germany', City = 'Berlin'
-        let mut leaf_country = mk_str(MDB_EQUAL, "Germany");
-        leaf_country.col = country;
-        let mut leaf_city = mk_str(MDB_EQUAL, "Berlin");
-        leaf_city.col = city;
+        // Leaf builder: each parent tree owns its own freshly built leaves
+        // (box ownership means a leaf cannot be shared across trees).
+        let mk_leaf = |op: c_int, val: &str, col: *mut MdbColumn| -> Box<MdbSargNode> {
+            let mut n = mk_str(op, val);
+            n.col = col_idx(table, col);
+            Box::new(n)
+        };
 
         // helper to evaluate a tree against (country, city) field values.
         let mut eval = |tree: *mut MdbSargNode, ctry: &str, cty: &str| -> c_int {
@@ -287,8 +296,8 @@ fn test_sargs_and_or_not_trees() {
         // --- AND tree: Country='Germany' AND City='Berlin' ---
         let mut and_node: MdbSargNode = MdbSargNode::default();
         and_node.op = MDB_AND;
-        and_node.left = &mut leaf_country;
-        and_node.right = &mut leaf_city;
+        and_node.left = Some(mk_leaf(MDB_EQUAL, "Germany", country));
+        and_node.right = Some(mk_leaf(MDB_EQUAL, "Berlin", city));
 
         assert_eq!(
             eval(&mut and_node, "Germany", "Berlin"),
@@ -310,8 +319,8 @@ fn test_sargs_and_or_not_trees() {
         // --- OR tree: Country='Germany' OR City='Berlin' ---
         let mut or_node: MdbSargNode = MdbSargNode::default();
         or_node.op = MDB_OR;
-        or_node.left = &mut leaf_country;
-        or_node.right = &mut leaf_city;
+        or_node.left = Some(mk_leaf(MDB_EQUAL, "Germany", country));
+        or_node.right = Some(mk_leaf(MDB_EQUAL, "Berlin", city));
 
         assert_eq!(eval(&mut or_node, "Germany", "Berlin"), 1, "OR: both");
         assert_eq!(eval(&mut or_node, "Germany", "Munich"), 1, "OR: left only");
@@ -321,7 +330,7 @@ fn test_sargs_and_or_not_trees() {
         // --- NOT tree: NOT (Country='Germany') ---
         let mut not_node: MdbSargNode = MdbSargNode::default();
         not_node.op = MDB_NOT;
-        not_node.left = &mut leaf_country;
+        not_node.left = Some(mk_leaf(MDB_EQUAL, "Germany", country));
 
         assert_eq!(
             eval(&mut not_node, "Germany", "x"),
@@ -374,13 +383,13 @@ fn test_end_to_end_and_filter() {
         let city = find_col(table, "City");
 
         let mut leaf_country = mk_str(MDB_EQUAL, "Germany");
-        leaf_country.col = country;
+        leaf_country.col = col_idx(table, country);
         let mut leaf_city = mk_str(MDB_EQUAL, "Berlin");
-        leaf_city.col = city;
+        leaf_city.col = col_idx(table, city);
         let mut and_node: MdbSargNode = MdbSargNode::default();
         and_node.op = MDB_AND;
-        and_node.left = &mut leaf_country;
-        and_node.right = &mut leaf_city;
+        and_node.left = Some(Box::new(leaf_country));
+        and_node.right = Some(Box::new(leaf_city));
 
         (*table).sarg_tree = &mut and_node;
         mdb_rewind_table(&mut *table);
@@ -435,7 +444,7 @@ fn test_end_to_end_or_filter_is_union() {
             let _ = mdb_read_columns(&mut *table);
             let country = find_col(table, "Country");
             let mut leaf = mk_str(MDB_EQUAL, want);
-            leaf.col = country;
+            leaf.col = col_idx(table, country);
             (*table).sarg_tree = &mut leaf;
             let n = count_rows(table);
             (*table).sarg_tree = std::ptr::null_mut();
@@ -461,13 +470,13 @@ fn test_end_to_end_or_filter_is_union() {
         let country = find_col(table, "Country");
 
         let mut leaf_g = mk_str(MDB_EQUAL, "Germany");
-        leaf_g.col = country;
+        leaf_g.col = col_idx(table, country);
         let mut leaf_f = mk_str(MDB_EQUAL, "France");
-        leaf_f.col = country;
+        leaf_f.col = col_idx(table, country);
         let mut or_node: MdbSargNode = MdbSargNode::default();
         or_node.op = MDB_OR;
-        or_node.left = &mut leaf_g;
-        or_node.right = &mut leaf_f;
+        or_node.left = Some(Box::new(leaf_g));
+        or_node.right = Some(Box::new(leaf_f));
         (*table).sarg_tree = &mut or_node;
         mdb_rewind_table(&mut *table);
 
@@ -538,17 +547,17 @@ fn test_walk_tree_visits_all_nodes() {
         //                /  \
         //            leaf2  leaf3
         // total = 5 nodes.
-        let mut leaf1 = mk_str(MDB_EQUAL, "a");
-        let mut leaf2 = mk_str(MDB_EQUAL, "b");
-        let mut leaf3 = mk_str(MDB_EQUAL, "c");
+        let leaf1 = mk_str(MDB_EQUAL, "a");
+        let leaf2 = mk_str(MDB_EQUAL, "b");
+        let leaf3 = mk_str(MDB_EQUAL, "c");
         let mut or_node: MdbSargNode = MdbSargNode::default();
         or_node.op = MDB_OR;
-        or_node.left = &mut leaf2;
-        or_node.right = &mut leaf3;
+        or_node.left = Some(Box::new(leaf2));
+        or_node.right = Some(Box::new(leaf3));
         let mut and_node: MdbSargNode = MdbSargNode::default();
         and_node.op = MDB_AND;
-        and_node.left = &mut leaf1;
-        and_node.right = &mut or_node;
+        and_node.left = Some(Box::new(leaf1));
+        and_node.right = Some(Box::new(or_node));
 
         let mut count: c_int = 0;
         mdb_sql_walk_tree(&mut and_node, &mut |_n| {
@@ -594,10 +603,10 @@ fn test_find_indexable_sargs_adds_to_indexed_column() {
 
         // Relational leaf with a non-null col => should register a sarg.
         let mut leaf = mk_str(MDB_EQUAL, "ALFKI");
-        leaf.col = pk;
+        leaf.col = col_idx(table, pk);
 
         // Walk the (single-node) tree with mdb_find_indexable_sargs as the visitor.
-        mdb_sql_walk_tree(&mut leaf, &mut |n| mdb_find_indexable_sargs(n));
+        mdb_sql_walk_tree(&mut leaf, &mut |n| mdb_find_indexable_sargs(&mut *table, n));
         assert_eq!(
             (*pk).num_sargs,
             1,
@@ -612,14 +621,14 @@ fn test_find_indexable_sargs_adds_to_indexed_column() {
         let other = find_col(table, "City");
         assert!(!other.is_null());
         let mut leaf_l = mk_str(MDB_EQUAL, "x");
-        leaf_l.col = other;
+        leaf_l.col = col_idx(table, other);
         let mut leaf_r = mk_str(MDB_EQUAL, "y");
-        leaf_r.col = other;
+        leaf_r.col = col_idx(table, other);
         let mut or_node: MdbSargNode = MdbSargNode::default();
         or_node.op = MDB_OR;
-        or_node.left = &mut leaf_l;
-        or_node.right = &mut leaf_r;
-        let rc = mdb_find_indexable_sargs(&mut or_node);
+        or_node.left = Some(Box::new(leaf_l));
+        or_node.right = Some(Box::new(leaf_r));
+        let rc = mdb_find_indexable_sargs(&mut *table, &mut or_node);
         assert_eq!(rc, 1, "OR node is not indexable (returns 1 to prune)");
         assert_eq!(
             (*other).num_sargs,
@@ -629,8 +638,8 @@ fn test_find_indexable_sargs_adds_to_indexed_column() {
 
         // Direct call on the relational leaf returns 0 (continue walking).
         let mut leaf2 = mk_str(MDB_GT, "B");
-        leaf2.col = other;
-        let rc2 = mdb_find_indexable_sargs(&mut leaf2);
+        leaf2.col = col_idx(table, other);
+        let rc2 = mdb_find_indexable_sargs(&mut *table, &mut leaf2);
         assert_eq!(rc2, 0, "relational leaf returns 0");
         assert_eq!((*other).num_sargs, 1, "GT leaf registered on City");
 

@@ -924,7 +924,7 @@ fn to_lower_case(s: &[u8]) -> Vec<u8> {
 
 /// Apply the active backend's case-normalisation to `s`, returning the result.
 pub unsafe fn mdb_normalise_and_replace(mdb: &mut MdbHandle, s: Vec<u8>) -> Vec<u8> {
-    let normalise_case = (*(*mdb).default_backend).normalise_case.unwrap();
+    let normalise_case = (*(*mdb).default_backend_ptr()).normalise_case.unwrap();
     normalise_case(&s)
 }
 
@@ -999,7 +999,7 @@ fn quote_with_squotes(value: &[u8]) -> Vec<u8> {
 pub unsafe fn mdb_get_colbacktype(col: &MdbColumn) -> *const MdbBackendType {
     let c = &*col;
     let backend = &*(*(*c.table).entry).mdb;
-    let backend = &*backend.default_backend;
+    let backend = &*backend.default_backend_ptr();
     let col_type = c.col_type;
     if col_type > MDB_NUMERIC {
         return ptr::null();
@@ -1325,9 +1325,9 @@ pub unsafe fn mdb_register_backend(
 
 /// void mdb_remove_backends(MdbHandle *mdb)
 pub unsafe fn mdb_remove_backends(mdb: &mut MdbHandle) {
-    // Owned `Box<MdbBackend>` values drop with the map.
+    // Owned `Box<MdbBackend>` values drop with the map; `default_backend()`
+    // then resolves to None.
     (*mdb).backends.clear();
-    (*mdb).default_backend = std::ptr::null_mut();
 }
 
 /// int mdb_set_default_backend(MdbHandle *mdb, const char *backend_name)
@@ -1345,9 +1345,8 @@ pub unsafe fn mdb_set_default_backend(mdb: &mut MdbHandle, backend_name: &[u8]) 
         let shortdate_fmt;
         {
             let m = &mut *mdb;
-            m.default_backend = backend;
             m.backend_name = backend_name.to_vec();
-            m.relationships_table = ptr::null_mut();
+            m.relationships_table = None;
             let b = &*backend;
             date_fmt = b.date_fmt;
             shortdate_fmt = b.shortdate_fmt;
@@ -1406,7 +1405,7 @@ unsafe fn mdb_print_pk_if_sqlite(outfile: &mut dyn Write, table: &mut MdbTableDe
     }
 
     let t = &*table;
-    let quote_schema_name = (*(*mdb).default_backend).quote_schema_name.unwrap();
+    let quote_schema_name = (*(*mdb).default_backend_ptr()).quote_schema_name.unwrap();
     for i in 0..t.num_idxs {
         let idx = mdb_index(&t.indices, i as usize);
         let idx_ref = &*idx;
@@ -1462,8 +1461,8 @@ unsafe fn mdb_print_indexes(
 
     let _ = writeln!(outfile, "-- CREATE INDEXES ...");
 
-    let quote_schema_name = (*(*mdb).default_backend).quote_schema_name.unwrap();
-    let normalise_case = (*(*mdb).default_backend).normalise_case.unwrap();
+    let quote_schema_name = (*(*mdb).default_backend_ptr()).quote_schema_name.unwrap();
+    let normalise_case = (*(*mdb).default_backend_ptr()).normalise_case.unwrap();
     let ns: Option<&[u8]> = if dbnamespace.is_null() {
         None
     } else {
@@ -1590,29 +1589,31 @@ unsafe fn mdb_get_relationships(
         backend = MDB_BACKEND_POSTGRES;
     } else if backend_name_bytes == b"mysql" {
         backend = MDB_BACKEND_MYSQL;
-    } else if (*mdb).relationships_table.is_null() {
+    } else if (*mdb).relationships_table.is_none() {
         return None;
     }
 
-    if (*mdb).relationships_table.is_null() {
-        (*mdb).relationships_table = match mdb_read_table_by_name(
-            mdb,
-            b"MSysRelationships",
-            MDB_TABLE,
-        ) {
-            Some(table) => table.as_ptr(),
-            None => ptr::null_mut(),
-        };
-        if (*mdb).relationships_table.is_null() || (*(*mdb).relationships_table).num_rows == 0 {
+    if (*mdb).relationships_table.is_none() {
+        (*mdb).relationships_table =
+            match mdb_read_table_by_name(mdb, b"MSysRelationships", MDB_TABLE) {
+                Some(table) => Some(Box::from_raw(table.as_ptr())),
+                None => None,
+            };
+        let empty = (*mdb)
+            .relationships_table
+            .as_deref()
+            .map_or(true, |t| t.num_rows == 0);
+        if empty {
             eprintln!("No MSysRelationships");
+            (*mdb).relationships_table = None;
             return None;
         }
-        if !mdb_read_columns(&mut *(*mdb).relationships_table) {
+        let rt: *mut MdbTableDef = (*mdb).relationships_table.as_deref_mut().unwrap();
+        if !mdb_read_columns(&mut *rt) {
             eprintln!("Unable to read columns of MSysRelationships");
             return None;
         }
         let bind_size = (*mdb).bind_size;
-        let rt = (*mdb).relationships_table;
         let names: [&[u8]; 5] = [
             b"szColumn",
             b"szObject",
@@ -1631,17 +1632,18 @@ unsafe fn mdb_get_relationships(
         mdb_rewind_table(&mut *rt);
     }
     {
-        let rt = &*(*mdb).relationships_table;
+        let rt = (*mdb).relationships_table.as_deref().unwrap();
         if rt.cur_row >= rt.num_rows {
             /* past the last row */
-            (*mdb).relationships_table = ptr::null_mut();
+            (*mdb).relationships_table = None;
             return None;
         }
     }
 
     loop {
-        if mdb_fetch_row(&mut *(*mdb).relationships_table) == 0 {
-            (*mdb).relationships_table = ptr::null_mut();
+        let rt: *mut MdbTableDef = (*mdb).relationships_table.as_deref_mut().unwrap();
+        if mdb_fetch_row(&mut *rt) == 0 {
+            (*mdb).relationships_table = None;
             return None;
         }
         if tablename.is_null() || c_str_bytes(colval(1)) == c_str_bytes(tablename) {
@@ -1649,7 +1651,7 @@ unsafe fn mdb_get_relationships(
         }
     }
 
-    let quote_schema_name = (*(*mdb).default_backend).quote_schema_name.unwrap();
+    let quote_schema_name = (*(*mdb).default_backend_ptr()).quote_schema_name.unwrap();
     let ns: Option<&[u8]> = if dbnamespace.is_null() {
         None
     } else {
@@ -1826,7 +1828,7 @@ unsafe fn generate_table_schema(
     let mdb = entry_ref.mdb;
     let mut col: *mut MdbColumn;
     let mut quoted_name: Vec<u8>;
-    let backend_ptr: *const MdbBackend = (*mdb).default_backend;
+    let backend_ptr: *const MdbBackend = (*mdb).default_backend_ptr();
     let ns: Option<&[u8]> = if dbnamespace.is_null() {
         None
     } else {
@@ -1986,8 +1988,7 @@ unsafe fn generate_table_schema(
     for i in 0..num_cols {
         col = mdb_column(columns, i as usize);
         let c = &*col;
-        let props = c.props;
-        if props.is_null() {
+        if c.props.is_none() {
             continue;
         }
 
@@ -2053,7 +2054,7 @@ pub unsafe fn mdb_print_schema(
 ) -> i32 {
     let mut entry: *mut MdbCatalogEntry;
     let mut success = tabname.is_null() as i32;
-    let backend_ptr: *const MdbBackend = (*mdb).default_backend;
+    let backend_ptr: *const MdbBackend = (*mdb).default_backend_ptr();
 
     /* clear unsupported options */
     export_options &= (*backend_ptr).capabilities;
