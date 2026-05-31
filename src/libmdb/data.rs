@@ -375,8 +375,6 @@ unsafe fn mdb_xfer_bound_data(
 
 /// int mdb_read_row(MdbTableDef *table, unsigned int row)
 pub unsafe fn mdb_read_row(mdb: &mut MdbHandle, table: &mut MdbTableDef, row: u32) -> i32 {
-    let table_ptr: *mut MdbTableDef = table;
-    let mdb: *mut MdbHandle = mdb;
     let mut col: *mut MdbColumn;
     let mut row_start: i32 = 0;
     let mut row_size: usize = 0;
@@ -424,11 +422,11 @@ pub unsafe fn mdb_read_row(mdb: &mut MdbHandle, table: &mut MdbTableDef, row: u3
     let mut fields_owned: Vec<MdbField> = (0..num_cols as usize).map(|_| MdbField::default()).collect();
     fields = fields_owned.as_mut_ptr();
 
-    num_fields = mdb_crack_row(&mut *mdb, &mut *table_ptr, row_start, row_size, fields);
+    num_fields = mdb_crack_row(&mut *mdb, &mut *table, row_start, row_size, fields);
     if num_fields < 0
         || mdb_test_sargs(
             &mut *mdb,
-            &mut *table_ptr,
+            &mut *table,
             &mut fields_owned[..num_fields as usize],
         ) == 0
     {
@@ -471,8 +469,9 @@ unsafe fn _mdb_attempt_bind(
 /// Read next data page into mdb->pg_buf
 /// int mdb_read_next_dpg(MdbTableDef *table)
 pub unsafe fn mdb_read_next_dpg(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> i32 {
-    let entry: *mut MdbCatalogEntry = &*table.entry as *const MdbCatalogEntry as *mut MdbCatalogEntry;
-    let mdb: *mut MdbHandle = mdb;
+    // `table_pg` is a plain value that never changes here; copy it once so we
+    // don't need a raw alias into `table.entry`.
+    let entry_table_pg = table.entry.table_pg as i64;
     let mut next_pg: i32;
 
     // #ifndef SLOW_READ
@@ -494,9 +493,8 @@ pub unsafe fn mdb_read_next_dpg(mdb: &mut MdbHandle, table: &mut MdbTableDef) ->
         }
 
         table.cur_phys_pg = next_pg as u32;
-        let pg_buf = (*mdb).pg_buf.as_mut_ptr() as *mut c_void;
         if (*mdb).pg_buf[0] as i32 == MDB_PAGE_DATA
-            && mdb_get_int32(&(*mdb).pg_buf, 4) == (*entry).table_pg as i64
+            && mdb_get_int32(&(*mdb).pg_buf, 4) == entry_table_pg
         {
             return table.cur_phys_pg as i32;
         }
@@ -508,7 +506,7 @@ pub unsafe fn mdb_read_next_dpg(mdb: &mut MdbHandle, table: &mut MdbTableDef) ->
             next_pg,
             (*mdb).pg_buf[0] as i32,
             mdb_get_int32(&(*mdb).pg_buf, 4),
-            (*entry).table_pg as i64,
+            entry_table_pg,
         );
     }
     eprintln!("Warning: defaulting to brute force read");
@@ -520,9 +518,8 @@ pub unsafe fn mdb_read_next_dpg(mdb: &mut MdbHandle, table: &mut MdbTableDef) ->
         if mdb_read_pg(&mut *mdb, cur as u64) == 0 {
             return 0;
         }
-        let pg_buf = (*mdb).pg_buf.as_mut_ptr() as *mut c_void;
         if (*mdb).pg_buf[0] as i32 == MDB_PAGE_DATA
-            && mdb_get_int32(&(*mdb).pg_buf, 4) == (*entry).table_pg as i64
+            && mdb_get_int32(&(*mdb).pg_buf, 4) == entry_table_pg
         {
             break;
         }
@@ -541,7 +538,6 @@ pub fn mdb_rewind_table(table: &mut MdbTableDef) -> i32 {
 
 /// int mdb_fetch_row(MdbTableDef *table)
 pub unsafe fn mdb_fetch_row(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> i32 {
-    let mdb: *mut MdbHandle = mdb;
     let fmt: *const MdbFormatConstants = (*mdb).fmt;
     let mut rows: u32;
     let mut rc: i32;

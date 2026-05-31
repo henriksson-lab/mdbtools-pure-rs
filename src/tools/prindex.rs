@@ -74,7 +74,7 @@ pub fn run(args: Args) -> i32 {
     }
 }
 
-unsafe fn table_indices(table: &MdbTableDef) -> std::vec::IntoIter<*mut MdbIndex> {
+fn table_indices(table: &MdbTableDef) -> std::vec::IntoIter<*mut MdbIndex> {
     (*table)
         .indices
         .iter()
@@ -83,7 +83,7 @@ unsafe fn table_indices(table: &MdbTableDef) -> std::vec::IntoIter<*mut MdbIndex
         .into_iter()
 }
 
-unsafe fn table_column(table: &MdbTableDef, one_based_idx: usize) -> Option<*mut MdbColumn> {
+fn table_column(table: &MdbTableDef, one_based_idx: usize) -> Option<*mut MdbColumn> {
     (&(*table).columns)
         .iter()
         .map(|b| b.as_ref() as *const MdbColumn as *mut MdbColumn)

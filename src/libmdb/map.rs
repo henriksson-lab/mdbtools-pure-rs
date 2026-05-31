@@ -99,7 +99,6 @@ pub unsafe fn mdb_map_find_next_freepage(
     table: &mut MdbTableDef,
     row_size: i32,
 ) -> i32 {
-    let mdb: *mut MdbHandle = mdb;
     let mut pgnum: i32;
     let mut cur_pg: u32 = 0;
 

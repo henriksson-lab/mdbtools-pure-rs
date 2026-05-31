@@ -34,7 +34,7 @@ unsafe fn cstr_bytes<'a>(p: *const c_char) -> &'a [u8] {
 ///
 /// Returns: 1 if the string matches, 0 if the string does not match.
 pub fn mdb_like_cmp_bytes(s: &[u8], r: &[u8]) -> i32 {
-    unsafe {
+    {
         mdb_debug!(
             MDB_DEBUG_LIKE,
             "comparing {} and {}",
@@ -71,7 +71,7 @@ pub fn mdb_like_cmp_bytes(s: &[u8], r: &[u8]) -> i32 {
             if r_strncmp_bytes(s, r, i) != 0 {
                 0
             } else {
-                unsafe {
+                {
                     mdb_debug!(
                         MDB_DEBUG_LIKE,
                         "at pos {} comparing {} and {}",
@@ -81,7 +81,7 @@ pub fn mdb_like_cmp_bytes(s: &[u8], r: &[u8]) -> i32 {
                     );
                 }
                 let ret = mdb_like_cmp_bytes(&s[i..], &r[i..]);
-                unsafe {
+                {
                     mdb_debug!(
                         MDB_DEBUG_LIKE,
                         "returning {} ({} and {})",

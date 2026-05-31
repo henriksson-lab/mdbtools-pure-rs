@@ -73,7 +73,7 @@ pub fn mdb_free_props(props: MdbProperties) {
 }
 
 /// MdbProperties *mdb_alloc_props(void)
-pub unsafe fn mdb_alloc_props() -> *mut MdbProperties {
+pub fn mdb_alloc_props() -> *mut MdbProperties {
     Box::into_raw(Box::new(MdbProperties::default()))
 }
 

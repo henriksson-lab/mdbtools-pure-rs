@@ -106,7 +106,6 @@ pub unsafe fn mdb_read_table(
     // Read-only view via raw pointer so it doesn't hold a borrow of `entry`
     // across the `mdb_alloc_tabledef(entry)` (&mut) call below.
     let entry_ref = &*(entry as *const MdbCatalogEntry);
-    let mdb: *mut MdbHandle = mdb;
     let fmt: *const MdbFormatConstants = (*mdb).fmt;
     let mut row_start: i32 = 0;
     let mut pg_row: i32;
@@ -325,7 +324,7 @@ pub unsafe fn read_pg_if_n(
 
 /// Index a column list, returning the raw `*mut MdbColumn` element.
 #[inline]
-pub unsafe fn mdb_column(cols: &[Box<MdbColumn>], i: usize) -> *mut MdbColumn {
+pub fn mdb_column(cols: &[Box<MdbColumn>], i: usize) -> *mut MdbColumn {
     cols[i].as_ref() as *const MdbColumn as *mut MdbColumn
 }
 
@@ -344,8 +343,6 @@ pub fn mdb_free_columns(columns: &mut Vec<Box<MdbColumn>>) {
 /// Returns `true` on success, `false` on read failure (the old C API returned
 /// the column array pointer, `NULL` on failure).
 pub unsafe fn mdb_read_columns(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> bool {
-    let table_ptr: *mut MdbTableDef = table;
-    let mdb: *mut MdbHandle = mdb;
     let fmt: &MdbFormatConstants = &*(*mdb).fmt;
     let mut pcol: *mut MdbColumn;
     let mut cur_pos: i32;

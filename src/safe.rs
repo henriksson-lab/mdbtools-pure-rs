@@ -233,7 +233,7 @@ impl Db {
     /// # Safety
     /// `raw` must be a non-null pointer obtained from a `mdb_*` call and not
     /// already owned by another `Db`. On drop, `mdb_close` will be called.
-    pub unsafe fn from_raw(raw: *mut MdbHandle) -> Self {
+    pub fn from_raw(raw: *mut MdbHandle) -> Self {
         Db {
             raw: NonNull::new(raw).expect("Db::from_raw received NULL"),
         }

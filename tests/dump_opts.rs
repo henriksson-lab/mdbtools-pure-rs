@@ -149,7 +149,7 @@ fn test_options_mdbopts() {
     // call, so we set MDBOPTS here BEFORE calling mdb_get_option.
     std::env::set_var("MDBOPTS", "debug_all");
 
-    unsafe {
+    {
         // debug_all sets LIKE|WRITE|USAGE|OLE|ROW|PROPS.
         assert_eq!(
             mdb_get_option(MDB_DEBUG_LIKE as std::os::raw::c_ulong),
@@ -214,7 +214,7 @@ fn test_options_empty_in_child_process() {
     // Child branch: pristine process, MDBOPTS unset/empty -> all options 0.
     if std::env::var("MDB_TEST_EMPTY_CHILD").is_ok() {
         std::env::remove_var("MDBOPTS");
-        unsafe {
+        {
             assert_eq!(mdb_get_option(MDB_DEBUG_LIKE as std::os::raw::c_ulong), 0);
             assert_eq!(mdb_get_option(MDB_DEBUG_WRITE as std::os::raw::c_ulong), 0);
             assert_eq!(mdb_get_option(MDB_DEBUG_ALL_BITS()), 0);

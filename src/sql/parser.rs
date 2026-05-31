@@ -51,7 +51,7 @@ struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    unsafe fn new(mdb: &'a mut MdbSQL, lexer: Lexer) -> Parser<'a> {
+    fn new(mdb: &'a mut MdbSQL, lexer: Lexer) -> Parser<'a> {
         let mut p = Parser {
             lexer,
             mdb,
@@ -64,7 +64,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Pull the next token into the lookahead.
-    unsafe fn advance(&mut self) {
+    fn advance(&mut self) {
         let mut lval = YYSTYPE::default();
         self.tok = self.lexer.yylex(&mut lval);
         self.lval = lval;
@@ -93,7 +93,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `yyerror` equivalent for explicit semantic errors (TOP/LIMIT conflicts).
-    unsafe fn yyerror(&mut self, msg: &str) {
+    fn yyerror(&mut self, msg: &str) {
         mdb_sql_set_error(&mut *self.mdb, msg);
     }
 

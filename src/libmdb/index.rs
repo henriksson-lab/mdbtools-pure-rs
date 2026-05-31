@@ -103,15 +103,13 @@ pub static idx_to_text_ling: [u8; 256] = [
 
 /// Index a table's index list, returning the raw `*mut MdbIndex` element.
 #[inline]
-pub unsafe fn mdb_index(idxs: &[MdbIndex], i: usize) -> *mut MdbIndex {
+pub fn mdb_index(idxs: &[MdbIndex], i: usize) -> *mut MdbIndex {
     &idxs[i] as *const MdbIndex as *mut MdbIndex
 }
 
 /// Returns `true` on success, `false` on read failure (no caller inspects the
 /// result; the old C API returned the index array pointer / NULL).
 pub unsafe fn mdb_read_indices(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> bool {
-    let table_ptr: *mut MdbTableDef = table;
-    let mdb: *mut MdbHandle = mdb;
     let fmt: *const MdbFormatConstants = (*mdb).fmt;
     let mut pidx: *mut MdbIndex = std::ptr::null_mut();
     let mut j: u32;
@@ -192,7 +190,7 @@ pub unsafe fn mdb_read_indices(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> 
      * than index_num; but in files encountered both seem to be the
      * same (so left with index_num until a counter example is found).
      */
-    mdb_read_alt_pg(&mut *mdb, (*table_ptr).entry.table_pg);
+    mdb_read_alt_pg(&mut *mdb, table.entry.table_pg);
     mdb_read_pg(&mut *mdb, index_start_pg as u64);
     cur_pos = table.index_start;
     i = 0;

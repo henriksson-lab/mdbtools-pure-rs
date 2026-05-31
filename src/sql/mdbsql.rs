@@ -207,7 +207,7 @@ pub unsafe fn yyparse(sql: &mut MdbSQL, lexer: crate::sql::lexer::Lexer) -> i32 
 }
 
 /// static MdbSargNode * mdb_sql_alloc_node(void)
-unsafe fn mdb_sql_alloc_node() -> *mut MdbSargNode {
+fn mdb_sql_alloc_node() -> *mut MdbSargNode {
     // Box (not `g_new0`): the node owns an `MdbValue` which can carry a `Vec`,
     // so it must be properly constructed and dropped (see `mdb_sql_free_tree`).
     Box::into_raw(Box::new(MdbSargNode::default()))
@@ -407,7 +407,7 @@ pub unsafe fn mdb_sql_free_tree(tree: *mut MdbSargNode) {
 }
 
 /// void mdb_sql_push_node(MdbSQL *sql, MdbSargNode *node)
-pub unsafe fn mdb_sql_push_node(sql: &mut MdbSQL, node: *mut MdbSargNode) {
+pub fn mdb_sql_push_node(sql: &mut MdbSQL, node: *mut MdbSargNode) {
     let s: &mut MdbSQL = &mut *sql;
     s.sarg_stack.push(node);
     /*
@@ -418,7 +418,7 @@ pub unsafe fn mdb_sql_push_node(sql: &mut MdbSQL, node: *mut MdbSargNode) {
 }
 
 /// Pop the oldest pending sarg node from the parser stack.
-pub unsafe fn mdb_sql_pop_node(sql: &mut MdbSQL) -> Option<NonNull<MdbSargNode>> {
+pub fn mdb_sql_pop_node(sql: &mut MdbSQL) -> Option<NonNull<MdbSargNode>> {
     let s: &mut MdbSQL = &mut *sql;
     if s.sarg_stack.is_empty() {
         None
@@ -959,7 +959,7 @@ pub fn mdb_sql_add_table_bytes(sql: &mut MdbSQL, table_name: &[u8]) -> i32 {
 }
 
 /// void mdb_sql_dump(MdbSQL *sql)
-pub unsafe fn mdb_sql_dump(sql: &mut MdbSQL) {
+pub fn mdb_sql_dump(sql: &mut MdbSQL) {
     let s: &MdbSQL = &*sql;
     for i in 0..s.num_columns {
         let c = &s.columns[i as usize];
@@ -1084,7 +1084,7 @@ pub unsafe fn mdb_sql_listtables(sql: &mut MdbSQL) {
 }
 
 /// int mdb_sql_add_temp_col(MdbSQL *sql, MdbTableDef *ttable, int col_num, char *name, int col_type, int col_size, int is_fixed)
-pub unsafe fn mdb_sql_add_temp_col(
+pub fn mdb_sql_add_temp_col(
     sql: &mut MdbSQL,
     ttable: &mut MdbTableDef,
     col_num: i32,
@@ -1267,7 +1267,6 @@ unsafe fn mdb_sql_find_colbyname_bytes(
 
 /// Resolve a sarg node's parent name to a table column.
 pub unsafe fn mdb_sql_find_sargcol(node: &mut MdbSargNode, table: &mut MdbTableDef) -> i32 {
-    let table: *mut MdbTableDef = table;
     let n: &mut MdbSargNode = &mut *node;
 
     if !mdb_is_relational_op(n.op) {
@@ -1509,7 +1508,7 @@ pub unsafe fn mdb_sql_bind_all(sql: &mut MdbSQL) -> i32 {
 }
 
 /// void mdb_sql_unbind_all(MdbSQL *sql)
-pub unsafe fn mdb_sql_unbind_all(sql: &mut MdbSQL) {
+pub fn mdb_sql_unbind_all(sql: &mut MdbSQL) {
     // The buffers are owned by the columns now; just drop the alias pointers.
     (*sql).bound_values.clear();
 }
@@ -1583,7 +1582,7 @@ pub unsafe fn mdb_sql_dump_results(sql: &mut MdbSQL) {
 
 /// MdbSQLSarg *mdb_sql_alloc_sarg(void)
 // Declared in mdbsql.h; the parser allocates a zeroed MdbSQLSarg (g_malloc0).
-pub unsafe fn mdb_sql_alloc_sarg() -> *mut MdbSQLSarg {
+pub fn mdb_sql_alloc_sarg() -> *mut MdbSQLSarg {
     Box::into_raw(Box::new(MdbSQLSarg {
         col_name: std::ptr::null_mut(),
         sarg: std::ptr::null_mut(),

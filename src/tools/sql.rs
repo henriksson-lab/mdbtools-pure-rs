@@ -281,7 +281,7 @@ fn print_rows_retrieved(out: &mut dyn Write, row_count: u64) {
     let _ = out.flush();
 }
 
-unsafe fn sql_columns(sql: &MdbSQL) -> Vec<*mut MdbSQLColumn> {
+fn sql_columns(sql: &MdbSQL) -> Vec<*mut MdbSQLColumn> {
     (*sql)
         .columns
         .iter()

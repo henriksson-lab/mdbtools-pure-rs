@@ -1397,7 +1397,6 @@ fn mdb_get_index_name(
 
 /// static void mdb_print_pk_if_sqlite(FILE *outfile, MdbTableDef *table)
 unsafe fn mdb_print_pk_if_sqlite(mdb: &mut MdbHandle, outfile: &mut dyn Write, table: &mut MdbTableDef) {
-    let mdb: *mut MdbHandle = mdb;
     // this is only necessary for sqlite
     if (*mdb).backend_name != b"sqlite" {
         return;
@@ -1442,7 +1441,6 @@ unsafe fn mdb_print_indexes(
     dbnamespace: Option<&[u8]>,
 ) {
     let backend: i32;
-    let mdb: *mut MdbHandle = mdb;
     let backend_name_bytes: &[u8] = &(*mdb).backend_name;
     if backend_name_bytes == b"postgres" {
         backend = MDB_BACKEND_POSTGRES;
@@ -1823,7 +1821,6 @@ unsafe fn generate_table_schema(
     export_options: u32,
 ) {
     let entry_ref = &*(entry as *const MdbCatalogEntry);
-    let mdb: *mut MdbHandle = mdb;
     let mut col: *mut MdbColumn;
     let mut quoted_name: Vec<u8>;
     let backend_ptr: *const MdbBackend = (*mdb).default_backend_ptr();

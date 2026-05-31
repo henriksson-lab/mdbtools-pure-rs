@@ -189,7 +189,7 @@ unsafe fn FILL_FIELD(f: *mut MdbField, v: *mut c_void, s: i32) {
 /// typedef struct { ... } TypeInfo;
 #[repr(C)]
 pub struct TypeInfo {
-    pub type_name: *mut SQLCHAR,
+    pub type_name: &'static [u8],
     pub data_type: SQLSMALLINT,
     pub column_size: SQLINTEGER,
     // These string columns are absent for every Access type, so the original
@@ -216,9 +216,9 @@ pub struct TypeInfo {
 }
 
 /// TypeInfo type_info[] = { ... };
-pub static mut type_info: [TypeInfo; MAX_TYPE_INFO] = [
+pub static type_info: [TypeInfo; MAX_TYPE_INFO] = [
     TypeInfo {
-        type_name: c"text".as_ptr() as *mut SQLCHAR,
+        type_name: b"text\0",
         data_type: SQL_VARCHAR,
         column_size: 255,
         literal_prefix: None,
@@ -239,7 +239,7 @@ pub static mut type_info: [TypeInfo; MAX_TYPE_INFO] = [
         interval_precision: None,
     },
     TypeInfo {
-        type_name: c"memo".as_ptr() as *mut SQLCHAR,
+        type_name: b"memo\0",
         data_type: SQL_VARCHAR,
         column_size: 4096,
         literal_prefix: None,
@@ -260,7 +260,7 @@ pub static mut type_info: [TypeInfo; MAX_TYPE_INFO] = [
         interval_precision: None,
     },
     TypeInfo {
-        type_name: c"ole".as_ptr() as *mut SQLCHAR,
+        type_name: b"ole\0",
         data_type: SQL_VARCHAR,
         column_size: MDB_BIND_SIZE as SQLINTEGER,
         literal_prefix: None,
@@ -281,7 +281,7 @@ pub static mut type_info: [TypeInfo; MAX_TYPE_INFO] = [
         interval_precision: None,
     },
     TypeInfo {
-        type_name: c"text".as_ptr() as *mut SQLCHAR,
+        type_name: b"text\0",
         data_type: SQL_CHAR,
         column_size: 255,
         literal_prefix: None,
@@ -302,7 +302,7 @@ pub static mut type_info: [TypeInfo; MAX_TYPE_INFO] = [
         interval_precision: None,
     },
     TypeInfo {
-        type_name: c"numeric".as_ptr() as *mut SQLCHAR,
+        type_name: b"numeric\0",
         data_type: SQL_NUMERIC,
         column_size: 255,
         literal_prefix: None,
@@ -323,7 +323,7 @@ pub static mut type_info: [TypeInfo; MAX_TYPE_INFO] = [
         interval_precision: None,
     },
     TypeInfo {
-        type_name: c"numeric".as_ptr() as *mut SQLCHAR,
+        type_name: b"numeric\0",
         data_type: SQL_DECIMAL,
         column_size: 255,
         literal_prefix: None,
@@ -344,7 +344,7 @@ pub static mut type_info: [TypeInfo; MAX_TYPE_INFO] = [
         interval_precision: None,
     },
     TypeInfo {
-        type_name: c"long integer".as_ptr() as *mut SQLCHAR,
+        type_name: b"long integer\0",
         data_type: SQL_INTEGER,
         column_size: 4,
         literal_prefix: None,
@@ -365,7 +365,7 @@ pub static mut type_info: [TypeInfo; MAX_TYPE_INFO] = [
         interval_precision: None,
     },
     TypeInfo {
-        type_name: c"integer".as_ptr() as *mut SQLCHAR,
+        type_name: b"integer\0",
         data_type: SQL_SMALLINT,
         column_size: 4,
         literal_prefix: None,
@@ -386,7 +386,7 @@ pub static mut type_info: [TypeInfo; MAX_TYPE_INFO] = [
         interval_precision: None,
     },
     TypeInfo {
-        type_name: c"integer".as_ptr() as *mut SQLCHAR,
+        type_name: b"integer\0",
         data_type: SQL_SMALLINT,
         column_size: 4,
         literal_prefix: None,
@@ -407,7 +407,7 @@ pub static mut type_info: [TypeInfo; MAX_TYPE_INFO] = [
         interval_precision: None,
     },
     TypeInfo {
-        type_name: c"single".as_ptr() as *mut SQLCHAR,
+        type_name: b"single\0",
         data_type: SQL_REAL,
         column_size: 4,
         literal_prefix: None,
@@ -428,7 +428,7 @@ pub static mut type_info: [TypeInfo; MAX_TYPE_INFO] = [
         interval_precision: None,
     },
     TypeInfo {
-        type_name: c"double".as_ptr() as *mut SQLCHAR,
+        type_name: b"double\0",
         data_type: SQL_DOUBLE,
         column_size: 8,
         literal_prefix: None,
@@ -621,7 +621,7 @@ pub unsafe fn SQLDriverConnect(
 }
 
 /// SQLRETURN SQL_API SQLBrowseConnect(SQLHDBC hdbc, SQLCHAR *szConnStrIn, SQLSMALLINT cbConnStrIn, SQLCHAR *szConnStrOut, SQLSMALLINT cbConnStrOutMax, SQLSMALLINT *pcbConnStrOut);
-pub unsafe fn SQLBrowseConnect(
+pub fn SQLBrowseConnect(
     hdbc: SQLHDBC,
     szConnStrIn: *mut SQLCHAR,
     cbConnStrIn: SQLSMALLINT,
@@ -634,7 +634,7 @@ pub unsafe fn SQLBrowseConnect(
 }
 
 /// SQLRETURN SQL_API SQLColumnPrivileges(SQLHSTMT hstmt, SQLCHAR *szCatalogName, SQLSMALLINT cbCatalogName, SQLCHAR *szSchemaName, SQLSMALLINT cbSchemaName, SQLCHAR *szTableName, SQLSMALLINT cbTableName, SQLCHAR *szColumnName, SQLSMALLINT cbColumnName);
-pub unsafe fn SQLColumnPrivileges(
+pub fn SQLColumnPrivileges(
     hstmt: SQLHSTMT,
     szCatalogName: *mut SQLCHAR,
     cbCatalogName: SQLSMALLINT,
@@ -650,7 +650,7 @@ pub unsafe fn SQLColumnPrivileges(
 }
 
 /// SQLRETURN SQL_API SQLDescribeParam(SQLHSTMT hstmt, SQLUSMALLINT ipar, SQLSMALLINT *pfSqlType, SQLULEN *pcbParamDef, SQLSMALLINT *pibScale, SQLSMALLINT *pfNullable);
-pub unsafe fn SQLDescribeParam(
+pub fn SQLDescribeParam(
     hstmt: SQLHSTMT,
     ipar: SQLUSMALLINT,
     pfSqlType: *mut SQLSMALLINT,
@@ -720,7 +720,7 @@ pub unsafe fn SQLExtendedFetch(
 }
 
 /// SQLRETURN SQL_API SQLForeignKeys(SQLHSTMT hstmt, SQLCHAR *szPkCatalogName, SQLSMALLINT cbPkCatalogName, SQLCHAR *szPkSchemaName, SQLSMALLINT cbPkSchemaName, SQLCHAR *szPkTableName, SQLSMALLINT cbPkTableName, SQLCHAR *szFkCatalogName, SQLSMALLINT cbFkCatalogName, SQLCHAR *szFkSchemaName, SQLSMALLINT cbFkSchemaName, SQLCHAR *szFkTableName, SQLSMALLINT cbFkTableName);
-pub unsafe fn SQLForeignKeys(
+pub fn SQLForeignKeys(
     hstmt: SQLHSTMT,
     szPkCatalogName: *mut SQLCHAR,
     cbPkCatalogName: SQLSMALLINT,
@@ -740,13 +740,13 @@ pub unsafe fn SQLForeignKeys(
 }
 
 /// SQLRETURN SQL_API SQLMoreResults(SQLHSTMT hstmt);
-pub unsafe fn SQLMoreResults(hstmt: SQLHSTMT) -> SQLRETURN {
+pub fn SQLMoreResults(hstmt: SQLHSTMT) -> SQLRETURN {
     TRACE!("SQLMoreResults");
     SQL_NO_DATA
 }
 
 /// SQLRETURN SQL_API SQLNativeSql(SQLHDBC hdbc, SQLCHAR *szSqlStrIn, SQLINTEGER cbSqlStrIn, SQLCHAR *szSqlStr, SQLINTEGER cbSqlStrMax, SQLINTEGER *pcbSqlStr);
-pub unsafe fn SQLNativeSql(
+pub fn SQLNativeSql(
     hdbc: SQLHDBC,
     szSqlStrIn: *mut SQLCHAR,
     cbSqlStrIn: SQLINTEGER,
@@ -759,19 +759,19 @@ pub unsafe fn SQLNativeSql(
 }
 
 /// SQLRETURN SQL_API SQLNumParams(SQLHSTMT hstmt, SQLSMALLINT *pcpar);
-pub unsafe fn SQLNumParams(hstmt: SQLHSTMT, pcpar: *mut SQLSMALLINT) -> SQLRETURN {
+pub fn SQLNumParams(hstmt: SQLHSTMT, pcpar: *mut SQLSMALLINT) -> SQLRETURN {
     TRACE!("SQLNumParams");
     SQL_SUCCESS
 }
 
 /// SQLRETURN SQL_API SQLParamOptions(SQLHSTMT hstmt, SQLULEN crow, SQLULEN *pirow);
-pub unsafe fn SQLParamOptions(hstmt: SQLHSTMT, crow: SQLULEN, pirow: *mut SQLULEN) -> SQLRETURN {
+pub fn SQLParamOptions(hstmt: SQLHSTMT, crow: SQLULEN, pirow: *mut SQLULEN) -> SQLRETURN {
     TRACE!("SQLParamOptions");
     SQL_SUCCESS
 }
 
 /// SQLRETURN SQL_API SQLPrimaryKeys(SQLHSTMT hstmt, SQLCHAR *szCatalogName, SQLSMALLINT cbCatalogName, SQLCHAR *szSchemaName, SQLSMALLINT cbSchemaName, SQLCHAR *szTableName, SQLSMALLINT cbTableName);
-pub unsafe fn SQLPrimaryKeys(
+pub fn SQLPrimaryKeys(
     hstmt: SQLHSTMT,
     szCatalogName: *mut SQLCHAR,
     cbCatalogName: SQLSMALLINT,
@@ -785,7 +785,7 @@ pub unsafe fn SQLPrimaryKeys(
 }
 
 /// SQLRETURN SQL_API SQLProcedureColumns(SQLHSTMT hstmt, SQLCHAR *szCatalogName, SQLSMALLINT cbCatalogName, SQLCHAR *szSchemaName, SQLSMALLINT cbSchemaName, SQLCHAR *szProcName, SQLSMALLINT cbProcName, SQLCHAR *szColumnName, SQLSMALLINT cbColumnName);
-pub unsafe fn SQLProcedureColumns(
+pub fn SQLProcedureColumns(
     hstmt: SQLHSTMT,
     szCatalogName: *mut SQLCHAR,
     cbCatalogName: SQLSMALLINT,
@@ -801,7 +801,7 @@ pub unsafe fn SQLProcedureColumns(
 }
 
 /// SQLRETURN SQL_API SQLProcedures(SQLHSTMT hstmt, SQLCHAR *szCatalogName, SQLSMALLINT cbCatalogName, SQLCHAR *szSchemaName, SQLSMALLINT cbSchemaName, SQLCHAR *szProcName, SQLSMALLINT cbProcName);
-pub unsafe fn SQLProcedures(
+pub fn SQLProcedures(
     hstmt: SQLHSTMT,
     szCatalogName: *mut SQLCHAR,
     cbCatalogName: SQLSMALLINT,
@@ -815,7 +815,7 @@ pub unsafe fn SQLProcedures(
 }
 
 /// SQLRETURN SQL_API SQLSetPos(SQLHSTMT hstmt, SQLSETPOSIROW irow, SQLUSMALLINT fOption, SQLUSMALLINT fLock);
-pub unsafe fn SQLSetPos(
+pub fn SQLSetPos(
     hstmt: SQLHSTMT,
     irow: SQLSETPOSIROW,
     fOption: SQLUSMALLINT,
@@ -826,7 +826,7 @@ pub unsafe fn SQLSetPos(
 }
 
 /// SQLRETURN SQL_API SQLTablePrivileges(SQLHSTMT hstmt, SQLCHAR *szCatalogName, SQLSMALLINT cbCatalogName, SQLCHAR *szSchemaName, SQLSMALLINT cbSchemaName, SQLCHAR *szTableName, SQLSMALLINT cbTableName);
-pub unsafe fn SQLTablePrivileges(
+pub fn SQLTablePrivileges(
     hstmt: SQLHSTMT,
     szCatalogName: *mut SQLCHAR,
     cbCatalogName: SQLSMALLINT,
@@ -840,7 +840,7 @@ pub unsafe fn SQLTablePrivileges(
 }
 
 /// SQLRETURN SQL_API SQLDrivers(SQLHENV henv, SQLUSMALLINT fDirection, SQLCHAR *szDriverDesc, SQLSMALLINT cbDriverDescMax, SQLSMALLINT *pcbDriverDesc, SQLCHAR *szDriverAttributes, SQLSMALLINT cbDrvrAttrMax, SQLSMALLINT *pcbDrvrAttr);
-pub unsafe fn SQLDrivers(
+pub fn SQLDrivers(
     henv: SQLHENV,
     fDirection: SQLUSMALLINT,
     szDriverDesc: *mut SQLCHAR,
@@ -855,7 +855,7 @@ pub unsafe fn SQLDrivers(
 }
 
 /// SQLRETURN SQL_API SQLSetEnvAttr(SQLHENV EnvironmentHandle, SQLINTEGER Attribute, SQLPOINTER Value, SQLINTEGER StringLength);
-pub unsafe fn SQLSetEnvAttr(
+pub fn SQLSetEnvAttr(
     EnvironmentHandle: SQLHENV,
     Attribute: SQLINTEGER,
     Value: SQLPOINTER,
@@ -866,7 +866,7 @@ pub unsafe fn SQLSetEnvAttr(
 }
 
 /// SQLRETURN SQL_API SQLBindParameter(SQLHSTMT hstmt, SQLUSMALLINT ipar, SQLSMALLINT fParamType, SQLSMALLINT fCType, SQLSMALLINT fSqlType, SQLULEN cbColDef, SQLSMALLINT ibScale, SQLPOINTER rgbValue, SQLLEN cbValueMax, SQLLEN *pcbValue);
-pub unsafe fn SQLBindParameter(
+pub fn SQLBindParameter(
     hstmt: SQLHSTMT,
     ipar: SQLUSMALLINT,
     fParamType: SQLSMALLINT,
@@ -1031,7 +1031,7 @@ pub unsafe fn SQLBindCol(
 }
 
 /// SQLRETURN SQL_API SQLCancel(SQLHSTMT hstmt);
-pub unsafe fn SQLCancel(hstmt: SQLHSTMT) -> SQLRETURN {
+pub fn SQLCancel(hstmt: SQLHSTMT) -> SQLRETURN {
     TRACE!("SQLCancel");
     SQL_SUCCESS
 }
@@ -1498,7 +1498,7 @@ pub unsafe fn SQLFreeHandle(HandleType: SQLSMALLINT, Handle: SQLHANDLE) -> SQLRE
 }
 
 /// SQLRETURN SQL_API SQLGetStmtAttr(SQLHSTMT StatementHandle, SQLINTEGER Attribute, SQLPOINTER Value, SQLINTEGER BufferLength, SQLINTEGER *StringLength);
-pub unsafe fn SQLGetStmtAttr(
+pub fn SQLGetStmtAttr(
     StatementHandle: SQLHSTMT,
     Attribute: SQLINTEGER,
     Value: SQLPOINTER,
@@ -1510,7 +1510,7 @@ pub unsafe fn SQLGetStmtAttr(
 }
 
 /// SQLRETURN SQL_API SQLGetCursorName(SQLHSTMT hstmt, SQLCHAR *szCursor, SQLSMALLINT cbCursorMax, SQLSMALLINT *pcbCursor);
-pub unsafe fn SQLGetCursorName(
+pub fn SQLGetCursorName(
     hstmt: SQLHSTMT,
     szCursor: *mut SQLCHAR,
     cbCursorMax: SQLSMALLINT,
@@ -1558,7 +1558,7 @@ pub unsafe fn SQLRowCount(hstmt: SQLHSTMT, pcrow: *mut SQLLEN) -> SQLRETURN {
 }
 
 /// SQLRETURN SQL_API SQLSetCursorName(SQLHSTMT hstmt, SQLCHAR *szCursor, SQLSMALLINT cbCursor);
-pub unsafe fn SQLSetCursorName(
+pub fn SQLSetCursorName(
     hstmt: SQLHSTMT,
     szCursor: *mut SQLCHAR,
     cbCursor: SQLSMALLINT,
@@ -1568,13 +1568,13 @@ pub unsafe fn SQLSetCursorName(
 }
 
 /// SQLRETURN SQL_API SQLTransact(SQLHENV henv, SQLHDBC hdbc, SQLUSMALLINT fType);
-pub unsafe fn SQLTransact(henv: SQLHENV, hdbc: SQLHDBC, fType: SQLUSMALLINT) -> SQLRETURN {
+pub fn SQLTransact(henv: SQLHENV, hdbc: SQLHDBC, fType: SQLUSMALLINT) -> SQLRETURN {
     TRACE!("SQLTransact");
     SQL_SUCCESS
 }
 
 /// SQLRETURN SQL_API SQLSetParam(SQLHSTMT hstmt, SQLUSMALLINT ipar, SQLSMALLINT fCType, SQLSMALLINT fSqlType, SQLULEN cbParamDef, SQLSMALLINT ibScale, SQLPOINTER rgbValue, SQLLEN *pcbValue);
-pub unsafe fn SQLSetParam(
+pub fn SQLSetParam(
     hstmt: SQLHSTMT,
     ipar: SQLUSMALLINT,
     fCType: SQLSMALLINT,
@@ -1889,7 +1889,7 @@ pub unsafe fn SQLColumns(
 }
 
 /// SQLRETURN SQL_API SQLGetConnectOption(SQLHDBC hdbc, SQLUSMALLINT fOption, SQLPOINTER pvParam);
-pub unsafe fn SQLGetConnectOption(
+pub fn SQLGetConnectOption(
     hdbc: SQLHDBC,
     fOption: SQLUSMALLINT,
     pvParam: SQLPOINTER,
@@ -2646,7 +2646,7 @@ pub unsafe fn SQLGetInfo(
 }
 
 /// SQLRETURN SQL_API SQLGetStmtOption(SQLHSTMT hstmt, SQLUSMALLINT fOption, SQLPOINTER pvParam);
-pub unsafe fn SQLGetStmtOption(
+pub fn SQLGetStmtOption(
     hstmt: SQLHSTMT,
     fOption: SQLUSMALLINT,
     pvParam: SQLPOINTER,
@@ -2854,14 +2854,14 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
     mdb_temp_columns_end(&mut *ttable);
 
     for i in 0..MAX_TYPE_INFO {
-        let ti = &mut type_info[i];
+        let ti = &type_info[i];
         if fSqlType != 0 && (fSqlType != ti.data_type) {
             continue;
         }
 
         ts0 = mdb_ascii2unicode(
             &mut *mdb,
-            ti.type_name as *mut c_char,
+            ti.type_name.as_ptr() as *mut c_char,
             0,
             t0.as_mut_ptr() as *mut c_char,
             std::mem::size_of_val(&t0),
@@ -2898,12 +2898,12 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         FILL_FIELD(&mut fields[0], t0.as_mut_ptr() as *mut c_void, ts0 as i32);
         FILL_FIELD(
             &mut fields[1],
-            &mut ti.data_type as *mut SQLSMALLINT as *mut c_void,
+            &ti.data_type as *const SQLSMALLINT as *mut c_void,
             0,
         );
         FILL_FIELD(
             &mut fields[2],
-            &mut ti.column_size as *mut SQLINTEGER as *mut c_void,
+            &ti.column_size as *const SQLINTEGER as *mut c_void,
             0,
         );
         FILL_FIELD(&mut fields[3], t3.as_mut_ptr() as *mut c_void, ts3 as i32);
@@ -2911,17 +2911,17 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         FILL_FIELD(&mut fields[5], t5.as_mut_ptr() as *mut c_void, ts5 as i32);
         FILL_FIELD(
             &mut fields[6],
-            &mut ti.nullable as *mut SQLSMALLINT as *mut c_void,
+            &ti.nullable as *const SQLSMALLINT as *mut c_void,
             0,
         );
         FILL_FIELD(
             &mut fields[7],
-            &mut ti.case_sensitive as *mut SQLSMALLINT as *mut c_void,
+            &ti.case_sensitive as *const SQLSMALLINT as *mut c_void,
             0,
         );
         FILL_FIELD(
             &mut fields[8],
-            &mut ti.searchable as *mut SQLSMALLINT as *mut c_void,
+            &ti.searchable as *const SQLSMALLINT as *mut c_void,
             0,
         );
         FILL_FIELD(
@@ -2932,12 +2932,12 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         );
         FILL_FIELD(
             &mut fields[10],
-            &mut ti.fixed_prec_scale as *mut SQLSMALLINT as *mut c_void,
+            &ti.fixed_prec_scale as *const SQLSMALLINT as *mut c_void,
             0,
         );
         FILL_FIELD(
             &mut fields[11],
-            &mut ti.auto_unique_value as *mut SQLSMALLINT as *mut c_void,
+            &ti.auto_unique_value as *const SQLSMALLINT as *mut c_void,
             0,
         );
         FILL_FIELD(
@@ -2947,17 +2947,17 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         );
         FILL_FIELD(
             &mut fields[13],
-            &mut ti.minimum_scale as *mut SQLSMALLINT as *mut c_void,
+            &ti.minimum_scale as *const SQLSMALLINT as *mut c_void,
             0,
         );
         FILL_FIELD(
             &mut fields[14],
-            &mut ti.maximum_scale as *mut SQLSMALLINT as *mut c_void,
+            &ti.maximum_scale as *const SQLSMALLINT as *mut c_void,
             0,
         );
         FILL_FIELD(
             &mut fields[15],
-            &mut ti.sql_data_type as *mut SQLSMALLINT as *mut c_void,
+            &ti.sql_data_type as *const SQLSMALLINT as *mut c_void,
             0,
         );
         FILL_FIELD(
@@ -2996,19 +2996,19 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
 }
 
 /// SQLRETURN SQL_API SQLParamData(SQLHSTMT hstmt, SQLPOINTER *prgbValue);
-pub unsafe fn SQLParamData(hstmt: SQLHSTMT, prgbValue: *mut SQLPOINTER) -> SQLRETURN {
+pub fn SQLParamData(hstmt: SQLHSTMT, prgbValue: *mut SQLPOINTER) -> SQLRETURN {
     TRACE!("SQLParamData");
     SQL_SUCCESS
 }
 
 /// SQLRETURN SQL_API SQLPutData(SQLHSTMT hstmt, SQLPOINTER rgbValue, SQLLEN cbValue);
-pub unsafe fn SQLPutData(hstmt: SQLHSTMT, rgbValue: SQLPOINTER, cbValue: SQLLEN) -> SQLRETURN {
+pub fn SQLPutData(hstmt: SQLHSTMT, rgbValue: SQLPOINTER, cbValue: SQLLEN) -> SQLRETURN {
     TRACE!("SQLPutData");
     SQL_SUCCESS
 }
 
 /// SQLRETURN SQL_API SQLSetConnectOption(SQLHDBC hdbc, SQLUSMALLINT fOption, SQLULEN vParam);
-pub unsafe fn SQLSetConnectOption(
+pub fn SQLSetConnectOption(
     hdbc: SQLHDBC,
     fOption: SQLUSMALLINT,
     vParam: SQLULEN,
@@ -3018,7 +3018,7 @@ pub unsafe fn SQLSetConnectOption(
 }
 
 /// SQLRETURN SQL_API SQLSetStmtOption(SQLHSTMT hstmt, SQLUSMALLINT fOption, SQLULEN vParam);
-pub unsafe fn SQLSetStmtOption(
+pub fn SQLSetStmtOption(
     hstmt: SQLHSTMT,
     fOption: SQLUSMALLINT,
     vParam: SQLULEN,
@@ -3028,7 +3028,7 @@ pub unsafe fn SQLSetStmtOption(
 }
 
 /// SQLRETURN SQL_API SQLSpecialColumns(SQLHSTMT hstmt, SQLUSMALLINT fColType, SQLCHAR *szCatalogName, SQLSMALLINT cbCatalogName, SQLCHAR *szSchemaName, SQLSMALLINT cbSchemaName, SQLCHAR *szTableName, SQLSMALLINT cbTableName, SQLUSMALLINT fScope, SQLUSMALLINT fNullable);
-pub unsafe fn SQLSpecialColumns(
+pub fn SQLSpecialColumns(
     hstmt: SQLHSTMT,
     fColType: SQLUSMALLINT,
     szCatalogName: *mut SQLCHAR,
@@ -3045,7 +3045,7 @@ pub unsafe fn SQLSpecialColumns(
 }
 
 /// SQLRETURN SQL_API SQLStatistics(SQLHSTMT hstmt, SQLCHAR *szCatalogName, SQLSMALLINT cbCatalogName, SQLCHAR *szSchemaName, SQLSMALLINT cbSchemaName, SQLCHAR *szTableName, SQLSMALLINT cbTableName, SQLUSMALLINT fUnique, SQLUSMALLINT fAccuracy);
-pub unsafe fn SQLStatistics(
+pub fn SQLStatistics(
     hstmt: SQLHSTMT,
     szCatalogName: *mut SQLCHAR,
     cbCatalogName: SQLSMALLINT,
@@ -3195,7 +3195,7 @@ pub unsafe fn SQLTables(
 }
 
 /// SQLRETURN SQL_API SQLDataSources(SQLHENV henv, SQLUSMALLINT fDirection, SQLCHAR *szDSN, SQLSMALLINT cbDSNMax, SQLSMALLINT *pcbDSN, SQLCHAR *szDescription, SQLSMALLINT cbDescriptionMax, SQLSMALLINT *pcbDescription);
-pub unsafe fn SQLDataSources(
+pub fn SQLDataSources(
     henv: SQLHENV,
     fDirection: SQLUSMALLINT,
     szDSN: *mut SQLCHAR,
@@ -3311,7 +3311,7 @@ unsafe fn _odbc_get_client_type(col: &MdbColumn) -> SQLSMALLINT {
 }
 
 /// static const char * _odbc_get_client_type_name(MdbColumn *col);
-unsafe fn _odbc_get_client_type_name(col: &MdbColumn) -> *const c_char {
+fn _odbc_get_client_type_name(col: &MdbColumn) -> *const c_char {
     match col.col_type {
         MDB_BOOL => return c"BOOL".as_ptr(),
         MDB_BYTE => return c"BYTE".as_ptr(),

@@ -60,7 +60,7 @@ unsafe fn SQLGetPrivateProfileString(
     cbRetBuffer: i32,
     lpszFilename: *const c_char,
 ) -> i32 {
-    fn to_str<'a>(p: *const c_char) -> &'a str {
+    unsafe fn to_str<'a>(p: *const c_char) -> &'a str {
         if p.is_null() {
             return "";
         }
@@ -146,7 +146,7 @@ pub struct ConnectParams {
 /// ConnectParams* NewConnectParams (void);
 ///
 /// Allocate create a ConnectParams object
-pub unsafe fn NewConnectParams() -> *mut ConnectParams {
+pub fn NewConnectParams() -> *mut ConnectParams {
     Box::into_raw(Box::new(ConnectParams {
         dsnName: Some(std::ffi::CString::default()),
         iniFileName: None,

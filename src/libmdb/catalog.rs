@@ -118,7 +118,7 @@ pub fn mdb_free_catalog(mdb: &mut MdbHandle) {
 
 /// Index a catalog entry list.
 #[inline]
-pub unsafe fn mdb_catalog_entry(cat: &[MdbCatalogEntry], i: usize) -> *mut MdbCatalogEntry {
+pub fn mdb_catalog_entry(cat: &[MdbCatalogEntry], i: usize) -> *mut MdbCatalogEntry {
     &cat[i] as *const MdbCatalogEntry as *mut MdbCatalogEntry
 }
 

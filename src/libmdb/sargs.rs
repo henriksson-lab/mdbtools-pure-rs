@@ -295,7 +295,6 @@ pub unsafe fn mdb_test_sargs(
     fields: &mut [MdbField],
 ) -> i32 {
     let table_ref = &*table;
-    let mdb: *mut MdbHandle = mdb;
 
     /* there may not be a sarg tree */
     let Some(mut node) = table_ref.sarg_tree else {
