@@ -6,7 +6,7 @@ use crate::libmdb::index::*;
 use crate::libmdb::table::*;
 use crate::mdbtools::*;
 use std::io::Write;
-use std::os::raw::{c_char, c_void};
+use std::os::raw::c_char;
 use std::ptr;
 use std::ptr::NonNull;
 

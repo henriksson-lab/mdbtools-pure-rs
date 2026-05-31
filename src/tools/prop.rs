@@ -6,10 +6,9 @@
 //! `src/util/mdb-prop.rs`).
 //! Positionals: `<database> <object name> [<prop col>]` (propcol default "LvProp").
 
-use std::os::raw::{c_char, c_void};
+use std::os::raw::c_char;
 
 use crate::libmdb::data::*;
-use crate::libmdb::fakeglib::{c_str_bytes, c_str_bytes_with_nul};
 use crate::libmdb::props::*;
 use crate::mdbtools::*;
 use crate::safe::Db;
@@ -98,7 +97,7 @@ pub fn run(args: Args) -> i32 {
 
         let mut found = 0;
         while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
-            if c_str_bytes(name.as_c_char()) == object_name {
+            if name.cstr_slice() == object_name {
                 found = 1;
                 break;
             }

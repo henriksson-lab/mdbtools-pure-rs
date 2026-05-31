@@ -224,8 +224,7 @@ fn test_open_buffer_reads_catalog() {
         let mut data = data;
         let len = data.len();
         let mdb = mdb_open_buffer(
-            data.as_mut_ptr() as *mut c_void,
-            len,
+            &data,
             MdbFileFlags::MDB_NOFLAGS,
         )
         .expect("mdb_open_buffer returned NULL")

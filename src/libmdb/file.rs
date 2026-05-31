@@ -12,8 +12,6 @@ use crate::libmdb::rc4::mdbi_rc4;
 use crate::mdbtools::*;
 use std::cell::RefCell;
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::raw::{c_char, c_void};
-use std::ptr;
 use std::ptr::NonNull;
 use std::rc::Rc;
 
@@ -214,20 +212,14 @@ unsafe fn mdb_handle_from_stream(
 /// MdbHandle *mdb_open_buffer(void *buffer, size_t len, MdbFileFlags flags)
 ///
 /// In C, this used `fmemopen` to alias the caller's buffer. In the Rust port
-/// we copy `len` bytes from `buffer` into a `Box<[u8]>` and wrap it in a
-/// `Cursor`. Callers are expected to treat the buffer as read-only after this
-/// call (matches the existing `mdb_open_buffer` test usage).
+/// we copy `buffer` into a `Box<[u8]>` and wrap it in a `Cursor`. Callers are
+/// expected to treat the buffer as read-only after this call (matches the
+/// existing `mdb_open_buffer` test usage).
 pub unsafe fn mdb_open_buffer(
-    buffer: *mut c_void,
-    len: usize,
+    buffer: &[u8],
     flags: MdbFileFlags,
 ) -> Option<NonNull<MdbHandle>> {
-    if buffer.is_null() {
-        eprintln!("Couldn't open memory buffer");
-        return None;
-    }
-    let slice = std::slice::from_raw_parts(buffer as *const u8, len);
-    let owned: Box<[u8]> = slice.to_vec().into_boxed_slice();
+    let owned: Box<[u8]> = buffer.to_vec().into_boxed_slice();
     mdb_handle_from_stream(MdbStream::Mem(std::io::Cursor::new(owned)), flags)
 }
 

@@ -1,6 +1,6 @@
 use std::ffi::CStr;
 use std::io::Write;
-use std::os::raw::{c_char, c_void};
+use std::os::raw::c_char;
 
 use crate::libmdb::data::{
     mdb_bind_column, mdb_bind_column_by_name, mdb_col_bound_len, mdb_col_bound_ptr,
@@ -122,14 +122,6 @@ impl RawBuffer {
         self.as_mut_bytes().as_mut_ptr().cast::<c_char>()
     }
 
-    pub(super) fn as_c_char(&self) -> *const c_char {
-        self.as_bytes().as_ptr().cast::<c_char>()
-    }
-
-    pub(super) fn as_mut_c_void(&mut self) -> *mut c_void {
-        self.as_mut_bytes().as_mut_ptr().cast::<c_void>()
-    }
-
     unsafe fn capture(&mut self, table: *mut MdbTableDef, ret: i32) -> i32 {
         self.col = if ret >= 1 {
             std::ptr::NonNull::new(mdb_column(&(*table).columns, (ret - 1) as usize))
@@ -165,10 +157,6 @@ impl RawBuffer {
         len: Option<&mut i32>,
     ) -> i32 {
         self.bind_by_name(table, name, len)
-    }
-
-    pub(super) fn as_c_void(&self) -> *const c_void {
-        self.as_bytes().as_ptr().cast::<c_void>()
     }
 
     pub(super) fn as_bytes(&self) -> &[u8] {
@@ -209,6 +197,14 @@ impl RawBuffer {
 
     pub(super) fn is_empty_cstr(&self) -> bool {
         self.as_bytes().first().copied().unwrap_or(0) == 0
+    }
+
+    /// The buffer contents up to (excluding) the first NUL — the safe-slice
+    /// equivalent of `c_str_bytes(self.as_c_char())`.
+    pub(super) fn cstr_slice(&self) -> &[u8] {
+        let bytes = self.as_bytes();
+        let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+        &bytes[..end]
     }
 }
 
@@ -268,15 +264,6 @@ pub(super) fn cstr_append<T: CStrByte>(dst: &mut [T], src: &[u8]) {
         dst[dlen + i] = T::from_byte(b);
     }
     dst[dlen + src.len()] = T::nul();
-}
-
-/// Slice view of a NUL-terminated C string. Returns "(null)" bytes for null
-/// pointers, matching glibc's printf %s rendering of NULL.
-pub(super) unsafe fn cstr_bytes_or_null<'a>(p: *const c_char) -> &'a [u8] {
-    if p.is_null() {
-        return b"(null)";
-    }
-    c_str_bytes(p)
 }
 
 pub(super) unsafe fn cstr_bytes<'a>(p: *const c_char) -> &'a [u8] {

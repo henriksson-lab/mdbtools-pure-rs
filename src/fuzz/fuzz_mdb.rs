@@ -6,11 +6,13 @@ use crate::libmdb::fakeglib::*;
 use crate::libmdb::file::*;
 use crate::libmdb::table::*;
 use crate::mdbtools::*;
-use std::os::raw::c_void;
 
 /// int LLVMFuzzerTestOneInput(const uint8_t *Data, size_t Size)
 pub unsafe fn LLVMFuzzerTestOneInput(Data: *const u8, Size: usize) -> i32 {
-    if let Some(mdb) = mdb_open_buffer(Data as *mut c_void, Size, MdbFileFlags::MDB_NOFLAGS) {
+    if let Some(mdb) = mdb_open_buffer(
+        std::slice::from_raw_parts(Data, Size),
+        MdbFileFlags::MDB_NOFLAGS,
+    ) {
         let mdb = mdb.as_ptr();
         mdb_read_catalog(&mut *(mdb), MDB_TABLE);
         let mut j = 0;

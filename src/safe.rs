@@ -22,7 +22,7 @@ use std::ffi::CString;
 use std::io;
 use std::iter::FusedIterator;
 use std::marker::PhantomData;
-use std::os::raw::{c_char, c_void};
+use std::os::raw::c_char;
 use std::path::Path;
 use std::ptr::NonNull;
 

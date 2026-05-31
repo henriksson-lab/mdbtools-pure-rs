@@ -126,7 +126,7 @@ fn test_crack_row_roundtrip_real_rows() {
             let masked_start = row_start & 0x0FFF;
 
             let mut fields: Vec<MdbField> = zeroed_fields(ncols);
-            let nf = mdb_crack_row(&mut *mdb, &mut *(table), masked_start, row_size, fields.as_mut_ptr());
+            let nf = mdb_crack_row(&mut *mdb, &mut *(table), masked_start, row_size, &mut fields);
             assert!(
                 nf >= 0,
                 "mdb_crack_row returned error for row {row_no} (start={masked_start}, size={row_size})"
@@ -185,7 +185,7 @@ fn test_pack_then_crack_roundtrip() {
         let masked_start = row_start & 0x0FFF;
 
         let mut fields: Vec<MdbField> = zeroed_fields(ncols);
-        let nf = mdb_crack_row(&mut *mdb, &mut *(table), masked_start, row_size, fields.as_mut_ptr());
+        let nf = mdb_crack_row(&mut *mdb, &mut *(table), masked_start, row_size, &mut fields);
         assert!(nf >= 0, "initial crack failed");
 
         // Capture the original (typed value, siz, is_null) for each field.
@@ -198,7 +198,7 @@ fn test_pack_then_crack_roundtrip() {
 
         // Pack the fields into a fresh buffer.
         let mut packed: Vec<u8> = vec![0u8; 4096];
-        let packed_size = mdb_pack_row(&mut *mdb, &mut *(table), packed.as_mut_ptr(), nf as u32, fields.as_mut_ptr());
+        let packed_size = mdb_pack_row(&mut *mdb, &mut *(table), &mut packed, nf as u32, &fields);
         assert!(packed_size > 0, "mdb_pack_row returned non-positive size");
         assert!(
             (packed_size as usize) < packed.len(),
@@ -218,7 +218,7 @@ fn test_pack_then_crack_roundtrip() {
             packed_size as usize,
         );
         let mut fields2: Vec<MdbField> = zeroed_fields(ncols);
-        let nf2 = mdb_crack_row(&mut *mdb, &mut *(table), 0, packed_size as usize, fields2.as_mut_ptr());
+        let nf2 = mdb_crack_row(&mut *mdb, &mut *(table), 0, packed_size as usize, &mut fields2);
         assert_eq!(nf2, nf, "re-crack column count differs from pack input");
 
         // Verify each non-null field's bytes survived the round trip.
@@ -348,7 +348,7 @@ fn test_replace_row_persists() {
             let masked_start = row_start & 0x0FFF;
 
             let mut fields: Vec<MdbField> = zeroed_fields(ncols);
-            let nf = mdb_crack_row(&mut *mdb, &mut *(table), masked_start, row_size, fields.as_mut_ptr());
+            let nf = mdb_crack_row(&mut *mdb, &mut *(table), masked_start, row_size, &mut fields);
             assert!(nf >= 0, "crack failed");
 
             // Each field now owns its decoded MdbValue, so the other columns
@@ -359,7 +359,7 @@ fn test_replace_row_persists() {
 
             let mut packed: Vec<u8> = vec![0u8; 4096];
             let packed_size =
-                mdb_pack_row(&mut *mdb, &mut *(table), packed.as_mut_ptr(), nf as u32, fields.as_mut_ptr());
+                mdb_pack_row(&mut *mdb, &mut *(table), &mut packed, nf as u32, &fields);
             assert!(packed_size > 0, "pack failed");
             eprintln!("replace: row_no={row_no} old_size={row_size} new_packed_size={packed_size}");
 
@@ -367,7 +367,7 @@ fn test_replace_row_persists() {
                 &mut *mdb,
                 &mut *(table),
                 row_no,
-                packed.as_mut_ptr() as *mut c_void,
+                &packed[..packed_size as usize],
                 packed_size,
             );
             // mdb_replace_row returns 0 on success, 1 on write failure.

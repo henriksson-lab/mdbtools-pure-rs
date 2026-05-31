@@ -2,8 +2,6 @@
 //! library. The C function prototypes declared in this header are implemented
 //! (and therefore translated) in the individual `libmdb/*.rs` modules.
 
-use std::os::raw::{c_char, c_void};
-
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -23,8 +21,10 @@ pub const MDB_BIND_SIZE: usize = 16384;
 
 pub const MDB_MAX_INDEX_DEPTH: usize = 10;
 
-/// locale handle (platform dependent); modelled as an opaque ptr (ODBC only).
-pub type mdb_locale_t = *mut c_void;
+/// locale handle (platform dependent); ODBC-only. Only ever holds the sentinel
+/// `1` (set locale) or `0` (unset) and is never dereferenced, so an integer
+/// handle models it without raw pointers.
+pub type mdb_locale_t = usize;
 
 /* ------------------------------------------------------------------ */
 /* page types                                                          */

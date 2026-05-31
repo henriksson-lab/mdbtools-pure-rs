@@ -4,7 +4,6 @@ use crate::libmdb::data::mdb_col_fixed_size;
 use crate::libmdb::fakeglib::*;
 use crate::libmdb::table::{mdb_alloc_tabledef, mdb_column};
 use crate::mdbtools::*;
-use std::os::raw::{c_char, c_void};
 
 /*
  * Temp table routines.  These are currently used to generate mock results for
@@ -44,25 +43,25 @@ pub fn mdb_fill_temp_col(
 }
 
 /// void mdb_fill_temp_field(MdbField *field, void *value, int siz, int is_fixed, int is_null, int start, int colnum)
-pub unsafe fn mdb_fill_temp_field(
+pub fn mdb_fill_temp_field(
     field: &mut MdbField,
-    value: *mut c_void,
+    value: &[u8],
     siz: i32,
     is_fixed: bool,
     is_null: bool,
     start: i32,
     colnum: i32,
 ) {
-    // Callers pass already-encoded bytes (or a null pointer for "no value");
-    // wrap them as raw bytes so the packer's Binary passthrough writes them
-    // verbatim. A non-null pointer with siz 0 stays non-null (empty), which the
-    // temp-table pack path reads as "present, not null".
-    field.value = if value.is_null() {
+    // Callers pass already-encoded bytes; wrap the first `siz` bytes as raw
+    // bytes so the packer's Binary passthrough writes them verbatim. `is_null`
+    // selects a true NULL value (the old API used a null `value` pointer for
+    // this); otherwise `siz <= 0` yields an empty buffer.
+    field.value = if is_null {
         MdbValue::Null
     } else if siz <= 0 {
         MdbValue::Binary(Vec::new())
     } else {
-        MdbValue::Binary(std::slice::from_raw_parts(value as *const u8, siz as usize).to_vec())
+        MdbValue::Binary(value[..siz as usize].to_vec())
     };
     field.siz = siz;
     field.is_fixed = is_fixed as u8;

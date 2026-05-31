@@ -11,7 +11,7 @@ use crate::libmdb::index::*;
 use crate::libmdb::write::*;
 use crate::mdbtools::*;
 use crate::safe::Db;
-use crate::tools::util::{cstr_bytes_or_null, RawBuffer};
+use crate::tools::util::RawBuffer;
 
 /// Lenient C-style atoi: skip leading whitespace, accept optional sign, then
 /// read decimal digits until non-digit.
@@ -104,7 +104,7 @@ pub fn run(args: Args) -> i32 {
                 let _ = stdout.write_all(b"current value of ");
                 let _ = stdout.write_all(colname);
                 let _ = stdout.write_all(b" is ");
-                let _ = stdout.write_all(cstr_bytes_or_null(data.as_c_char()));
+                let _ = stdout.write_all(data.cstr_slice());
                 let _ = stdout.write_all(b", changing to ");
                 let _ = stdout.write_all(colval);
                 let _ = stdout.write_all(b"\n");

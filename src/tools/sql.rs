@@ -5,7 +5,6 @@
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
-use std::os::raw::c_void;
 
 use crate::libmdb::fakeglib::*;
 use crate::libmdb::stats::*;

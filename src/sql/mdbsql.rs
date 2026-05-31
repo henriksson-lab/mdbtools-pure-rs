@@ -1069,15 +1069,15 @@ pub unsafe fn mdb_sql_listtables(sql: &mut MdbSQL) {
             let tmpsiz = mdb_ascii2unicode(&mut *mdb, (*entry).name_bytes(), &mut tmpstr);
             mdb_fill_temp_field(
                 &mut fields[0],
-                tmpstr.as_mut_ptr() as *mut c_void,
+                &tmpstr,
                 tmpsiz,
                 false,
                 false,
                 0,
                 0,
             );
-            let row_size = mdb_pack_row(&mut *mdb, &mut *ttable, row_buffer.as_mut_ptr(), 1, fields.as_mut_ptr());
-            mdb_add_row_to_pg(&mut *mdb, &mut *ttable, row_buffer.as_mut_ptr(), row_size as i32);
+            let row_size = mdb_pack_row(&mut *mdb, &mut *ttable, &mut row_buffer, 1, &fields);
+            mdb_add_row_to_pg(&mut *mdb, &mut *ttable, &row_buffer[..row_size as usize], row_size as i32);
             (*ttable).num_rows += 1;
         }
     }
@@ -1185,7 +1185,7 @@ pub unsafe fn mdb_sql_describe_table(sql: &mut MdbSQL) {
         let mut tmpsiz: i32 = mdb_ascii2unicode(&mut *mdb, (*col).name_bytes(), &mut col_name);
         mdb_fill_temp_field(
             &mut fields[0],
-            col_name.as_mut_ptr() as *mut c_void,
+            &col_name,
             tmpsiz,
             false,
             false,
@@ -1201,7 +1201,7 @@ pub unsafe fn mdb_sql_describe_table(sql: &mut MdbSQL) {
         tmpsiz = mdb_ascii2unicode(&mut *mdb, cstr_prefix(&tmpstr), &mut col_type);
         mdb_fill_temp_field(
             &mut fields[1],
-            col_type.as_mut_ptr() as *mut c_void,
+            &col_type,
             tmpsiz,
             false,
             false,
@@ -1214,7 +1214,7 @@ pub unsafe fn mdb_sql_describe_table(sql: &mut MdbSQL) {
         tmpsiz = mdb_ascii2unicode(&mut *mdb, cstr_prefix(&tmpstr), &mut col_size);
         mdb_fill_temp_field(
             &mut fields[2],
-            col_size.as_mut_ptr() as *mut c_void,
+            &col_size,
             tmpsiz,
             false,
             false,
@@ -1223,8 +1223,8 @@ pub unsafe fn mdb_sql_describe_table(sql: &mut MdbSQL) {
         );
 
         let row_size: i32 =
-            mdb_pack_row(&mut *mdb, &mut *ttable, row_buffer.as_mut_ptr(), 3, fields.as_mut_ptr()) as i32;
-        mdb_add_row_to_pg(&mut *mdb, &mut *ttable, row_buffer.as_mut_ptr(), row_size);
+            mdb_pack_row(&mut *mdb, &mut *ttable, &mut row_buffer, 3, &fields) as i32;
+        mdb_add_row_to_pg(&mut *mdb, &mut *ttable, &row_buffer[..row_size as usize], row_size);
         (*ttable).num_rows += 1;
     }
 
@@ -1357,15 +1357,15 @@ pub unsafe fn mdb_sql_select(sql: &mut MdbSQL) {
         tmpsiz = mdb_ascii2unicode(&mut *mdb, cstr_prefix(&tmpstr), &mut row_cnt);
         mdb_fill_temp_field(
             &mut fields[0],
-            row_cnt.as_mut_ptr() as *mut c_void,
+            &row_cnt,
             tmpsiz,
             false,
             false,
             0,
             0,
         );
-        row_size = mdb_pack_row(&mut *mdb, &mut *ttable, row_buffer.as_mut_ptr(), 1, fields.as_mut_ptr()) as i32;
-        mdb_add_row_to_pg(&mut *mdb, &mut *ttable, row_buffer.as_mut_ptr(), row_size);
+        row_size = mdb_pack_row(&mut *mdb, &mut *ttable, &mut row_buffer, 1, &fields) as i32;
+        mdb_add_row_to_pg(&mut *mdb, &mut *ttable, &row_buffer[..row_size as usize], row_size);
         (*ttable).num_rows += 1;
         (*sql).cur_table = NonNull::new(ttable);
         mdb_free_tabledef(table);

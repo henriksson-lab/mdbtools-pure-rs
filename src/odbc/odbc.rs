@@ -14,7 +14,7 @@ use crate::odbc::connectparams::*;
 use crate::odbc::mdbodbc::*;
 use crate::sql::mdbsql::*;
 use std::ffi::CStr;
-use std::os::raw::{c_char, c_void};
+use std::os::raw::c_char;
 use std::ptr::NonNull;
 
 pub const NUM_TYPE_INFO_COLS: usize = 19;
@@ -191,8 +191,8 @@ macro_rules! TRACE {
 }
 
 /// #define FILL_FIELD(f,v,s) mdb_fill_temp_field(f,v,s,0,0,0,0)
-unsafe fn FILL_FIELD(f: *mut MdbField, v: *mut c_void, s: i32) {
-    mdb_fill_temp_field(&mut *f, v, s, false, false, 0, 0);
+fn FILL_FIELD(f: &mut MdbField, v: &[u8], s: i32) {
+    mdb_fill_temp_field(f, v, s, false, false, 0, 0);
 }
 
 /// typedef struct { ... } TypeInfo;
@@ -906,7 +906,10 @@ pub unsafe fn SQLAllocConnect(henv: SQLHENV, phdbc: *mut SQLHDBC) -> SQLRETURN {
         statements: Vec::new(),
         lastError: [0; 256],
         sqlState: [0; 6],
-        locale: std::ptr::null_mut(),
+        // `0 as mdb_locale_t` is the zero/null value under either typedef
+        // (`*mut c_void` -> null, `usize` -> 0); set to the non-null sentinel
+        // below.
+        locale: 0 as mdb_locale_t,
     }));
     {
         let d: &mut _hdbc = &mut *dbc;
@@ -1438,7 +1441,9 @@ pub unsafe fn SQLFreeConnect(hdbc: SQLHDBC) -> SQLRETURN {
     FreeConnectParams(params);
     mdb_sql_exit(sqlconn);
     // dbc->locale is now an opaque non-null sentinel — nothing to free.
-    (*dbc).locale = std::ptr::null_mut();
+    // `0 as mdb_locale_t` is the zero/null value under either typedef form
+    // (`*mut c_void` or `usize`).
+    (*dbc).locale = 0 as mdb_locale_t;
     drop(Box::from_raw(dbc));
 
     SQL_SUCCESS
@@ -1846,35 +1851,35 @@ pub unsafe fn SQLColumns(
 
             /* Set all fields to NULL */
             for k in 0..18 {
-                FILL_FIELD(&mut fields[k as usize], std::ptr::null_mut(), 0);
+                FILL_FIELD(&mut fields[k as usize], &[], 0);
             }
 
-            FILL_FIELD(&mut fields[2], t2.as_mut_ptr() as *mut c_void, ts2 as i32);
-            FILL_FIELD(&mut fields[3], t3.as_mut_ptr() as *mut c_void, ts3 as i32);
+            FILL_FIELD(&mut fields[2], &t2, ts2 as i32);
+            FILL_FIELD(&mut fields[3], &t3, ts3 as i32);
             FILL_FIELD(
                 &mut fields[4],
-                &mut datatype as *mut SQLSMALLINT as *mut c_void,
+                &[],
                 0,
             );
-            FILL_FIELD(&mut fields[5], t5.as_mut_ptr() as *mut c_void, ts5 as i32);
+            FILL_FIELD(&mut fields[5], &t5, ts5 as i32);
             FILL_FIELD(
                 &mut fields[10],
-                &mut nullable as *mut SQLSMALLINT as *mut c_void,
+                &[],
                 0,
             );
             FILL_FIELD(
                 &mut fields[13],
-                &mut sqldatatype as *mut SQLSMALLINT as *mut c_void,
+                &[],
                 0,
             );
             FILL_FIELD(
                 &mut fields[16],
-                &mut ordinal as *mut SQLINTEGER as *mut c_void,
+                &[],
                 0,
             );
 
-            row_size = mdb_pack_row(&mut *mdb, &mut *ttable, row_buffer.as_mut_ptr(), 18, fields.as_mut_ptr());
-            mdb_add_row_to_pg(&mut *mdb, &mut *ttable, row_buffer.as_mut_ptr(), row_size);
+            row_size = mdb_pack_row(&mut *mdb, &mut *ttable, &mut row_buffer, 18, &fields);
+            mdb_add_row_to_pg(&mut *mdb, &mut *ttable, &row_buffer[..row_size as usize], row_size);
             (*ttable).num_rows += 1;
         }
         mdb_free_tabledef(table);
@@ -2877,98 +2882,94 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
             &mut t12,
         ) as u32;
 
-        FILL_FIELD(&mut fields[0], t0.as_mut_ptr() as *mut c_void, ts0 as i32);
+        FILL_FIELD(&mut fields[0], &t0, ts0 as i32);
         FILL_FIELD(
             &mut fields[1],
-            &ti.data_type as *const SQLSMALLINT as *mut c_void,
+            &[],
             0,
         );
         FILL_FIELD(
             &mut fields[2],
-            &ti.column_size as *const SQLINTEGER as *mut c_void,
+            &[],
             0,
         );
-        FILL_FIELD(&mut fields[3], t3.as_mut_ptr() as *mut c_void, ts3 as i32);
-        FILL_FIELD(&mut fields[4], t4.as_mut_ptr() as *mut c_void, ts4 as i32);
-        FILL_FIELD(&mut fields[5], t5.as_mut_ptr() as *mut c_void, ts5 as i32);
+        FILL_FIELD(&mut fields[3], &t3, ts3 as i32);
+        FILL_FIELD(&mut fields[4], &t4, ts4 as i32);
+        FILL_FIELD(&mut fields[5], &t5, ts5 as i32);
         FILL_FIELD(
             &mut fields[6],
-            &ti.nullable as *const SQLSMALLINT as *mut c_void,
+            &[],
             0,
         );
         FILL_FIELD(
             &mut fields[7],
-            &ti.case_sensitive as *const SQLSMALLINT as *mut c_void,
+            &[],
             0,
         );
         FILL_FIELD(
             &mut fields[8],
-            &ti.searchable as *const SQLSMALLINT as *mut c_void,
+            &[],
             0,
         );
         FILL_FIELD(
             &mut fields[9],
-            ti.unsigned_attribute
-                .map_or(std::ptr::null(), |v| v as *const SQLSMALLINT) as *mut c_void,
+            &[],
             0,
         );
         FILL_FIELD(
             &mut fields[10],
-            &ti.fixed_prec_scale as *const SQLSMALLINT as *mut c_void,
+            &[],
             0,
         );
         FILL_FIELD(
             &mut fields[11],
-            &ti.auto_unique_value as *const SQLSMALLINT as *mut c_void,
+            &[],
             0,
         );
         FILL_FIELD(
             &mut fields[12],
-            t12.as_mut_ptr() as *mut c_void,
+            &t12,
             ts12 as i32,
         );
         FILL_FIELD(
             &mut fields[13],
-            &ti.minimum_scale as *const SQLSMALLINT as *mut c_void,
+            &[],
             0,
         );
         FILL_FIELD(
             &mut fields[14],
-            &ti.maximum_scale as *const SQLSMALLINT as *mut c_void,
+            &[],
             0,
         );
         FILL_FIELD(
             &mut fields[15],
-            &ti.sql_data_type as *const SQLSMALLINT as *mut c_void,
+            &[],
             0,
         );
         FILL_FIELD(
             &mut fields[16],
-            ti.sql_datetime_sub
-                .map_or(std::ptr::null(), |v| v as *const SQLSMALLINT) as *mut c_void,
+            &[],
             0,
         );
         FILL_FIELD(
             &mut fields[17],
-            ti.num_prec_radix
-                .map_or(std::ptr::null(), |v| v as *const SQLSMALLINT) as *mut c_void,
+            &[],
             0,
         );
         FILL_FIELD(
             &mut fields[18],
-            ti.interval_precision
-                .map_or(std::ptr::null(), |v| v as *const SQLSMALLINT) as *mut c_void,
+            &[],
             0,
         );
 
         row_size = mdb_pack_row(
             &mut *mdb,
             &mut *ttable,
-            row_buffer.as_mut_ptr(),
+            &mut row_buffer,
             NUM_TYPE_INFO_COLS as u32,
-            fields.as_mut_ptr(),
+            &fields,
         );
-        mdb_add_row_to_pg(&mut *mdb, &mut *ttable, row_buffer.as_mut_ptr(), row_size);
+        mdb_add_row_to_pg(&mut *mdb, &mut *ttable, &row_buffer[..row_size as usize], row_size);
         (*ttable).num_rows += 1;
     }
     (*sql).cur_table = NonNull::new(ttable);
@@ -3142,17 +3143,17 @@ pub unsafe fn SQLTables(
 
         /* Set all fields to NULL */
         for j in 0..5 {
-            FILL_FIELD(&mut fields[j as usize], std::ptr::null_mut(), 0);
+            FILL_FIELD(&mut fields[j as usize], &[], 0);
         }
 
         ts2 = mdb_ascii2unicode(&mut *mdb, entry_ref.name_bytes(), &mut t2) as u32;
         ts3 = mdb_ascii2unicode(&mut *mdb, table_types[ttype as usize], &mut t3) as u32;
 
-        FILL_FIELD(&mut fields[2], t2.as_mut_ptr() as *mut c_void, ts2 as i32);
-        FILL_FIELD(&mut fields[3], t3.as_mut_ptr() as *mut c_void, ts3 as i32);
+        FILL_FIELD(&mut fields[2], &t2, ts2 as i32);
+        FILL_FIELD(&mut fields[3], &t3, ts3 as i32);
 
-        row_size = mdb_pack_row(&mut *mdb, &mut *ttable, row_buffer.as_mut_ptr(), 5, fields.as_mut_ptr()) as u32;
-        mdb_add_row_to_pg(&mut *mdb, &mut *ttable, row_buffer.as_mut_ptr(), row_size as i32);
+        row_size = mdb_pack_row(&mut *mdb, &mut *ttable, &mut row_buffer, 5, &fields) as u32;
+        mdb_add_row_to_pg(&mut *mdb, &mut *ttable, &row_buffer[..row_size as usize], row_size as i32);
         (*ttable).num_rows += 1;
     }
     (*sql).cur_table = NonNull::new(ttable);

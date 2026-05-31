@@ -132,8 +132,7 @@ fn test_open_buffer_garbage() {
         // (a) tiny buffer (1 byte, non-zero first byte)
         let mut tiny = vec![0xAAu8];
         let mdb_t = mdb_open_buffer(
-            tiny.as_mut_ptr() as *mut c_void,
-            tiny.len(),
+            &tiny,
             MdbFileFlags::MDB_NOFLAGS,
         );
         // NOTE: fmemopen succeeds on a 1-byte buffer; page-0 read is zero-padded
@@ -143,8 +142,7 @@ fn test_open_buffer_garbage() {
         // (b) zero-length buffer.
         let mut empty: Vec<u8> = vec![0u8; 1]; // valid (non-dangling) ptr, len 0
         let mdb_e = mdb_open_buffer(
-            empty.as_mut_ptr() as *mut c_void,
-            0,
+            &empty[..0],
             MdbFileFlags::MDB_NOFLAGS,
         );
         // NOTE (implementation-defined): on this glibc, fmemopen(.., 0, ..)
@@ -177,8 +175,7 @@ fn test_open_buffer_garbage() {
             })
             .collect();
         let mdb_g = mdb_open_buffer(
-            garbage.as_mut_ptr() as *mut c_void,
-            garbage.len(),
+            &garbage,
             MdbFileFlags::MDB_NOFLAGS,
         );
         // NOTE: outcome depends on the random first byte / version byte. With

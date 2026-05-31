@@ -372,7 +372,6 @@ pub unsafe fn mdb_read_row(mdb: &mut MdbHandle, table: &mut MdbTableDef, row: u3
     let mut row_size: usize = 0;
     let mut delflag: i32;
     let mut lookupflag: i32;
-    let fields: *mut MdbField;
     let num_fields: i32;
 
     let num_cols;
@@ -412,9 +411,8 @@ pub unsafe fn mdb_read_row(mdb: &mut MdbHandle, table: &mut MdbTableDef, row: u3
     // value over garbage would drop garbage) nor raw-freed (the values must be
     // dropped). The Vec handles both; `fields` is just a view into it.
     let mut fields_owned: Vec<MdbField> = (0..num_cols as usize).map(|_| MdbField::default()).collect();
-    fields = fields_owned.as_mut_ptr();
 
-    num_fields = mdb_crack_row(&mut *mdb, &mut *table, row_start, row_size, fields);
+    num_fields = mdb_crack_row(&mut *mdb, &mut *table, row_start, row_size, &mut fields_owned);
     if num_fields < 0
         || mdb_test_sargs(
             &mut *mdb,
@@ -428,9 +426,12 @@ pub unsafe fn mdb_read_row(mdb: &mut MdbHandle, table: &mut MdbTableDef, row: u3
     /* take advantage of mdb_crack_row() to clean up binding */
     /* use num_cols instead of num_fields -- bsb 03/04/02 */
     for i in 0..num_cols {
-        let f = &*fields.add(i as usize);
-        col = mdb_column(&table.columns, f.colnum as usize);
-        _mdb_attempt_bind(&mut *mdb, &mut *col, f.is_null, f.start, f.siz);
+        let (colnum, is_null, start, siz) = {
+            let f = &fields_owned[i as usize];
+            (f.colnum, f.is_null, f.start, f.siz)
+        };
+        col = mdb_column(&table.columns, colnum as usize);
+        _mdb_attempt_bind(&mut *mdb, &mut *col, is_null, start, siz);
     }
 
     drop(fields_owned);

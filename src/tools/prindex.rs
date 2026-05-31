@@ -62,7 +62,7 @@ pub fn run(args: Args) -> i32 {
             mdb_read_indices(&mut *mdb, &mut *table);
             for idx in table_indices(&*table) {
                 if (*idx).name() == idxname.as_c_str() {
-                    walk_index(&mut *mdb, &mut *idx, table);
+                    walk_index(&mut *mdb, &mut *idx, &mut *table);
                 }
             }
         } else {
@@ -107,7 +107,7 @@ pub fn page_name(page_type: i32) -> &'static str {
 pub unsafe fn check_row(
     mdb: &mut MdbHandle,
     idx: &mut MdbIndex,
-    table: *mut MdbTableDef,
+    table: &mut MdbTableDef,
     pg: u32,
     row: i32,
 ) {
@@ -125,7 +125,7 @@ pub unsafe fn check_row(
     // every other caller, e.g. data.c's mdb_read_row, uses it). The upstream
     // form double-counts row_start and yields a bogus row_end, reading past the
     // row (UB in C; a crash here). Pass the actual row size. (Fix preserved.)
-    let num_fields = mdb_crack_row(&mut *mdb, &mut *table, row_start, row_size, fields.as_mut_ptr()) as u32;
+    let num_fields = mdb_crack_row(&mut *mdb, &mut *table, row_start, row_size, &mut fields) as u32;
     let num_keys = (*idx).num_keys;
     for i in 0..num_keys {
         let key_col = (*idx).key_col_num[i as usize];
@@ -177,7 +177,7 @@ pub unsafe fn check_row(
 }
 
 /// void walk_index(MdbHandle *mdb, MdbIndex *idx)
-pub unsafe fn walk_index(mdb: &mut MdbHandle, idx: &mut MdbIndex, table: *mut MdbTableDef) {
+pub unsafe fn walk_index(mdb: &mut MdbHandle, idx: &mut MdbIndex, table: &mut MdbTableDef) {
     let mut pg: u32 = 0;
     let mut row: u16 = 0;
     let mut chain = MdbIndexChain::default();
@@ -207,7 +207,7 @@ pub unsafe fn walk_index(mdb: &mut MdbHandle, idx: &mut MdbIndex, table: *mut Md
     while mdb_index_find_next(
         &mut *mdbidx,
         &mut *idx,
-        &(*table).columns,
+        &table.columns,
         &mut chain,
         &mut pg,
         &mut row,

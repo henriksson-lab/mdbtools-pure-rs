@@ -294,14 +294,14 @@ pub fn run(args: Args) -> i32 {
 
             /* print out the sql statement */
             // Use to_string_lossy on each C buffer for %s emission.
-            let pred = String::from_utf8_lossy(c_str_bytes(sql.predicate.as_c_char()));
-            let cols = String::from_utf8_lossy(c_str_bytes(sql.columns.as_c_char()));
-            let tabs = String::from_utf8_lossy(c_str_bytes(sql.tables.as_c_char()));
-            let sortv = String::from_utf8_lossy(c_str_bytes(sql.sorting.as_c_char()));
+            let pred = String::from_utf8_lossy(sql.predicate.cstr_slice());
+            let cols = String::from_utf8_lossy(sql.columns.cstr_slice());
+            let tabs = String::from_utf8_lossy(sql.tables.cstr_slice());
+            let sortv = String::from_utf8_lossy(sql.sorting.cstr_slice());
             if sql.where_clause.is_empty_cstr() {
                 println!("SELECT{} {} FROM {} {}", pred, cols, tabs, sortv);
             } else {
-                let wh = String::from_utf8_lossy(c_str_bytes(sql.where_clause.as_c_char()));
+                let wh = String::from_utf8_lossy(sql.where_clause.cstr_slice());
                 println!(
                     "SELECT{} {} FROM {} WHERE {} {}",
                     pred, cols, tabs, wh, sortv
@@ -351,8 +351,8 @@ unsafe fn mdb_get_query_id(db: &mut Db, query: &[u8]) -> Option<Vec<u8>> {
     mdb_rewind_table(&mut *table);
 
     while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
-        if query == c_str_bytes(name.as_c_char()) {
-            result = Some(c_str_bytes(id.as_c_char()).to_vec());
+        if query == name.cstr_slice() {
+            result = Some(id.cstr_slice().to_vec());
             break;
         }
     }
