@@ -8,7 +8,6 @@ use crate::libmdb::like::*;
 use crate::libmdb::table::mdb_column;
 use crate::mdbtools::*;
 use std::cmp::Ordering;
-use std::ffi::CStr;
 use std::os::raw::{c_char, c_double, c_void};
 
 /// `#define mdb_is_relational_op(x)` from mdbtools.h
@@ -300,14 +299,12 @@ pub unsafe fn mdb_test_sargs(
     let table_ref = &*table;
     let mdb: *mut MdbHandle = mdb;
 
-    let node: *mut MdbSargNode = table_ref.sarg_tree;
-
     /* there may not be a sarg tree */
-    if node.is_null() {
+    let Some(mut node) = table_ref.sarg_tree else {
         return 1;
-    }
+    };
 
-    mdb_test_sarg_node(&mut *mdb, &*table, &mut *node, fields, num_fields)
+    mdb_test_sarg_node(&mut *mdb, &*table, node.as_mut(), fields, num_fields)
 }
 
 /// int mdb_add_sarg(MdbColumn *col, MdbSarg *in_sarg)

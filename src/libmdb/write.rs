@@ -75,7 +75,6 @@ pub unsafe fn mdb_write_pg(mdb: &mut MdbHandle, pg: u64) -> isize {
     // borrow from `mdb.f.stream`, which would alias.
     let pg_size = (*(*mdb).fmt).pg_size;
     let offset: u64 = (pg as u64) * (pg_size as u64);
-    let mut buf: *mut u8 = (*mdb).pg_buf.as_mut_ptr();
     let pg_buf_const: *const c_void = (*mdb).pg_buf.as_ptr() as *const c_void;
     let pg_buf_ptr: *mut u8 = (*mdb).pg_buf.as_mut_ptr();
     // Clone the Rc so the stream borrow is independent of `mdb`'s field borrows.
@@ -97,23 +96,26 @@ pub unsafe fn mdb_write_pg(mdb: &mut MdbHandle, pg: u64) -> isize {
         return 0;
     }
 
-    if pg != 0 && db_key != 0 {
-        buf = g_memdup(pg_buf_const, pg_size as usize) as *mut u8;
+    // For an encrypted page, work on an owned copy (was `g_memdup`); otherwise
+    // write the page buffer in place.
+    let mut enc_buf: Vec<u8> = Vec::new();
+    let buf: *const u8 = if pg != 0 && db_key != 0 {
+        enc_buf = std::slice::from_raw_parts(pg_buf_const as *const u8, pg_size as usize).to_vec();
         let mut tmp_key: u32 = db_key ^ (pg as u32);
         mdbi_rc4(
             &mut tmp_key as *mut u32 as *mut u8,
             4,
-            buf.cast::<u8>(),
+            enc_buf.as_mut_ptr(),
             pg_size as u32,
         );
-    }
+        enc_buf.as_ptr()
+    } else {
+        pg_buf_ptr as *const u8
+    };
 
-    let write_slice = std::slice::from_raw_parts(buf as *const u8, pg_size as usize);
+    let write_slice = std::slice::from_raw_parts(buf, pg_size as usize);
     let write_res = stream.write_all(write_slice);
-
-    if buf != pg_buf_ptr {
-        g_free(buf as *mut c_void);
-    }
+    drop(enc_buf);
 
     if let Err(e) = write_res {
         eprintln!("write: {}", e);
@@ -703,7 +705,9 @@ pub unsafe fn mdb_update_index(
     let idx_ref: &MdbIndex = &*idx;
     let mdb: *mut MdbHandle = mdb;
     /*int idx_xref[16];*/
-    let chain: *mut MdbIndexChain;
+    // Owned local (was a leaked `g_new0`); `chain` aliases it for the raw-ptr API.
+    let mut chain_owned = MdbIndexChain::default();
+    let chain: *mut MdbIndexChain = &mut chain_owned;
     let mut idx_fields: [MdbField; 10] = std::array::from_fn(|_| MdbField::default());
 
     for i in 0..idx_ref.num_keys {
@@ -717,8 +721,6 @@ pub unsafe fn mdb_update_index(
             }
         }
     }
-
-    chain = g_new0::<MdbIndexChain>();
 
     mdb_index_find_row(&mut *mdb, &mut *idx, &mut *chain, pgnum, rownum);
     //printf("chain depth = %d\n", chain->cur_depth);

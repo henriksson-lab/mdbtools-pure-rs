@@ -27,7 +27,6 @@
 
 use crate::libmdb::fakeglib::*;
 use crate::mdbtools::*;
-use std::ffi::CStr;
 use std::os::raw::{c_char, c_void};
 
 #[inline]

@@ -1,7 +1,5 @@
 //! Translation of `src/libmdb/money.c`
 
-use crate::libmdb::data::{take_cstr_to_string, take_cstr_to_vec};
-use crate::libmdb::fakeglib::g_malloc;
 use crate::mdbtools::*;
 use std::os::raw::c_char;
 

@@ -5,10 +5,10 @@ use crate::libmdb::iconv::*;
 use crate::libmdb::index::*;
 use crate::libmdb::table::*;
 use crate::mdbtools::*;
-use std::ffi::CStr;
 use std::io::Write;
 use std::os::raw::{c_char, c_void};
 use std::ptr;
+use std::ptr::NonNull;
 
 /// Helper: format a backend "template" (a `*const c_char` C printf format
 /// string that only ever uses `%s` placeholders) by substituting C-string
@@ -70,13 +70,6 @@ fn write_cstr(outfile: &mut dyn Write, s: &[u8]) {
     let _ = outfile.write_all(s);
 }
 
-/// Byte-slice view of an optional `&'static CStr` backend template field
-/// (without its trailing NUL); `None` stays `None`.
-#[inline]
-fn opt_cstr_bytes(s: Option<&'static CStr>) -> Option<&'static [u8]> {
-    s.map(|c| c.to_bytes())
-}
-
 /* ------------------------------------------------------------------ */
 /* local helpers (built on top of fakeglib / std)                      */
 /* ------------------------------------------------------------------ */
@@ -112,84 +105,84 @@ pub static mdb_access_types: [MdbBackendType; 17] = [
         needs_char_length: 0,
     }, // 0x00
     MdbBackendType {
-        name: Some(c"Boolean"),
+        name: Some(b"Boolean"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_BOOL 0x01
     MdbBackendType {
-        name: Some(c"Byte"),
+        name: Some(b"Byte"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_BYTE 0x02
     MdbBackendType {
-        name: Some(c"Integer"),
+        name: Some(b"Integer"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_INT 0x03
     MdbBackendType {
-        name: Some(c"Long Integer"),
+        name: Some(b"Long Integer"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_LONGINT 0x04
     MdbBackendType {
-        name: Some(c"Currency"),
+        name: Some(b"Currency"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_MONEY 0x05
     MdbBackendType {
-        name: Some(c"Single"),
+        name: Some(b"Single"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_FLOAT 0x06
     MdbBackendType {
-        name: Some(c"Double"),
+        name: Some(b"Double"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_DOUBLE 0x07
     MdbBackendType {
-        name: Some(c"DateTime"),
+        name: Some(b"DateTime"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_DATETIME 0x08
     MdbBackendType {
-        name: Some(c"Binary"),
+        name: Some(b"Binary"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_BINARY 0x09
     MdbBackendType {
-        name: Some(c"Text"),
+        name: Some(b"Text"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 1,
     }, // MDB_TEXT 0x0a
     MdbBackendType {
-        name: Some(c"OLE"),
+        name: Some(b"OLE"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 1,
         needs_char_length: 0,
     }, // MDB_OLE 0x0b
     MdbBackendType {
-        name: Some(c"Memo/Hyperlink"),
+        name: Some(b"Memo/Hyperlink"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
@@ -210,14 +203,14 @@ pub static mdb_access_types: [MdbBackendType; 17] = [
         needs_char_length: 0,
     }, // 0x0e
     MdbBackendType {
-        name: Some(c"Replication ID"),
+        name: Some(b"Replication ID"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_REPID 0x0f
     MdbBackendType {
-        name: Some(c"Numeric"),
+        name: Some(b"Numeric"),
         needs_precision: 1,
         needs_scale: 1,
         needs_byte_length: 0,
@@ -235,84 +228,84 @@ pub static mdb_oracle_types: [MdbBackendType; 17] = [
         needs_char_length: 0,
     }, // 0x00
     MdbBackendType {
-        name: Some(c"NUMBER(1)"),
+        name: Some(b"NUMBER(1)"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_BOOL
     MdbBackendType {
-        name: Some(c"NUMBER(3)"),
+        name: Some(b"NUMBER(3)"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_BYTE
     MdbBackendType {
-        name: Some(c"NUMBER(5)"),
+        name: Some(b"NUMBER(5)"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_INT
     MdbBackendType {
-        name: Some(c"NUMBER(11)"),
+        name: Some(b"NUMBER(11)"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_LONGINT
     MdbBackendType {
-        name: Some(c"NUMBER(15,2)"),
+        name: Some(b"NUMBER(15,2)"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_MONEY
     MdbBackendType {
-        name: Some(c"FLOAT"),
+        name: Some(b"FLOAT"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_FLOAT
     MdbBackendType {
-        name: Some(c"FLOAT"),
+        name: Some(b"FLOAT"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_DOUBLE
     MdbBackendType {
-        name: Some(c"TIMESTAMP"),
+        name: Some(b"TIMESTAMP"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_DATETIME
     MdbBackendType {
-        name: Some(c"BINARY"),
+        name: Some(b"BINARY"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_BINARY
     MdbBackendType {
-        name: Some(c"VARCHAR2"),
+        name: Some(b"VARCHAR2"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 1,
     }, // MDB_TEXT
     MdbBackendType {
-        name: Some(c"BLOB"),
+        name: Some(b"BLOB"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_OLE
     MdbBackendType {
-        name: Some(c"CLOB"),
+        name: Some(b"CLOB"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
@@ -333,14 +326,14 @@ pub static mdb_oracle_types: [MdbBackendType; 17] = [
         needs_char_length: 0,
     }, // 0x0e
     MdbBackendType {
-        name: Some(c"NUMBER"),
+        name: Some(b"NUMBER"),
         needs_precision: 1,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_REPID
     MdbBackendType {
-        name: Some(c"NUMBER"),
+        name: Some(b"NUMBER"),
         needs_precision: 1,
         needs_scale: 0,
         needs_byte_length: 0,
@@ -350,7 +343,7 @@ pub static mdb_oracle_types: [MdbBackendType; 17] = [
 
 /// static const MdbBackendType mdb_oracle_shortdate_type
 pub static mdb_oracle_shortdate_type: MdbBackendType = MdbBackendType {
-    name: Some(c"DATE"),
+    name: Some(b"DATE"),
     needs_precision: 0,
     needs_scale: 0,
     needs_byte_length: 0,
@@ -367,84 +360,84 @@ pub static mdb_sybase_types: [MdbBackendType; 17] = [
         needs_char_length: 0,
     }, // 0x00
     MdbBackendType {
-        name: Some(c"bit"),
+        name: Some(b"bit"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_BOOL
     MdbBackendType {
-        name: Some(c"char"),
+        name: Some(b"char"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 1,
         needs_char_length: 0,
     }, // MDB_BYTE
     MdbBackendType {
-        name: Some(c"smallint"),
+        name: Some(b"smallint"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_INT
     MdbBackendType {
-        name: Some(c"int"),
+        name: Some(b"int"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_LONGINT
     MdbBackendType {
-        name: Some(c"money"),
+        name: Some(b"money"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_MONEY
     MdbBackendType {
-        name: Some(c"real"),
+        name: Some(b"real"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_FLOAT
     MdbBackendType {
-        name: Some(c"float"),
+        name: Some(b"float"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_DOUBLE
     MdbBackendType {
-        name: Some(c"smalldatetime"),
+        name: Some(b"smalldatetime"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_DATETIME
     MdbBackendType {
-        name: Some(c"varbinary"),
+        name: Some(b"varbinary"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 1,
         needs_char_length: 0,
     }, // MDB_BINARY
     MdbBackendType {
-        name: Some(c"nvarchar"),
+        name: Some(b"nvarchar"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 1,
     }, // MDB_TEXT
     MdbBackendType {
-        name: Some(c"varbinary(max)"),
+        name: Some(b"varbinary(max)"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_OLE
     MdbBackendType {
-        name: Some(c"nvarchar(max)"),
+        name: Some(b"nvarchar(max)"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
@@ -465,14 +458,14 @@ pub static mdb_sybase_types: [MdbBackendType; 17] = [
         needs_char_length: 0,
     }, // 0x0e
     MdbBackendType {
-        name: Some(c"Sybase_Replication ID"),
+        name: Some(b"Sybase_Replication ID"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_REPID
     MdbBackendType {
-        name: Some(c"numeric"),
+        name: Some(b"numeric"),
         needs_precision: 1,
         needs_scale: 1,
         needs_byte_length: 0,
@@ -482,7 +475,7 @@ pub static mdb_sybase_types: [MdbBackendType; 17] = [
 
 /// static const MdbBackendType mdb_sybase_shortdate_type
 pub static mdb_sybase_shortdate_type: MdbBackendType = MdbBackendType {
-    name: Some(c"DATE"),
+    name: Some(b"DATE"),
     needs_precision: 0,
     needs_scale: 0,
     needs_byte_length: 0,
@@ -499,84 +492,84 @@ pub static mdb_postgres_types: [MdbBackendType; 17] = [
         needs_char_length: 0,
     }, // 0x00
     MdbBackendType {
-        name: Some(c"BOOLEAN"),
+        name: Some(b"BOOLEAN"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_BOOL
     MdbBackendType {
-        name: Some(c"SMALLINT"),
+        name: Some(b"SMALLINT"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_BYTE
     MdbBackendType {
-        name: Some(c"INTEGER"),
+        name: Some(b"INTEGER"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_INT
     MdbBackendType {
-        name: Some(c"INTEGER"),
+        name: Some(b"INTEGER"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_LONGINT
     MdbBackendType {
-        name: Some(c"NUMERIC(15,2)"),
+        name: Some(b"NUMERIC(15,2)"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_MONEY
     MdbBackendType {
-        name: Some(c"REAL"),
+        name: Some(b"REAL"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_FLOAT
     MdbBackendType {
-        name: Some(c"DOUBLE PRECISION"),
+        name: Some(b"DOUBLE PRECISION"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_DOUBLE
     MdbBackendType {
-        name: Some(c"TIMESTAMP WITHOUT TIME ZONE"),
+        name: Some(b"TIMESTAMP WITHOUT TIME ZONE"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_DATETIME
     MdbBackendType {
-        name: Some(c"BYTEA"),
+        name: Some(b"BYTEA"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_BINARY
     MdbBackendType {
-        name: Some(c"VARCHAR"),
+        name: Some(b"VARCHAR"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 1,
     }, // MDB_TEXT
     MdbBackendType {
-        name: Some(c"BYTEA"),
+        name: Some(b"BYTEA"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_OLE
     MdbBackendType {
-        name: Some(c"TEXT"),
+        name: Some(b"TEXT"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
@@ -597,14 +590,14 @@ pub static mdb_postgres_types: [MdbBackendType; 17] = [
         needs_char_length: 0,
     }, // 0x0e
     MdbBackendType {
-        name: Some(c"UUID"),
+        name: Some(b"UUID"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_REPID
     MdbBackendType {
-        name: Some(c"NUMERIC"),
+        name: Some(b"NUMERIC"),
         needs_precision: 1,
         needs_scale: 1,
         needs_byte_length: 0,
@@ -614,7 +607,7 @@ pub static mdb_postgres_types: [MdbBackendType; 17] = [
 
 /// static const MdbBackendType mdb_postgres_shortdate_type
 pub static mdb_postgres_shortdate_type: MdbBackendType = MdbBackendType {
-    name: Some(c"DATE"),
+    name: Some(b"DATE"),
     needs_precision: 0,
     needs_scale: 0,
     needs_byte_length: 0,
@@ -623,7 +616,7 @@ pub static mdb_postgres_shortdate_type: MdbBackendType = MdbBackendType {
 
 /// static const MdbBackendType mdb_postgres_serial_type
 pub static mdb_postgres_serial_type: MdbBackendType = MdbBackendType {
-    name: Some(c"SERIAL"),
+    name: Some(b"SERIAL"),
     needs_precision: 0,
     needs_scale: 0,
     needs_byte_length: 0,
@@ -640,84 +633,84 @@ pub static mdb_mysql_types: [MdbBackendType; 17] = [
         needs_char_length: 0,
     }, // 0x00
     MdbBackendType {
-        name: Some(c"boolean"),
+        name: Some(b"boolean"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_BOOL
     MdbBackendType {
-        name: Some(c"tinyint"),
+        name: Some(b"tinyint"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_BYTE
     MdbBackendType {
-        name: Some(c"smallint"),
+        name: Some(b"smallint"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_INT
     MdbBackendType {
-        name: Some(c"int"),
+        name: Some(b"int"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_LONGINT
     MdbBackendType {
-        name: Some(c"float"),
+        name: Some(b"float"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_MONEY
     MdbBackendType {
-        name: Some(c"float"),
+        name: Some(b"float"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_FLOAT
     MdbBackendType {
-        name: Some(c"double"),
+        name: Some(b"double"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_DOUBLE
     MdbBackendType {
-        name: Some(c"datetime"),
+        name: Some(b"datetime"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_DATETIME
     MdbBackendType {
-        name: Some(c"blob"),
+        name: Some(b"blob"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_BINARY
     MdbBackendType {
-        name: Some(c"varchar"),
+        name: Some(b"varchar"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 1,
     }, // MDB_TEXT
     MdbBackendType {
-        name: Some(c"blob"),
+        name: Some(b"blob"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_OLE
     MdbBackendType {
-        name: Some(c"text"),
+        name: Some(b"text"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
@@ -738,14 +731,14 @@ pub static mdb_mysql_types: [MdbBackendType; 17] = [
         needs_char_length: 0,
     }, // 0x0e
     MdbBackendType {
-        name: Some(c"char(38)"),
+        name: Some(b"char(38)"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_REPID
     MdbBackendType {
-        name: Some(c"numeric"),
+        name: Some(b"numeric"),
         needs_precision: 1,
         needs_scale: 1,
         needs_byte_length: 0,
@@ -755,7 +748,7 @@ pub static mdb_mysql_types: [MdbBackendType; 17] = [
 
 /// static const MdbBackendType mdb_mysql_shortdate_type
 pub static mdb_mysql_shortdate_type: MdbBackendType = MdbBackendType {
-    name: Some(c"date"),
+    name: Some(b"date"),
     needs_precision: 0,
     needs_scale: 0,
     needs_byte_length: 0,
@@ -764,7 +757,7 @@ pub static mdb_mysql_shortdate_type: MdbBackendType = MdbBackendType {
 
 /// static const MdbBackendType mdb_mysql_serial_type
 pub static mdb_mysql_serial_type: MdbBackendType = MdbBackendType {
-    name: Some(c"int not null auto_increment unique"),
+    name: Some(b"int not null auto_increment unique"),
     needs_precision: 0,
     needs_scale: 0,
     needs_byte_length: 0,
@@ -781,84 +774,84 @@ pub static mdb_sqlite_types: [MdbBackendType; 17] = [
         needs_char_length: 0,
     }, // 0x00
     MdbBackendType {
-        name: Some(c"INTEGER"),
+        name: Some(b"INTEGER"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_BOOL
     MdbBackendType {
-        name: Some(c"INTEGER"),
+        name: Some(b"INTEGER"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_BYTE
     MdbBackendType {
-        name: Some(c"INTEGER"),
+        name: Some(b"INTEGER"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_INT
     MdbBackendType {
-        name: Some(c"INTEGER"),
+        name: Some(b"INTEGER"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_LONGINT
     MdbBackendType {
-        name: Some(c"REAL"),
+        name: Some(b"REAL"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_MONEY
     MdbBackendType {
-        name: Some(c"REAL"),
+        name: Some(b"REAL"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_FLOAT
     MdbBackendType {
-        name: Some(c"REAL"),
+        name: Some(b"REAL"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_DOUBLE
     MdbBackendType {
-        name: Some(c"DateTime"),
+        name: Some(b"DateTime"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_DATETIME
     MdbBackendType {
-        name: Some(c"BLOB"),
+        name: Some(b"BLOB"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_BINARY
     MdbBackendType {
-        name: Some(c"varchar"),
+        name: Some(b"varchar"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_TEXT
     MdbBackendType {
-        name: Some(c"BLOB"),
+        name: Some(b"BLOB"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_OLE
     MdbBackendType {
-        name: Some(c"TEXT"),
+        name: Some(b"TEXT"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
@@ -879,14 +872,14 @@ pub static mdb_sqlite_types: [MdbBackendType; 17] = [
         needs_char_length: 0,
     }, // 0x0e
     MdbBackendType {
-        name: Some(c"INTEGER"),
+        name: Some(b"INTEGER"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
         needs_char_length: 0,
     }, // MDB_REPID
     MdbBackendType {
-        name: Some(c"INTEGER"),
+        name: Some(b"INTEGER"),
         needs_precision: 0,
         needs_scale: 0,
         needs_byte_length: 0,
@@ -996,30 +989,37 @@ fn quote_with_squotes(value: &[u8]) -> Vec<u8> {
 }
 
 /// const MdbBackendType* mdb_get_colbacktype(const MdbColumn *col)
-pub unsafe fn mdb_get_colbacktype(mdb: &MdbHandle, col: &MdbColumn) -> *const MdbBackendType {
+///
+/// Returns `None` (was a NULL `*const MdbBackendType`) when the column has no
+/// backend type. The borrow is tied to `mdb`, into whose backend tables the
+/// result points.
+pub unsafe fn mdb_get_colbacktype<'a>(
+    mdb: &'a MdbHandle,
+    col: &MdbColumn,
+) -> Option<&'a MdbBackendType> {
     let c = &*col;
     let backend = &*mdb.default_backend_ptr();
     let col_type = c.col_type;
     if col_type > MDB_NUMERIC {
-        return ptr::null();
+        return None;
     }
     if col_type == MDB_LONGINT && c.is_long_auto != 0 {
         if let Some(t) = backend.type_autonum {
-            return t as *const MdbBackendType;
+            return Some(t);
         }
     }
     if col_type == MDB_DATETIME {
         if let Some(t) = backend.type_shortdate {
             if mdb_col_is_shortdate(col) != 0 {
-                return t as *const MdbBackendType;
+                return Some(t);
             }
         }
     }
     let entry = &backend.types_table[col_type as usize];
     if entry.name.is_none() {
-        return ptr::null();
+        return None;
     }
-    entry as *const MdbBackendType
+    Some(entry)
 }
 
 /// const char *mdb_get_colbacktype_string(const MdbColumn *col)
@@ -1028,39 +1028,41 @@ pub unsafe fn mdb_get_colbacktype(mdb: &MdbHandle, col: &MdbColumn) -> *const Md
 /// unrecognised type the C original formatted `"Unknown_%04x"`; an empty Vec
 /// is returned only in the (defensive) case of a typed entry with no name.
 pub unsafe fn mdb_get_colbacktype_string(mdb: &MdbHandle, col: &MdbColumn) -> Vec<u8> {
-    let type_ = mdb_get_colbacktype(mdb, col);
-    if type_.is_null() {
-        // sprintf-equivalent of "Unknown_%04x".
-        let v = (*col).col_type as u16;
-        let hex = b"0123456789abcdef";
-        let mut out = b"Unknown_".to_vec();
-        out.push(hex[((v >> 12) & 0xf) as usize]);
-        out.push(hex[((v >> 8) & 0xf) as usize]);
-        out.push(hex[((v >> 4) & 0xf) as usize]);
-        out.push(hex[(v & 0xf) as usize]);
-        return out;
-    }
-    (*type_).name.map_or_else(Vec::new, |c| c.to_bytes().to_vec())
+    let type_ = match mdb_get_colbacktype(mdb, col) {
+        Some(t) => t,
+        None => {
+            // sprintf-equivalent of "Unknown_%04x".
+            let v = (*col).col_type as u16;
+            let hex = b"0123456789abcdef";
+            let mut out = b"Unknown_".to_vec();
+            out.push(hex[((v >> 12) & 0xf) as usize]);
+            out.push(hex[((v >> 8) & 0xf) as usize]);
+            out.push(hex[((v >> 4) & 0xf) as usize]);
+            out.push(hex[(v & 0xf) as usize]);
+            return out;
+        }
+    };
+    type_.name.map_or_else(Vec::new, |c| c.to_vec())
 }
 
 /// int mdb_colbacktype_takes_length(const MdbColumn *col)
 pub unsafe fn mdb_colbacktype_takes_length(mdb: &MdbHandle, col: &MdbColumn) -> i32 {
-    let type_ = mdb_get_colbacktype(mdb, col);
-    if type_.is_null() {
-        return 0;
-    }
-    ((*type_).needs_precision != 0
-        || (*type_).needs_char_length != 0
-        || (*type_).needs_byte_length != 0) as i32
+    let type_ = match mdb_get_colbacktype(mdb, col) {
+        Some(t) => t,
+        None => return 0,
+    };
+    (type_.needs_precision != 0
+        || type_.needs_char_length != 0
+        || type_.needs_byte_length != 0) as i32
 }
 
 /// static int mdb_colbacktype_takes_length_in_characters(const MdbColumn *col)
 unsafe fn mdb_colbacktype_takes_length_in_characters(mdb: &MdbHandle, col: &MdbColumn) -> i32 {
-    let type_ = mdb_get_colbacktype(mdb, col);
-    if type_.is_null() {
-        return 0;
-    }
-    (*type_).needs_char_length as i32
+    let type_ = match mdb_get_colbacktype(mdb, col) {
+        Some(t) => t,
+        None => return 0,
+    };
+    type_.needs_char_length as i32
 }
 
 /// void mdb_init_backends(MdbHandle *mdb)
@@ -1080,12 +1082,12 @@ pub unsafe fn mdb_init_backends(mdb: &mut MdbHandle) {
         &mdb_access_types,
         None,
         None,
-        Some(c"Date()"),
-        Some(c"Date()"),
+        Some(b"Date()"),
+        Some(b"Date()"),
         None,
         None,
-        Some(c"-- That file uses encoding %s\n"),
-        Some(c"DROP TABLE %s;\n"),
+        Some(b"-- That file uses encoding %s\n"),
+        Some(b"DROP TABLE %s;\n"),
         None,
         None,
         None,
@@ -1104,16 +1106,16 @@ pub unsafe fn mdb_init_backends(mdb: &mut MdbHandle) {
         &mdb_sybase_types,
         Some(&mdb_sybase_shortdate_type),
         None,
-        Some(c"getdate()"),
-        Some(c"getdate()"),
+        Some(b"getdate()"),
+        Some(b"getdate()"),
         None,
         None,
-        Some(c"-- That file uses encoding %s\n"),
-        Some(c"DROP TABLE %s;\n"),
-        Some(c"ALTER TABLE %s ADD CHECK (%s <>'');\n"),
-        Some(c"COMMENT ON COLUMN %s.%s IS %s;\n"),
+        Some(b"-- That file uses encoding %s\n"),
+        Some(b"DROP TABLE %s;\n"),
+        Some(b"ALTER TABLE %s ADD CHECK (%s <>'');\n"),
+        Some(b"COMMENT ON COLUMN %s.%s IS %s;\n"),
         None,
-        Some(c"COMMENT ON TABLE %s IS %s;\n"),
+        Some(b"COMMENT ON TABLE %s IS %s;\n"),
         None,
         Some(quote_schema_name_dquote),
     );
@@ -1129,16 +1131,16 @@ pub unsafe fn mdb_init_backends(mdb: &mut MdbHandle) {
         &mdb_oracle_types,
         Some(&mdb_oracle_shortdate_type),
         None,
-        Some(c"current_date"),
-        Some(c"sysdate"),
+        Some(b"current_date"),
+        Some(b"sysdate"),
         None,
         None,
-        Some(c"-- That file uses encoding %s\n"),
-        Some(c"DROP TABLE %s;\n"),
+        Some(b"-- That file uses encoding %s\n"),
+        Some(b"DROP TABLE %s;\n"),
         None,
-        Some(c"COMMENT ON COLUMN %s.%s IS %s;\n"),
+        Some(b"COMMENT ON COLUMN %s.%s IS %s;\n"),
         None,
-        Some(c"COMMENT ON TABLE %s IS %s;\n"),
+        Some(b"COMMENT ON TABLE %s IS %s;\n"),
         None,
         Some(quote_schema_name_dquote),
     );
@@ -1156,17 +1158,17 @@ pub unsafe fn mdb_init_backends(mdb: &mut MdbHandle) {
         &mdb_postgres_types,
         Some(&mdb_postgres_shortdate_type),
         Some(&mdb_postgres_serial_type),
-        Some(c"current_date"),
-        Some(c"now()"),
-        Some(c"%Y-%m-%d %H:%M:%S"),
-        Some(c"%Y-%m-%d"),
-        Some(c"SET client_encoding = '%s';\n"),
-        Some(c"CREATE TABLE IF NOT EXISTS %s\n"),
-        Some(c"DROP TABLE IF EXISTS %s;\n"),
-        Some(c"ALTER TABLE %s ADD CHECK (%s <>'');\n"),
-        Some(c"COMMENT ON COLUMN %s.%s IS %s;\n"),
+        Some(b"current_date"),
+        Some(b"now()"),
+        Some(b"%Y-%m-%d %H:%M:%S"),
+        Some(b"%Y-%m-%d"),
+        Some(b"SET client_encoding = '%s';\n"),
+        Some(b"CREATE TABLE IF NOT EXISTS %s\n"),
+        Some(b"DROP TABLE IF EXISTS %s;\n"),
+        Some(b"ALTER TABLE %s ADD CHECK (%s <>'');\n"),
+        Some(b"COMMENT ON COLUMN %s.%s IS %s;\n"),
         None,
-        Some(c"COMMENT ON TABLE %s IS %s;\n"),
+        Some(b"COMMENT ON TABLE %s IS %s;\n"),
         None,
         Some(quote_schema_name_dquote),
         Some(to_lower_case),
@@ -1184,17 +1186,17 @@ pub unsafe fn mdb_init_backends(mdb: &mut MdbHandle) {
         &mdb_mysql_types,
         Some(&mdb_mysql_shortdate_type),
         Some(&mdb_mysql_serial_type),
-        Some(c"current_date"),
-        Some(c"now()"),
-        Some(c"%Y-%m-%d %H:%M:%S"),
-        Some(c"%Y-%m-%d"),
-        Some(c"-- That file uses encoding %s\n"),
-        Some(c"DROP TABLE IF EXISTS %s;\n"),
-        Some(c"ALTER TABLE %s ADD CHECK (%s <>'');\n"),
+        Some(b"current_date"),
+        Some(b"now()"),
+        Some(b"%Y-%m-%d %H:%M:%S"),
+        Some(b"%Y-%m-%d"),
+        Some(b"-- That file uses encoding %s\n"),
+        Some(b"DROP TABLE IF EXISTS %s;\n"),
+        Some(b"ALTER TABLE %s ADD CHECK (%s <>'');\n"),
         None,
-        Some(c"COMMENT %s"),
+        Some(b"COMMENT %s"),
         None,
-        Some(c"COMMENT %s"),
+        Some(b"COMMENT %s"),
         Some(quote_schema_name_rquotes_merge),
     );
     mdb_register_backend(
@@ -1208,12 +1210,12 @@ pub unsafe fn mdb_init_backends(mdb: &mut MdbHandle) {
         &mdb_sqlite_types,
         None,
         None,
-        Some(c"date('now')"),
-        Some(c"date('now')"),
-        Some(c"%Y-%m-%d %H:%M:%S"),
-        Some(c"%Y-%m-%d"),
-        Some(c"-- That file uses encoding %s\n"),
-        Some(c"DROP TABLE IF EXISTS %s;\n"),
+        Some(b"date('now')"),
+        Some(b"date('now')"),
+        Some(b"%Y-%m-%d %H:%M:%S"),
+        Some(b"%Y-%m-%d"),
+        Some(b"-- That file uses encoding %s\n"),
+        Some(b"DROP TABLE IF EXISTS %s;\n"),
         None,
         None,
         None,
@@ -1231,18 +1233,18 @@ pub unsafe fn mdbi_register_backend2(
     backend_type: &'static [MdbBackendType],
     type_shortdate: Option<&'static MdbBackendType>,
     type_autonum: Option<&'static MdbBackendType>,
-    short_now: Option<&'static CStr>,
-    long_now: Option<&'static CStr>,
-    date_fmt: Option<&'static CStr>,
-    shortdate_fmt: Option<&'static CStr>,
-    charset_statement: Option<&'static CStr>,
-    create_table_statement: Option<&'static CStr>,
-    drop_statement: Option<&'static CStr>,
-    constraint_not_empty_statement: Option<&'static CStr>,
-    column_comment_statement: Option<&'static CStr>,
-    per_column_comment_statement: Option<&'static CStr>,
-    table_comment_statement: Option<&'static CStr>,
-    per_table_comment_statement: Option<&'static CStr>,
+    short_now: Option<&'static [u8]>,
+    long_now: Option<&'static [u8]>,
+    date_fmt: Option<&'static [u8]>,
+    shortdate_fmt: Option<&'static [u8]>,
+    charset_statement: Option<&'static [u8]>,
+    create_table_statement: Option<&'static [u8]>,
+    drop_statement: Option<&'static [u8]>,
+    constraint_not_empty_statement: Option<&'static [u8]>,
+    column_comment_statement: Option<&'static [u8]>,
+    per_column_comment_statement: Option<&'static [u8]>,
+    table_comment_statement: Option<&'static [u8]>,
+    per_table_comment_statement: Option<&'static [u8]>,
     quote_schema_name: QuoteSchemaNameFunc,
     normalise_case: NormaliseCaseFunc,
 ) -> *mut MdbBackend {
@@ -1285,17 +1287,17 @@ pub unsafe fn mdb_register_backend(
     backend_type: &'static [MdbBackendType],
     type_shortdate: Option<&'static MdbBackendType>,
     type_autonum: Option<&'static MdbBackendType>,
-    short_now: Option<&'static CStr>,
-    long_now: Option<&'static CStr>,
-    date_fmt: Option<&'static CStr>,
-    shortdate_fmt: Option<&'static CStr>,
-    charset_statement: Option<&'static CStr>,
-    drop_statement: Option<&'static CStr>,
-    constraint_not_empty_statement: Option<&'static CStr>,
-    column_comment_statement: Option<&'static CStr>,
-    per_column_comment_statement: Option<&'static CStr>,
-    table_comment_statement: Option<&'static CStr>,
-    per_table_comment_statement: Option<&'static CStr>,
+    short_now: Option<&'static [u8]>,
+    long_now: Option<&'static [u8]>,
+    date_fmt: Option<&'static [u8]>,
+    shortdate_fmt: Option<&'static [u8]>,
+    charset_statement: Option<&'static [u8]>,
+    drop_statement: Option<&'static [u8]>,
+    constraint_not_empty_statement: Option<&'static [u8]>,
+    column_comment_statement: Option<&'static [u8]>,
+    per_column_comment_statement: Option<&'static [u8]>,
+    table_comment_statement: Option<&'static [u8]>,
+    per_table_comment_statement: Option<&'static [u8]>,
     quote_schema_name: QuoteSchemaNameFunc,
 ) {
     mdbi_register_backend2(
@@ -1310,7 +1312,7 @@ pub unsafe fn mdb_register_backend(
         date_fmt,
         shortdate_fmt,
         charset_statement,
-        Some(c"CREATE TABLE %s\n"),
+        Some(b"CREATE TABLE %s\n"),
         drop_statement,
         constraint_not_empty_statement,
         column_comment_statement,
@@ -1334,32 +1336,34 @@ pub unsafe fn mdb_set_default_backend(mdb: &mut MdbHandle, backend_name: &[u8]) 
     if (*mdb).backends.is_empty() {
         mdb_init_backends(mdb);
     }
-    let backend = (*mdb)
+    // `None` when no backend is registered under `backend_name`. A raw alias
+    // (`NonNull`) into `(*mdb).backends`, so the backend's fields can be read
+    // while `*mdb` is mutated below without a borrow-checker conflict.
+    let backend: Option<NonNull<MdbBackend>> = (*mdb)
         .backends
         .get(backend_name)
-        .map(|b| b.as_ref() as *const MdbBackend as *mut MdbBackend)
-        .unwrap_or(std::ptr::null_mut());
-    if !backend.is_null() {
+        .and_then(|b| NonNull::new(b.as_ref() as *const MdbBackend as *mut MdbBackend));
+    if let Some(backend) = backend {
         let date_fmt;
         let shortdate_fmt;
         {
             let m = &mut *mdb;
             m.backend_name = backend_name.to_vec();
             m.relationships_table = None;
-            let b = &*backend;
+            let b = backend.as_ref();
             date_fmt = b.date_fmt;
             shortdate_fmt = b.shortdate_fmt;
         }
         match date_fmt {
-            Some(s) => mdb_set_date_fmt(&mut *mdb, s.to_bytes()),
+            Some(s) => mdb_set_date_fmt(&mut *mdb, s),
             None => mdb_set_date_fmt(&mut *mdb, b"%x %X"),
         }
         match shortdate_fmt {
-            Some(s) => mdb_set_shortdate_fmt(&mut *mdb, s.to_bytes()),
+            Some(s) => mdb_set_shortdate_fmt(&mut *mdb, s),
             None => mdb_set_shortdate_fmt(&mut *mdb, b"%x"),
         }
     }
-    (!backend.is_null()) as i32
+    backend.is_some() as i32
 }
 
 /// static char *mdb_get_index_name(int backend, MdbTableDef *table, MdbIndex *idx)
@@ -1568,15 +1572,16 @@ unsafe fn mdb_get_relationships(
     dbnamespace: *const c_char,
     tablename: *const c_char,
 ) -> Option<Vec<u8>> {
-    let bound = (*mdb).relationships_cols.as_mut_ptr(); /* Bound columns */
-    // NUL-terminated value of bound column `i` for the current row.
+    // Raw pointer to the bound-column links so the `colval` closure does not
+    // hold a borrow of `*mdb` across the surrounding mutations.
+    let bound: *const [Option<NonNull<MdbColumn>>; 5] = &(*mdb).relationships_cols;
+    // NUL-terminated value of bound column `i` for the current row. An absent
+    // slot (`None`) yields a null pointer, matching the old behaviour.
     let colval = |i: usize| -> *const c_char {
         unsafe {
-            let c = *bound.add(i);
-            if c.is_null() {
-                ptr::null()
-            } else {
-                mdb_col_bound_ptr(&*c)
+            match (*bound)[i] {
+                None => ptr::null(),
+                Some(c) => mdb_col_bound_ptr(c.as_ref()),
             }
         }
     };
@@ -1623,10 +1628,10 @@ unsafe fn mdb_get_relationships(
         ];
         for (i, name) in names.iter().enumerate() {
             let n = mdb_bind_column_by_name(&mut *rt, name, bind_size);
-            *bound.add(i) = if n < 1 {
-                ptr::null_mut()
+            (*mdb).relationships_cols[i] = if n < 1 {
+                None
             } else {
-                mdb_column(&(*rt).columns, (n - 1) as usize)
+                NonNull::new(mdb_column(&(*rt).columns, (n - 1) as usize))
             };
         }
         mdb_rewind_table(&mut *rt);
@@ -1845,7 +1850,7 @@ unsafe fn generate_table_schema(
     if export_options & MDB_SHEXP_DROPTABLE as u32 != 0 {
         write_cprintf_args(
             outfile,
-            opt_cstr_bytes((*backend_ptr).drop_statement),
+            (*backend_ptr).drop_statement,
             &[&quoted_table_name],
         );
     }
@@ -1853,7 +1858,7 @@ unsafe fn generate_table_schema(
     /* create the table */
     write_cprintf_args(
         outfile,
-        opt_cstr_bytes((*backend_ptr).create_table_statement),
+        (*backend_ptr).create_table_statement,
         &[&quoted_table_name],
     );
     let _ = write!(outfile, " (\n");
@@ -1905,7 +1910,7 @@ unsafe fn generate_table_schema(
                 let _ = write!(outfile, " ");
                 write_cprintf_args(
                     outfile,
-                    opt_cstr_bytes((*backend_ptr).per_column_comment_statement),
+                    (*backend_ptr).per_column_comment_statement,
                     &[&comment],
                 );
             }
@@ -1945,7 +1950,7 @@ unsafe fn generate_table_schema(
                         (*backend_ptr).long_now
                     };
                     if let Some(now) = now {
-                        write_cstr(outfile, now.to_bytes());
+                        write_cstr(outfile, now);
                     }
                 } else {
                     let _ = outfile.write_all(&defval);
@@ -1978,7 +1983,7 @@ unsafe fn generate_table_schema(
             let _ = write!(outfile, " ");
             write_cprintf_args(
                 outfile,
-                opt_cstr_bytes((*backend_ptr).per_table_comment_statement),
+                (*backend_ptr).per_table_comment_statement,
                 &[&comment],
             );
         }
@@ -2002,7 +2007,7 @@ unsafe fn generate_table_schema(
             if mdb_col_get_prop(&*col, b"AllowZeroLength").is_some_and(|pv| pv.first() == Some(&b'n')) {
                 write_cprintf_args(
                     outfile,
-                    opt_cstr_bytes((*backend_ptr).constaint_not_empty_statement),
+                    (*backend_ptr).constaint_not_empty_statement,
                     &[&quoted_table_name, &quoted_name],
                 );
             }
@@ -2015,7 +2020,7 @@ unsafe fn generate_table_schema(
                 let comment = quote_with_squotes(&pv);
                 write_cprintf_args(
                     outfile,
-                    opt_cstr_bytes((*backend_ptr).column_comment_statement),
+                    (*backend_ptr).column_comment_statement,
                     &[&quoted_table_name, &quoted_name, &comment],
                 );
             }
@@ -2030,7 +2035,7 @@ unsafe fn generate_table_schema(
             let comment = quote_with_squotes(&prop_value);
             write_cprintf_args(
                 outfile,
-                opt_cstr_bytes((*backend_ptr).table_comment_statement),
+                (*backend_ptr).table_comment_statement,
                 &[&quoted_table_name, &comment],
             );
         }
@@ -2076,7 +2081,7 @@ pub unsafe fn mdb_print_schema(
     if !charset.is_empty() {
         write_cprintf_args(
             outfile,
-            opt_cstr_bytes((*backend_ptr).charset_statement),
+            (*backend_ptr).charset_statement,
             &[charset],
         );
         let _ = outfile.write_all(b"\n");

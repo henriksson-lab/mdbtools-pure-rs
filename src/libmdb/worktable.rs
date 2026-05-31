@@ -4,7 +4,6 @@ use crate::libmdb::data::mdb_col_fixed_size;
 use crate::libmdb::fakeglib::*;
 use crate::libmdb::table::{mdb_alloc_tabledef, mdb_column};
 use crate::mdbtools::*;
-use std::ffi::CStr;
 use std::os::raw::{c_char, c_void};
 
 /*

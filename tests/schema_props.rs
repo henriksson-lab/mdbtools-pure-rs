@@ -242,14 +242,13 @@ fn test_ole_and_memo() {
         let photo_col = col_ptrs[photo_idx];
         // mdb_ole_read_full reads the OLE descriptor from the column's own bound
         // buffer (populated by the fetch above).
-        let mut size: usize = 0;
-        let blob = mdb_ole_read_full(&mut *mdb, &mut *photo_col, &mut size);
+        let blob = mdb_ole_read_full(&mut *mdb, &mut *photo_col);
+        let size = blob.len();
         eprintln!("Employees row0 Photo OLE size = {size}");
         // NOTE: kept lenient on exact size, but the Northwind Photo OLE objects are
         // bitmap blobs and should be substantial.
-        assert!(!blob.is_null(), "mdb_ole_read_full returned NULL");
+        assert!(!blob.is_empty(), "mdb_ole_read_full returned empty");
         assert!(size > 0, "OLE Photo blob had zero length");
-        libc::free(blob);
 
         mdb_close(mdb);
     }

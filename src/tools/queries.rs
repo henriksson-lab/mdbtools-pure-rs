@@ -2,14 +2,14 @@
 //!
 //! Lists the queries stored in a database, or dumps the SQL for a named query.
 
-use std::ffi::{CStr, CString};
+use std::ffi::CString;
 use std::os::raw::c_char;
 
 use crate::libmdb::data::*;
 use crate::libmdb::fakeglib::*;
 use crate::mdbtools::*;
 use crate::safe::{Catalog, Db};
-use crate::tools::util::{cstr_append, cstr_bytes, cstr_copy, cstring_ptr_or_null, RawBuffer};
+use crate::tools::util::{cstr_append, cstr_bytes, cstr_copy, RawBuffer};
 
 const QUERY_BIND_SIZE: usize = 200000;
 
@@ -129,12 +129,6 @@ pub fn run(args: Args) -> i32 {
         let mut query_name_cs: Option<CString> = None;
         let bind_size: usize = QUERY_BIND_SIZE;
 
-        // -d delimiter
-        let delimiter_cs = args
-            .delimiter
-            .as_ref()
-            .map(|d| CString::new(d.as_str()).unwrap());
-
         let mut fields = QueryFields::new(bind_size);
         let mut sql = SqlParts::new(bind_size);
         let attribute = fields.attribute.as_mut_c_char();
@@ -146,15 +140,11 @@ pub fn run(args: Args) -> i32 {
 
         // The original counts argc (program name + positionals). With clap the
         // program name is dropped, so argc == 1 + number of positionals present.
-        let file_cs = args
-            .file
-            .as_ref()
-            .map(|f| CString::new(f.as_str()).unwrap());
         let query_cs = args
             .query_name
             .as_ref()
             .map(|q| CString::new(q.as_str()).unwrap());
-        let argc: i32 = 1 + file_cs.is_some() as i32 + query_cs.is_some() as i32;
+        let argc: i32 = 1 + args.file.is_some() as i32 + query_cs.is_some() as i32;
 
         if args.version {
             if argc > 1 {
@@ -198,7 +188,12 @@ pub fn run(args: Args) -> i32 {
         };
 
         if list_only != 0 {
-            list_queries(&catalog, line_break, delimiter_cs.as_ref().map(|s| s.to_bytes()));
+            // -d delimiter
+            list_queries(
+                &catalog,
+                line_break,
+                args.delimiter.as_deref().map(str::as_bytes),
+            );
         } else {
             let query_name = query_name_cs.as_ref().unwrap().as_c_str();
             /* let's get the entry for the user specified query */
@@ -238,7 +233,7 @@ pub fn run(args: Args) -> i32 {
             mdb_rewind_table(&mut *table);
 
             while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
-                if query_id.as_c_str().to_bytes() == c_str_bytes(objectid) {
+                if query_id.as_slice() == c_str_bytes(objectid) {
                     flagint = catoi(cstr_bytes(flag));
                     //we have a row for our query
                     match catoi(cstr_bytes(attribute)) {
@@ -340,7 +335,7 @@ unsafe fn list_queries(catalog: &Catalog<'_>, line_break: i32, delimiter: Option
 }
 
 /// char * mdb_get_query_id(MdbHandle *mdb, char *query)
-unsafe fn mdb_get_query_id(db: &mut Db, query: &[u8]) -> Option<CString> {
+unsafe fn mdb_get_query_id(db: &mut Db, query: &[u8]) -> Option<Vec<u8>> {
     let mdb = db.as_raw();
     let bind_size = (*mdb).bind_size;
     let mut id = RawBuffer::new(bind_size);
@@ -357,7 +352,7 @@ unsafe fn mdb_get_query_id(db: &mut Db, query: &[u8]) -> Option<CString> {
 
     while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
         if query == c_str_bytes(name.as_c_char()) {
-            result = Some(std::ffi::CString::new(c_str_bytes(id.as_c_char())).unwrap());
+            result = Some(c_str_bytes(id.as_c_char()).to_vec());
             break;
         }
     }

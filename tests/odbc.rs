@@ -28,6 +28,12 @@ unsafe fn cstr_to_string(p: *const c_char) -> String {
     CStr::from_ptr(p).to_string_lossy().into_owned()
 }
 
+/// `ExtractDSN`/`ExtractDBQ`/`GetConnectParam` now return `Option<NonNull<..>>`
+/// (`None` == the old NULL); render lossily for the assertions below.
+unsafe fn opt_cstr_to_string(p: Option<std::ptr::NonNull<c_char>>) -> String {
+    cstr_to_string(p.map_or(std::ptr::null(), |p| p.as_ptr()))
+}
+
 // ---------------------------------------------------------------------------
 // 1. connectparams round-trip
 // ---------------------------------------------------------------------------
@@ -77,17 +83,17 @@ fn test_connectparams_getconnectparam_ini() {
         // section that GetConnectParam looks under.
         let cs = CString::new("DSN=MyDSN;UID=x").unwrap();
         let dsn = ExtractDSN(params, cs.as_ptr());
-        assert_eq!(cstr_to_string(dsn), "MyDSN");
+        assert_eq!(opt_cstr_to_string(dsn), "MyDSN");
 
         let db_key = CString::new("Database").unwrap();
         let db = GetConnectParam(params, db_key.as_ptr());
-        assert!(!db.is_null(), "GetConnectParam(Database) returned NULL");
-        assert_eq!(cstr_to_string(db), "/tmp/some.mdb");
+        assert!(db.is_some(), "GetConnectParam(Database) returned NULL");
+        assert_eq!(opt_cstr_to_string(db), "/tmp/some.mdb");
 
-        // A key absent from the section comes back NULL.
+        // A key absent from the section comes back None.
         let missing = CString::new("NoSuchParam").unwrap();
         assert!(
-            GetConnectParam(params, missing.as_ptr()).is_null(),
+            GetConnectParam(params, missing.as_ptr()).is_none(),
             "missing param should be NULL"
         );
 
@@ -105,17 +111,17 @@ fn test_connectparams_extract_dbq() {
 
         let cs = CString::new("DBQ=/path/to.mdb;Driver=MDBTools").unwrap();
         let dbq = ExtractDBQ(params, cs.as_ptr());
-        assert!(!dbq.is_null(), "ExtractDBQ returned NULL");
+        assert!(dbq.is_some(), "ExtractDBQ returned NULL");
         assert_eq!(
-            cstr_to_string(dbq),
+            opt_cstr_to_string(dbq),
             "/path/to.mdb",
             "ExtractDBQ returned wrong value"
         );
 
-        // No DBQ present -> NULL.
+        // No DBQ present -> None.
         let cs2 = CString::new("Driver=MDBTools;UID=foo").unwrap();
         let none = ExtractDBQ(params, cs2.as_ptr());
-        assert!(none.is_null(), "ExtractDBQ should be NULL when absent");
+        assert!(none.is_none(), "ExtractDBQ should be NULL when absent");
 
         FreeConnectParams(params);
     }
@@ -129,17 +135,17 @@ fn test_connectparams_extract_dsn() {
 
         let cs = CString::new("DSN=MyDataSource;UID=foo;PWD=bar").unwrap();
         let dsn = ExtractDSN(params, cs.as_ptr());
-        assert!(!dsn.is_null(), "ExtractDSN returned NULL");
+        assert!(dsn.is_some(), "ExtractDSN returned NULL");
         assert_eq!(
-            cstr_to_string(dsn),
+            opt_cstr_to_string(dsn),
             "MyDataSource",
             "ExtractDSN returned wrong value"
         );
 
-        // No DSN present -> NULL.
+        // No DSN present -> None.
         let cs2 = CString::new("DBQ=/path/to.mdb").unwrap();
         let none = ExtractDSN(params, cs2.as_ptr());
-        assert!(none.is_null(), "ExtractDSN should be NULL when absent");
+        assert!(none.is_none(), "ExtractDSN should be NULL when absent");
 
         FreeConnectParams(params);
     }

@@ -15,7 +15,7 @@ use crate::libmdb::data::*;
 use crate::libmdb::fakeglib::*;
 use crate::mdbtools::*;
 use crate::safe::Db;
-use crate::tools::util::{cstr_bytes, BindBuffers, GPtr, OutputColumn};
+use crate::tools::util::{cstr_bytes, BindBuffers, OutputColumn};
 
 const EXPORT_BIND_SIZE: usize = 200000;
 
@@ -179,19 +179,11 @@ pub fn run(args: Args) -> i32 {
         };
         let mdb = db.as_raw();
 
-        let date_fmt = args
-            .datetime_format
-            .as_ref()
-            .map(|s| std::ffi::CString::new(s.as_str()).unwrap());
-        let shortdate_fmt = args
-            .date_format
-            .as_ref()
-            .map(|s| std::ffi::CString::new(s.as_str()).unwrap());
-        if let Some(fmt) = &date_fmt {
-            mdb_set_date_fmt(&mut *mdb, fmt.to_bytes());
+        if let Some(fmt) = args.datetime_format.as_ref() {
+            mdb_set_date_fmt(&mut *mdb, fmt.as_bytes());
         }
-        if let Some(fmt) = &shortdate_fmt {
-            mdb_set_shortdate_fmt(&mut *mdb, fmt.to_bytes());
+        if let Some(fmt) = args.date_format.as_ref() {
+            mdb_set_shortdate_fmt(&mut *mdb, fmt.as_bytes());
         }
 
         mdb_set_bind_size(&mut *mdb, EXPORT_BIND_SIZE);
@@ -235,13 +227,12 @@ pub fn run(args: Args) -> i32 {
                     }
 
                     if col.col_type() == MDB_OLE {
-                        let mut length = 0;
-                        let value =
-                            GPtr::from_raw(mdb_ole_read_full(&mut *mdb, &mut *col.raw(), &mut length).cast());
+                        let value = mdb_ole_read_full(&mut *mdb, &mut *col.raw());
+                        let length = value.len();
                         print_col(
                             &mut outfile,
                             col.name_ptr(),
-                            value.as_ptr(),
+                            value.as_ptr() as *mut c_char,
                             col.col_type(),
                             length as i32,
                             drop_nonascii,

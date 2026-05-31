@@ -4,7 +4,6 @@ use crate::libmdb::fakeglib::c_str_bytes;
 use crate::libmdb::options::*;
 use crate::mdb_debug;
 use crate::mdbtools::MDB_DEBUG_LIKE;
-use std::ffi::CStr;
 use std::os::raw::c_char;
 
 /// strncmp-like compare over byte slices: stops at first NUL or after `n`

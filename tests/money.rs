@@ -15,7 +15,7 @@
 //! into `pg_buf[..]`, then call the function and assert the EXACT string.
 
 use std::ffi::{CStr, CString};
-use std::os::raw::{c_char, c_int, c_void};
+use std::os::raw::{c_char, c_int};
 
 use mdbtools::libmdb::catalog::*;
 use mdbtools::libmdb::data::*;
@@ -39,14 +39,6 @@ unsafe fn cstr(p: *const c_char) -> String {
     } else {
         CStr::from_ptr(p).to_string_lossy().into_owned()
     }
-}
-
-/// Take a freshly-malloc'd C string from money.rs, copy to a Rust String, free it.
-unsafe fn take_cstr(p: *mut c_char) -> String {
-    assert!(!p.is_null(), "money function returned NULL");
-    let s = cstr(p);
-    libc::free(p as *mut c_void);
-    s
 }
 
 /// Write raw bytes into pg_buf starting at `start`.

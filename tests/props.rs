@@ -82,31 +82,26 @@ fn test_kkd_to_props_customers_lvprop() {
 
         // Find the "Customers" row that actually carries a property blob.
         let wanted = CString::new("Customers").unwrap();
-        let mut kkd: *mut c_void = std::ptr::null_mut();
-        let mut size: usize = 0;
+        let mut kkd: Vec<u8> = Vec::new();
         while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
             let name_col = mdb_column(&(*table).columns, (name_num - 1) as usize);
             if libc::strcmp(mdb_col_bound_ptr(&*name_col), wanted.as_ptr()) == 0 {
                 let col = mdb_column(&(*table).columns, (col_num - 1) as usize);
-                let mut s: usize = 0;
-                let blob = mdb_ole_read_full(&mut *mdb, &mut *col, &mut s);
-                if s != 0 && !blob.is_null() {
+                let blob = mdb_ole_read_full(&mut *mdb, &mut *col);
+                if !blob.is_empty() {
                     kkd = blob;
-                    size = s;
                     break;
-                }
-                if !blob.is_null() {
-                    libc::free(blob);
                 }
             }
         }
+        let size = kkd.len();
         assert!(
-            !kkd.is_null() && size != 0,
+            !kkd.is_empty(),
             "no LvProp blob found for any `Customers` object in MSysObjects"
         );
         eprintln!("Customers LvProp blob: {size} bytes");
 
-        let aprops = mdb_kkd_to_props(&mut *mdb, kkd, size);
+        let aprops = mdb_kkd_to_props(&mut *mdb, kkd.as_mut_ptr() as *mut c_void, size);
         assert!(!aprops.is_empty(), "mdb_kkd_to_props returned empty");
         assert!(
             aprops.len() >= 1,
@@ -156,7 +151,7 @@ fn test_kkd_to_props_customers_lvprop() {
             mdb_free_props(props);
         }
 
-        libc::free(kkd);
+        drop(kkd);
         mdb_free_tabledef(table);
         mdb_close(mdb);
     }
@@ -291,15 +286,12 @@ fn test_concrete_description_property_value() {
                 continue;
             }
             let col = mdb_column(&(*table).columns, (col_num - 1) as usize);
-            let mut s: usize = 0;
-            let kkd = mdb_ole_read_full(&mut *mdb, &mut *col, &mut s);
-            if s == 0 || kkd.is_null() {
-                if !kkd.is_null() {
-                    libc::free(kkd);
-                }
+            let mut kkd = mdb_ole_read_full(&mut *mdb, &mut *col);
+            let s = kkd.len();
+            if kkd.is_empty() {
                 continue;
             }
-            let aprops = mdb_kkd_to_props(&mut *mdb, kkd, s);
+            let aprops = mdb_kkd_to_props(&mut *mdb, kkd.as_mut_ptr() as *mut c_void, s);
             if !aprops.is_empty() {
                 let key = c"Description";
                 for props in &aprops {
@@ -314,7 +306,7 @@ fn test_concrete_description_property_value() {
                     mdb_free_props(props);
                 }
             }
-            libc::free(kkd);
+            drop(kkd);
             if description.is_some() {
                 break;
             }

@@ -17,19 +17,6 @@ use std::ptr;
 use std::ptr::NonNull;
 use std::rc::Rc;
 
-/* ------------------------------------------------------------------ */
-/* local glib-ish helpers not present in fakeglib                      */
-/* ------------------------------------------------------------------ */
-unsafe fn g_malloc0(size: usize) -> *mut c_void {
-    crate::libmdb::fakeglib::g_malloc0(size)
-}
-unsafe fn g_free(ptr: *mut c_void) {
-    crate::libmdb::fakeglib::g_free(ptr)
-}
-unsafe fn g_memdup2(src: *const c_void, len: usize) -> *mut c_void {
-    g_memdup(src, len)
-}
-
 /// MdbFormatConstants MdbJet4Constants = { ... };
 pub static MdbJet4Constants: MdbFormatConstants = MdbFormatConstants {
     pg_size: 4096,

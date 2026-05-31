@@ -339,10 +339,10 @@ fn test_index_scan_vs_table_scan_with_text_sarg() {
         node_a.op = MDB_EQUAL;
         node_a.col = Some(cust_idx);
         node_a.value = sarg.value.clone();
-        (*table_a).sarg_tree = &mut node_a;
+        (*table_a).sarg_tree = Some(std::ptr::NonNull::from(&mut node_a));
 
         let scan_rows = fetch_all(mdb_a, table_a);
-        (*table_a).sarg_tree = std::ptr::null_mut();
+        (*table_a).sarg_tree = None;
         eprintln!(
             "table scan returned {} row(s) for CustomerID={target}",
             scan_rows.len()
@@ -367,7 +367,7 @@ fn test_index_scan_vs_table_scan_with_text_sarg() {
         node_b.op = MDB_EQUAL;
         node_b.col = Some(cust_idx);
         node_b.value = sarg_b.value.clone();
-        (*table_b).sarg_tree = &mut node_b;
+        (*table_b).sarg_tree = Some(std::ptr::NonNull::from(&mut node_b));
 
         // Manually configure the index scan, exactly as mdb_index_scan_init
         // would if MDB_USE_INDEX were enabled.  Use the PrimaryKey index.
@@ -380,7 +380,7 @@ fn test_index_scan_vs_table_scan_with_text_sarg() {
         mdb_read_pg((&mut (*table_b).mdbidx).as_deref_mut().unwrap(), (*pk).first_pg as std::os::raw::c_ulong);
 
         let idx_rows = fetch_all(mdb_b, table_b);
-        (*table_b).sarg_tree = std::ptr::null_mut();
+        (*table_b).sarg_tree = None;
         // mdb_fetch_row calls mdb_index_scan_free at end-of-scan; calling it
         // again is a no-op (it nulls chain/mdbidx), and guards the case where
         // the scan was aborted early.

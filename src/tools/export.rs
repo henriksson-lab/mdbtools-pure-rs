@@ -10,7 +10,6 @@
 //! propagated `--version`. clap's auto `-h`/`--help` does not conflict with any
 //! real flag here (the tool never used `-h`/`-V` as data flags).
 
-use std::ffi::{CStr, CString};
 use std::io::Write;
 use std::os::raw::c_char;
 
@@ -19,29 +18,22 @@ use crate::libmdb::data::*;
 use crate::libmdb::fakeglib::*;
 use crate::mdbtools::*;
 use crate::safe::Db;
-use crate::tools::util::{
-    cstr_bytes, cstring_ptr_or_null, write_cstr, BindBuffers, GPtr, OutputColumn,
-};
+use crate::tools::util::{cstr_bytes, vec_ptr_or_null, write_cstr, BindBuffers, OutputColumn};
 
 const EXPORT_BIND_SIZE: usize = 200000;
 
 unsafe fn quoted_backend_name(
     mdb: *mut MdbHandle,
-    namespace: *const c_char,
+    namespace: Option<&[u8]>,
     name: *const c_char,
-) -> GPtr<c_char> {
+) -> Vec<u8> {
     let quote_schema_name = (*(*mdb).default_backend_ptr()).quote_schema_name.unwrap();
-    let ns: Option<&[u8]> = if namespace.is_null() {
-        None
-    } else {
-        Some(c_str_bytes(namespace))
-    };
-    let quoted = mdb_normalise_and_replace(&mut *mdb, quote_schema_name(ns, c_str_bytes(name)));
-    // Copy the owned bytes into a `g_malloc`'d NUL-terminated buffer for `GPtr`.
-    let p = g_malloc(quoted.len() + 1) as *mut c_char;
-    std::ptr::copy_nonoverlapping(quoted.as_ptr(), p as *mut u8, quoted.len());
-    *p.add(quoted.len()) = 0;
-    GPtr::from_raw(p)
+    let quoted =
+        mdb_normalise_and_replace(&mut *mdb, quote_schema_name(namespace, c_str_bytes(name)));
+    // Own the bytes NUL-terminated for the downstream `write_cstr`.
+    let mut buf = quoted;
+    buf.push(0);
+    buf
 }
 
 #[derive(clap::Args, Debug)]
@@ -133,8 +125,11 @@ unsafe fn cstr_eq(p: *const c_char, expected: &[u8]) -> bool {
 }
 
 /// static char *escapes(char *s);
-fn escapes(s: &str) -> CString {
-    let mut out = Vec::with_capacity(s.len());
+///
+/// Returns a NUL-terminated, owned byte buffer (so it can serve a downstream
+/// C-string pointer); the trailing `0` is not part of the logical value.
+fn escapes(s: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(s.len() + 1);
     let mut encode = false;
 
     for &b in s.as_bytes() {
@@ -158,7 +153,14 @@ fn escapes(s: &str) -> CString {
     if encode {
         out.push(b'\\');
     }
-    CString::new(out).unwrap()
+    out.push(0);
+    out
+}
+
+/// Logical bytes of a NUL-terminated buffer (everything before the trailing
+/// `0`), mirroring `CStr::to_bytes`.
+fn vec_content(v: &[u8]) -> &[u8] {
+    &v[..v.len().saturating_sub(1)]
 }
 
 /// static void format_value(...)
@@ -234,43 +236,52 @@ unsafe fn format_value(
     }
 }
 
-fn opt_to_cstring(opt: &Option<String>) -> Option<CString> {
-    opt.as_ref().map(|s| CString::new(s.as_str()).unwrap())
+/// Optional string as an owned, NUL-terminated byte buffer (or `None`).
+fn opt_to_vec(opt: &Option<String>) -> Option<Vec<u8>> {
+    opt.as_ref().map(|s| {
+        let mut v = s.as_bytes().to_vec();
+        v.push(0);
+        v
+    })
 }
 
 pub fn run(args: Args) -> i32 {
     unsafe {
-        // Translate clap-parsed args into the original C-style locals.
-        let insert_dialect_storage = opt_to_cstring(&args.insert);
-        let insert_dialect = cstring_ptr_or_null(&insert_dialect_storage);
+        // Translate clap-parsed args into the original C-style locals. Each
+        // `*_storage` is an owned, NUL-terminated byte buffer so it can back a
+        // C-string pointer for the downstream raw calls.
+        let insert_dialect_storage = opt_to_vec(&args.insert);
+        let insert_dialect = vec_ptr_or_null(&insert_dialect_storage);
         let quote_char_storage = Some(match args.quote.as_deref() {
             Some(quote) => escapes(quote),
-            None if cstr_eq(insert_dialect, b"postgres") => CString::new("'").unwrap(),
-            None => CString::new("\"").unwrap(),
+            None if cstr_eq(insert_dialect, b"postgres") => b"'\0".to_vec(),
+            None => b"\"\0".to_vec(),
         });
         let delimiter_storage = Some(match args.delimiter.as_deref() {
             Some(delimiter) => escapes(delimiter),
-            None => CString::new(",").unwrap(),
+            None => b",\0".to_vec(),
         });
         let row_delimiter_storage = Some(match args.row_delimiter.as_deref() {
             Some(row_delimiter) => escapes(row_delimiter),
-            None => CString::new("\n").unwrap(),
+            None => b"\n\0".to_vec(),
         });
         let escape_char_storage = args.escape.as_deref().map(escapes);
         let null_text_storage = Some(match args.null.as_deref() {
             Some(null_text) => escapes(null_text),
-            None => CString::new("").unwrap(),
+            None => b"\0".to_vec(),
         });
-        let shortdate_fmt_storage = opt_to_cstring(&args.date_format);
-        let date_fmt_storage = opt_to_cstring(&args.datetime_format);
-        let namespace_storage = opt_to_cstring(&args.namespace);
+        let shortdate_fmt_storage = opt_to_vec(&args.date_format);
+        let date_fmt_storage = opt_to_vec(&args.datetime_format);
+        let namespace_storage = opt_to_vec(&args.namespace);
 
-        let delimiter = cstring_ptr_or_null(&delimiter_storage);
-        let row_delimiter = cstring_ptr_or_null(&row_delimiter_storage);
-        let quote_char: &[u8] = quote_char_storage.as_ref().map_or(b"" as &[u8], |c| c.to_bytes());
-        let escape_char: Option<&[u8]> = escape_char_storage.as_ref().map(|c| c.to_bytes());
-        let namespace = cstring_ptr_or_null(&namespace_storage);
-        let null_text = cstring_ptr_or_null(&null_text_storage);
+        let delimiter = vec_ptr_or_null(&delimiter_storage);
+        let row_delimiter = vec_ptr_or_null(&row_delimiter_storage);
+        let quote_char: &[u8] = quote_char_storage
+            .as_ref()
+            .map_or(b"" as &[u8], |c| vec_content(c));
+        let escape_char: Option<&[u8]> = escape_char_storage.as_ref().map(|c| vec_content(c));
+        let namespace: Option<&[u8]> = namespace_storage.as_deref().map(vec_content);
+        let null_text = vec_ptr_or_null(&null_text_storage);
         // header_row defaults to 1; --no-header (REVERSE flag) clears it.
         let mut header_row: i32 = !args.no_header as i32;
         // quote_text defaults to 1; --no-quote (REVERSE flag) clears it.
@@ -281,9 +292,10 @@ pub fn run(args: Args) -> i32 {
         let mut export_flags: i32 = 0;
         let bin_mode: i32;
         // Positionals: argv[1] = database, argv[2] = table.
-        let table_arg = CString::new(args.table.as_str()).unwrap();
+        let mut table_arg = args.table.as_bytes().to_vec();
+        table_arg.push(0);
         // We standardize on UTF-8 (no setlocale calls).
-        let table_name = table_arg.as_ptr().cast_mut();
+        let table_name = table_arg.as_ptr().cast::<c_char>().cast_mut();
 
         if !insert_dialect.is_null() {
             header_row = 0;
@@ -312,11 +324,11 @@ pub fn run(args: Args) -> i32 {
         let mdb = db.as_raw();
 
         if let Some(s) = &date_fmt_storage {
-            mdb_set_date_fmt(&mut *mdb, s.to_bytes());
+            mdb_set_date_fmt(&mut *mdb, vec_content(s));
         }
 
         if let Some(s) = &shortdate_fmt_storage {
-            mdb_set_shortdate_fmt(&mut *mdb, s.to_bytes());
+            mdb_set_shortdate_fmt(&mut *mdb, vec_content(s));
         }
 
         if boolean_words != 0 {
@@ -377,15 +389,15 @@ pub fn run(args: Args) -> i32 {
                         counter = 0;
                         let quoted_name = quoted_backend_name(mdb, namespace, table_name);
                         outfile.write_all(b"INSERT INTO ").ok();
-                        write_cstr(&mut outfile, quoted_name.as_ptr());
+                        write_cstr(&mut outfile, quoted_name.as_ptr().cast::<c_char>());
                         outfile.write_all(b" (").ok();
                         for (_i, col) in columns.iter().enumerate() {
                             if _i > 0 {
                                 outfile.write_all(b", ").ok();
                             }
                             let quoted_name =
-                                quoted_backend_name(mdb, std::ptr::null(), col.name_ptr());
-                            write_cstr(&mut outfile, quoted_name.as_ptr());
+                                quoted_backend_name(mdb, None, col.name_ptr());
+                            write_cstr(&mut outfile, quoted_name.as_ptr().cast::<c_char>());
                         }
                         outfile.write_all(b") VALUES ").ok();
                     } else {
@@ -404,13 +416,11 @@ pub fn run(args: Args) -> i32 {
                             }
                         } else {
                             if col.col_type() == MDB_OLE {
-                                let mut length = 0;
-                                let value = GPtr::from_raw(
-                                    mdb_ole_read_full(&mut *mdb, &mut *col.raw(), &mut length).cast(),
-                                );
+                                let value = mdb_ole_read_full(&mut *mdb, &mut *col.raw());
+                                let length = value.len();
                                 format_value(
                                     &mut outfile,
-                                    value.as_ptr(),
+                                    value.as_ptr() as *mut c_char,
                                     length,
                                     quote_text,
                                     col.col_type(),
@@ -452,15 +462,15 @@ pub fn run(args: Args) -> i32 {
                     if !insert_dialect.is_null() {
                         let quoted_name = quoted_backend_name(mdb, namespace, table_name);
                         outfile.write_all(b"INSERT INTO ").ok();
-                        write_cstr(&mut outfile, quoted_name.as_ptr());
+                        write_cstr(&mut outfile, quoted_name.as_ptr().cast::<c_char>());
                         outfile.write_all(b" (").ok();
                         for (_i, col) in columns.iter().enumerate() {
                             if _i > 0 {
                                 outfile.write_all(b", ").ok();
                             }
                             let quoted_name =
-                                quoted_backend_name(mdb, std::ptr::null(), col.name_ptr());
-                            write_cstr(&mut outfile, quoted_name.as_ptr());
+                                quoted_backend_name(mdb, None, col.name_ptr());
+                            write_cstr(&mut outfile, quoted_name.as_ptr().cast::<c_char>());
                         }
                         outfile.write_all(b") VALUES (").ok();
                     }
@@ -477,13 +487,11 @@ pub fn run(args: Args) -> i32 {
                             }
                         } else {
                             if col.col_type() == MDB_OLE {
-                                let mut length = 0;
-                                let value = GPtr::from_raw(
-                                    mdb_ole_read_full(&mut *mdb, &mut *col.raw(), &mut length).cast(),
-                                );
+                                let value = mdb_ole_read_full(&mut *mdb, &mut *col.raw());
+                                let length = value.len();
                                 format_value(
                                     &mut outfile,
-                                    value.as_ptr(),
+                                    value.as_ptr() as *mut c_char,
                                     length,
                                     quote_text,
                                     col.col_type(),

@@ -2,10 +2,9 @@
 //!
 //! Imports a delimited file into an existing table. Opens the database WRITABLE.
 
-use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
-use std::os::raw::{c_char, c_void};
+use std::os::raw::c_char;
 
 use crate::libmdb::data::*;
 use crate::libmdb::fakeglib::*;
@@ -13,7 +12,7 @@ use crate::libmdb::index::*;
 use crate::libmdb::write::*;
 use crate::mdbtools::*;
 use crate::safe::Db;
-use crate::tools::util::{cstr_len, GStrv};
+use crate::tools::util::cstr_len;
 
 const MAX_ROW_SIZE: usize = 4096;
 
@@ -57,17 +56,11 @@ pub fn run(args: Args) -> i32 {
         let header_rows: i32 = args.header;
 
         // -d delimiter; default ",".
-        let delimiter_cs = CString::new(args.delimiter.as_deref().unwrap_or(",")).unwrap();
-        let delimiter: *mut c_char = delimiter_cs.as_ptr().cast_mut();
+        let delimiter: &[u8] = args.delimiter.as_deref().unwrap_or(",").as_bytes();
 
         // The original counts argc (program name + positionals). With clap the
         // program name is dropped, so argc == 1 + number of positionals.
-        let positionals: Vec<CString> = args
-            .rest
-            .iter()
-            .map(|a| CString::new(a.as_str()).unwrap())
-            .collect();
-        let argc: i32 = positionals.len() as i32 + 1;
+        let argc: i32 = args.rest.len() as i32 + 1;
 
         if args.version {
             if argc > 1 {
@@ -88,8 +81,7 @@ pub fn run(args: Args) -> i32 {
             Err(_) => return 1,
         };
         let Some(table_owner) = db.read_table(&args.rest[1]) else {
-            let tname = positionals[1].to_string_lossy();
-            eprintln!("Table {} not found in database", tname);
+            eprintln!("Table {} not found in database", args.rest[1]);
             return 1;
         };
         let table = table_owner.as_raw();
@@ -108,8 +100,8 @@ pub fn run(args: Args) -> i32 {
         /*
          * open the CSV file and read any header rows
          */
-        let csv_path = positionals[2].to_string_lossy();
-        let in_file = match File::open(csv_path.as_ref()) {
+        let csv_path = &args.rest[2];
+        let in_file = match File::open(csv_path) {
             Ok(f) => f,
             Err(_) => {
                 eprintln!("Can not open file {}", csv_path);
@@ -155,8 +147,6 @@ pub fn run(args: Args) -> i32 {
         }
 
         drop(in_reader);
-
-        let _ = delimiter; // backing storage owned by delimiter_cs
 
         0
     }
@@ -351,7 +341,7 @@ unsafe fn convert_field(
 unsafe fn prep_row(
     columns: &[ImportColumn],
     line: *mut c_char,
-    delim: *mut c_char,
+    delim: &[u8],
     row: &mut ImportRow,
 ) -> i32 {
     let mut i: u32;
@@ -360,7 +350,7 @@ unsafe fn prep_row(
      * pull apart the row and turn it into something respectable
      */
     {
-        let delims = c_str_bytes(delim);
+        let delims = delim;
         let mut p = line;
         while *p != 0 {
             if delims.contains(&(*p as u8)) {
@@ -369,14 +359,26 @@ unsafe fn prep_row(
             p = p.add(1);
         }
     }
-    let sarray = GStrv::from_raw(g_strsplit(line, c"\n".as_ptr(), 0));
+    // Equivalent of `g_strsplit(line, "\n", 0)`: split the C-string (up to NUL)
+    // on each '\n' into owned, mutable, NUL-terminated byte buffers. The
+    // quote-stripping and `convert_field` below mutate these in place, so each
+    // field needs its own owned storage with a spare slot for a trailing NUL.
+    let mut sarray: Vec<Vec<u8>> = c_str_bytes(line)
+        .split(|&b| b == b'\n')
+        .map(|seg| {
+            let mut v = Vec::with_capacity(seg.len() + 1);
+            v.extend_from_slice(seg);
+            v.push(0);
+            v
+        })
+        .collect();
     let num_cols = columns.len();
     i = 0;
     loop {
-        let s = sarray.get(i as usize);
-        if s.is_null() {
+        let Some(field_buf) = sarray.get_mut(i as usize) else {
             break;
-        }
+        };
+        let s: *mut c_char = field_buf.as_mut_ptr().cast::<c_char>();
         let slen = cstr_len(s);
         if slen == 0 {
             i += 1;

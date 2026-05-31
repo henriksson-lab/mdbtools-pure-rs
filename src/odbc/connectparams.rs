@@ -3,8 +3,8 @@
 use crate::libmdb::fakeglib::*;
 use crate::mdbtools::*;
 use std::collections::HashMap;
-use std::ffi::CStr;
-use std::os::raw::{c_char, c_void};
+use std::os::raw::c_char;
+use std::ptr::NonNull;
 
 // ------------------------------------------------------------------
 // Local helpers: small byte-loops standing in for the libc string functions
@@ -12,15 +12,15 @@ use std::os::raw::{c_char, c_void};
 // ------------------------------------------------------------------
 
 /// strchr(s, c): pointer to first occurrence of `c` in `s` (NUL-included), or NULL.
-/// Internal helper: safe-Rust core takes a CStr; FFI boundary is at the caller.
+/// Internal helper: safe-Rust core takes a byte slice; FFI boundary is at the caller.
 #[inline]
-fn r_strchr_pos(s: &CStr, ch: u8) -> Option<usize> {
-    s.to_bytes().iter().position(|&b| b == ch)
+fn r_strchr_pos(s: &[u8], ch: u8) -> Option<usize> {
+    s.iter().position(|&b| b == ch)
 }
 
 #[inline]
 unsafe fn cstr_len(p: *const c_char) -> usize {
-    CStr::from_ptr(p).to_bytes().len()
+    c_str_bytes(p).len()
 }
 
 /// strncasecmp over byte slices: ASCII case-insensitive prefix compare. Returns
@@ -60,13 +60,11 @@ unsafe fn SQLGetPrivateProfileString(
     cbRetBuffer: i32,
     lpszFilename: *const c_char,
 ) -> i32 {
-    use std::ffi::CStr;
-
     fn to_str<'a>(p: *const c_char) -> &'a str {
         if p.is_null() {
             return "";
         }
-        unsafe { CStr::from_ptr(p).to_str().unwrap_or("") }
+        unsafe { std::str::from_utf8(c_str_bytes(p)).unwrap_or("") }
     }
 
     let section = to_str(lpszSection);
@@ -137,11 +135,11 @@ pub const SYS_ODBC_INI: &[u8] = b"/etc/odbc.ini\0";
 /// FILENAME_MAX override (>= 512) used for the GetConnectParam buffer.
 pub const FILENAME_MAX: usize = 512;
 
-/// Parsed connection parameters.
-#[repr(C)]
+/// Parsed connection parameters. `dsnName`/`iniFileName` are owned C strings
+/// (was `*mut GString`); they drop with the box.
 pub struct ConnectParams {
-    pub dsnName: *mut GString,
-    pub iniFileName: *mut GString,
+    pub dsnName: Option<std::ffi::CString>,
+    pub iniFileName: Option<std::ffi::CString>,
     pub table: HashMap<Vec<u8>, Vec<u8>>,
 }
 
@@ -150,8 +148,8 @@ pub struct ConnectParams {
 /// Allocate create a ConnectParams object
 pub unsafe fn NewConnectParams() -> *mut ConnectParams {
     Box::into_raw(Box::new(ConnectParams {
-        dsnName: g_string_new(c"".as_ptr()),
-        iniFileName: std::ptr::null_mut(),
+        dsnName: Some(std::ffi::CString::default()),
+        iniFileName: None,
         table: HashMap::new(),
     }))
 }
@@ -161,21 +159,19 @@ pub unsafe fn NewConnectParams() -> *mut ConnectParams {
 /// Destroy a ConnectParams object
 pub unsafe fn FreeConnectParams(params: *mut ConnectParams) {
     if !params.is_null() {
-        {
-            let p: &ConnectParams = &*params;
-            if !p.dsnName.is_null() {
-                g_string_free(p.dsnName, TRUE);
-            }
-            if !p.iniFileName.is_null() {
-                g_string_free(p.iniFileName, TRUE);
-            }
-        }
+        // `dsnName`/`iniFileName` (owned `CString`s) drop with the box.
         drop(Box::from_raw(params));
     }
 }
 
 /// c_char* GetConnectParam (ConnectParams* params, const c_char* paramName);
-pub unsafe fn GetConnectParam(params: *mut ConnectParams, paramName: *const c_char) -> *mut c_char {
+///
+/// Returns a pointer into a thread-local scratch buffer, or `None` if the
+/// parameter was not found (the original returned NULL for "not found").
+pub unsafe fn GetConnectParam(
+    params: *mut ConnectParams,
+    paramName: *const c_char,
+) -> Option<NonNull<c_char>> {
     /* use old servername */
     /* static TLS char tmp[FILENAME_MAX]; */
     thread_local! {
@@ -186,7 +182,10 @@ pub unsafe fn GetConnectParam(params: *mut ConnectParams, paramName: *const c_ch
     TMP.with(|cell| {
         let tmp = (*cell).get() as *mut u8;
         *tmp = b'\0';
-        let dsn_str = (*(*params).dsnName).str_;
+        let dsn_str = (*params)
+            .dsnName
+            .as_ref()
+            .map_or(std::ptr::null(), |c| c.as_ptr());
         if SQLGetPrivateProfileString(
             dsn_str,
             paramName,
@@ -196,9 +195,9 @@ pub unsafe fn GetConnectParam(params: *mut ConnectParams, paramName: *const c_ch
             c"odbc.ini".as_ptr(),
         ) > 0
         {
-            return tmp.cast::<c_char>();
+            return NonNull::new(tmp.cast::<c_char>());
         }
-        std::ptr::null_mut()
+        None
     })
 }
 
@@ -215,19 +214,21 @@ pub unsafe fn SetConnectString(params: *mut ConnectParams, connectString: *const
         return;
     }
     /*
-     * Make a copy of the connection string so we can modify it
+     * Make a (mutable) copy of the connection string so we can modify it
+     * in place. Owned by `cs_buf` for the duration of this function.
      */
-    cs = g_strdup(connectString) as *mut c_char;
+    let mut cs_buf: Vec<u8> = c_str_bytes_with_nul(connectString).to_vec();
+    cs = cs_buf.as_mut_ptr() as *mut c_char;
     s = cs;
     /*
      * Loop over ';' seperated name=value pairs.
      *
      * Helper: find the first occurrence of byte `ch` in the NUL-terminated
      * string at `p`, returning a *mut c_char (or null). The safe core walks
-     * the byte slice via CStr.
+     * the byte slice.
      */
     unsafe fn find_byte(p: *mut c_char, ch: u8) -> *mut c_char {
-        match r_strchr_pos(CStr::from_ptr(p), ch) {
+        match r_strchr_pos(c_str_bytes(p), ch) {
             Some(off) => p.add(off),
             None => std::ptr::null_mut(),
         }
@@ -277,7 +278,7 @@ pub unsafe fn SetConnectString(params: *mut ConnectParams, connectString: *const
         p = find_byte(s, b'=');
     }
 
-    g_free(cs as *mut c_void);
+    drop(cs_buf);
 }
 
 /// void DumpParams (ConnectParams* params);
@@ -293,18 +294,15 @@ pub unsafe fn DumpParams(params: *mut ConnectParams) {
     }
 
     let p: &ConnectParams = &*params;
-    if !p.dsnName.is_null() {
+    if let Some(dsn) = &p.dsnName {
         eprintln!(
             "Parameter values for DSN: {}",
-            CStr::from_ptr((*p.dsnName).str_ as *const c_char).to_string_lossy()
+            dsn.to_string_lossy()
         );
     }
 
-    if !p.iniFileName.is_null() {
-        eprintln!(
-            "Ini File is {}",
-            CStr::from_ptr((*p.iniFileName).str_ as *const c_char).to_string_lossy()
-        );
+    if let Some(ini) = &p.iniFileName {
+        eprintln!("Ini File is {}", ini.to_string_lossy());
     }
 
     for (key, value) in &p.table {
@@ -319,23 +317,26 @@ pub unsafe fn DumpParams(params: *mut ConnectParams) {
 /// c_char* ExtractDSN (ConnectParams* params, const c_char* connectString);
 ///
 /// Return the value of the DSN from the conneciton string
-pub unsafe fn ExtractDSN(params: *mut ConnectParams, connectString: *const c_char) -> *mut c_char {
+pub unsafe fn ExtractDSN(
+    params: *mut ConnectParams,
+    connectString: *const c_char,
+) -> Option<NonNull<c_char>> {
     if params.is_null() {
-        return std::ptr::null_mut();
+        return None;
     }
     /*
      * Position ourselves to the beginning of "DSN"
      */
     let p = strcasestr(connectString, c"DSN".as_ptr());
     if p.is_null() {
-        return std::ptr::null_mut();
+        return None;
     }
     /*
      * Position ourselves to the "="
      */
-    let q = match r_strchr_pos(CStr::from_ptr(p), b'=') {
+    let q = match r_strchr_pos(c_str_bytes(p), b'=') {
         Some(off) => p.add(off),
-        None => return std::ptr::null_mut(),
+        None => return None,
     };
     /*
      * Skip over any leading spaces
@@ -345,37 +346,48 @@ pub unsafe fn ExtractDSN(params: *mut ConnectParams, connectString: *const c_cha
         q = q.add(1);
     }
     /*
-     * Save it as a string in the params object
+     * Save it as a string in the params object. The original split `q` on ';'
+     * (max 2 parts) and used only the first part; replicate by taking the
+     * substring up to the first ';' (or the whole string) as an owned CString.
      */
-    let components = g_strsplit(q, c";".as_ptr(), 2);
-    (*params).dsnName = g_string_assign((*params).dsnName, *components);
-    g_strfreev(components);
+    let first = first_component(q);
+    (*params).dsnName = Some(first);
+    (*params)
+        .dsnName
+        .as_ref()
+        .and_then(|c| NonNull::new(c.as_ptr() as *mut c_char))
+}
 
-    (*(*params).dsnName).str_
+/// Return the prefix of the NUL-terminated `q` up to (but not including) the
+/// first ';' as an owned `CString`. Mirrors `g_strsplit(q, ";", 2)[0]`.
+unsafe fn first_component(q: *const c_char) -> std::ffi::CString {
+    let bytes = c_str_bytes(q);
+    let end = bytes.iter().position(|&b| b == b';').unwrap_or(bytes.len());
+    std::ffi::CString::new(&bytes[..end]).unwrap()
 }
 
 /// c_char* ExtractDBQ (ConnectParams* params, const c_char* connectString);
-pub unsafe fn ExtractDBQ(params: *mut ConnectParams, connectString: *const c_char) -> *mut c_char {
+pub unsafe fn ExtractDBQ(
+    params: *mut ConnectParams,
+    connectString: *const c_char,
+) -> Option<NonNull<c_char>> {
     if params.is_null() {
-        return std::ptr::null_mut();
+        return None;
     }
     /*
      * Position ourselves to the beginning of "DBQ"
      */
     let p = strcasestr(connectString, c"DBQ".as_ptr());
     if p.is_null() {
-        return std::ptr::null_mut();
+        return None;
     }
     /*
      * Position ourselves to the "="
      */
-    let q = match r_strchr_pos(CStr::from_ptr(p), b'=') {
+    let q = match r_strchr_pos(c_str_bytes(p), b'=') {
         Some(off) => p.add(off),
-        None => std::ptr::null_mut(),
+        None => return None,
     };
-    if q.is_null() {
-        return std::ptr::null_mut();
-    }
     /*
      * Skip over any leading spaces
      */
@@ -384,23 +396,24 @@ pub unsafe fn ExtractDBQ(params: *mut ConnectParams, connectString: *const c_cha
         q = q.add(1);
     }
     /*
-     * Save it as a string in the params object
+     * Save it as a string in the params object (first ';'-delimited component).
      */
-    let components = g_strsplit(q, c";".as_ptr(), 2);
-    (*params).dsnName = g_string_assign((*params).dsnName, *components);
-    g_strfreev(components);
-
-    (*(*params).dsnName).str_
+    let first = first_component(q);
+    (*params).dsnName = Some(first);
+    (*params)
+        .dsnName
+        .as_ref()
+        .and_then(|c| NonNull::new(c.as_ptr() as *mut c_char))
 }
 
 /// strcasestr() helper - locate case-insensitive substring `needle` in `haystack`.
 /// (POSIX/GNU extension; not exposed by the `libc` crate, so provided here.)
 unsafe fn strcasestr(haystack: *const c_char, needle: *const c_char) -> *mut c_char {
-    let needle_bytes = CStr::from_ptr(needle).to_bytes();
+    let needle_bytes = c_str_bytes(needle);
     if needle_bytes.is_empty() {
         return haystack as *mut c_char;
     }
-    let haystack_bytes = CStr::from_ptr(haystack).to_bytes();
+    let haystack_bytes = c_str_bytes(haystack);
     let nlen = needle_bytes.len();
     for i in 0..haystack_bytes.len() {
         if r_strncasecmp_bytes(&haystack_bytes[i..], needle_bytes, nlen) == 0 {

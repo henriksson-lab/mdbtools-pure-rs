@@ -3,12 +3,12 @@
 //! This is the standalone ODBC test program. The original `main` is translated
 //! as `unittest_main` because `main` is not permitted in a library module.
 
+use crate::libmdb::fakeglib::c_str_bytes;
 use crate::odbc::mdbodbc::*;
 use crate::odbc::odbc::{
     SQLAllocConnect, SQLAllocEnv, SQLAllocStmt, SQLBindCol, SQLColAttributes, SQLDriverConnect,
     SQLError, SQLExecute, SQLFetch, SQLFreeStmt, SQLNumResultCols, SQLPrepare, SQLSetConnectOption,
 };
-use std::ffi::CStr;
 use std::os::raw::c_char;
 
 pub const SALES_PERSON_LEN: usize = 2;
@@ -50,7 +50,7 @@ pub static mut hstmt: SQLHSTMT = std::ptr::null_mut();
 /// Helper: render a C-string array (NUL-terminated, may be ASCII text from
 /// SQLError) as a borrowed `&str` for printing.
 unsafe fn cstr_to_str<'a>(p: *const SQLCHAR) -> std::borrow::Cow<'a, str> {
-    CStr::from_ptr(p as *const c_char).to_string_lossy()
+    String::from_utf8_lossy(c_str_bytes(p as *const c_char))
 }
 
 /// static void printStatementError(HSTMT hstmt, char *msg);
@@ -74,7 +74,7 @@ unsafe fn printStatementError(hstmt_: HSTMT, msg: *mut c_char) {
 
     eprintln!(
         "{}\n{}\n{}",
-        CStr::from_ptr(msg).to_string_lossy(),
+        String::from_utf8_lossy(c_str_bytes(msg)),
         cstr_to_str(szSqlState.as_ptr()),
         cstr_to_str(szErrorMsg.as_ptr()),
     );

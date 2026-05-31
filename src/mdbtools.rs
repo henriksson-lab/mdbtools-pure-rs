@@ -172,7 +172,7 @@ pub type NormaliseCaseFunc = Option<fn(&[u8]) -> Vec<u8>>;
 /* structs                                                             */
 /* ------------------------------------------------------------------ */
 pub struct MdbBackendType {
-    pub name: Option<&'static std::ffi::CStr>,
+    pub name: Option<&'static [u8]>,
     pub needs_precision: u8,
     pub needs_scale: u8,
     pub needs_byte_length: u8,
@@ -184,19 +184,19 @@ pub struct MdbBackend {
     pub types_table: &'static [MdbBackendType],
     pub type_shortdate: Option<&'static MdbBackendType>,
     pub type_autonum: Option<&'static MdbBackendType>,
-    pub short_now: Option<&'static std::ffi::CStr>,
-    pub long_now: Option<&'static std::ffi::CStr>,
-    pub date_fmt: Option<&'static std::ffi::CStr>,
-    pub shortdate_fmt: Option<&'static std::ffi::CStr>,
-    pub charset_statement: Option<&'static std::ffi::CStr>,
-    pub drop_statement: Option<&'static std::ffi::CStr>,
-    pub constaint_not_empty_statement: Option<&'static std::ffi::CStr>,
-    pub column_comment_statement: Option<&'static std::ffi::CStr>,
-    pub per_column_comment_statement: Option<&'static std::ffi::CStr>,
-    pub table_comment_statement: Option<&'static std::ffi::CStr>,
-    pub per_table_comment_statement: Option<&'static std::ffi::CStr>,
+    pub short_now: Option<&'static [u8]>,
+    pub long_now: Option<&'static [u8]>,
+    pub date_fmt: Option<&'static [u8]>,
+    pub shortdate_fmt: Option<&'static [u8]>,
+    pub charset_statement: Option<&'static [u8]>,
+    pub drop_statement: Option<&'static [u8]>,
+    pub constaint_not_empty_statement: Option<&'static [u8]>,
+    pub column_comment_statement: Option<&'static [u8]>,
+    pub per_column_comment_statement: Option<&'static [u8]>,
+    pub table_comment_statement: Option<&'static [u8]>,
+    pub per_table_comment_statement: Option<&'static [u8]>,
     pub quote_schema_name: QuoteSchemaNameFunc,
-    pub create_table_statement: Option<&'static std::ffi::CStr>,
+    pub create_table_statement: Option<&'static [u8]>,
     pub normalise_case: NormaliseCaseFunc,
 }
 
@@ -278,8 +278,9 @@ pub struct MdbHandle {
     pub relationships_table: Option<Box<MdbTableDef>>,
     /// The 5 bound columns of MSysRelationships, iterated by
     /// `mdb_get_relationships`. Each column owns its output buffer (read via
-    /// `mdb_col_bound_*`); these are just non-owning pointers into the table.
-    pub relationships_cols: [*mut MdbColumn; 5],
+    /// `mdb_col_bound_*`); these are just non-owning links into the table, and
+    /// a slot is `None` when the corresponding column is absent.
+    pub relationships_cols: [Option<std::ptr::NonNull<MdbColumn>>; 5],
     pub stats: Option<MdbStatistics>,
     /// Registered SQL backends by name. Owned `Box<MdbBackend>` values (RAII).
     pub backends: HashMap<Vec<u8>, Box<MdbBackend>>,
@@ -311,7 +312,7 @@ impl Default for MdbHandle {
             catalog: Vec::new(),
             backend_name: Vec::new(),
             relationships_table: None,
-            relationships_cols: [std::ptr::null_mut(); 5],
+            relationships_cols: [None; 5],
             stats: None,
             backends: HashMap::new(),
             iconv_in: None,
@@ -733,7 +734,9 @@ pub struct MdbTableDef {
     pub freemap_sz: usize,
     pub free_usage_map: Vec<u8>,
     /* query planner */
-    pub sarg_tree: *mut MdbSargNode,
+    /// Non-owning alias of the active sarg tree (owned by the driving
+    /// [`MdbSQL`] or a caller stack frame); `None` when no sargs apply.
+    pub sarg_tree: Option<std::ptr::NonNull<MdbSargNode>>,
     pub strategy: MdbStrategy,
     /// Index used by an index scan: an index into [`indices`](Self::indices)
     /// (was a `*mut MdbIndex` alias).
@@ -778,7 +781,7 @@ impl Default for MdbTableDef {
             freemap_base_pg: 0,
             freemap_sz: 0,
             free_usage_map: Vec::new(),
-            sarg_tree: std::ptr::null_mut(),
+            sarg_tree: None,
             strategy: MdbStrategy::default(),
             scan_idx: None,
             mdbidx: None,

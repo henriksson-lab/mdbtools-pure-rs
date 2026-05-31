@@ -9,7 +9,6 @@ use crate::libmdb::options::mdb_get_option;
 use crate::libmdb::sargs::{mdb_test_sarg, mdb_test_string_bytes};
 use crate::libmdb::table::{mdb_column, read_pg_if_16, read_pg_if_32, read_pg_if_8, read_pg_if_n};
 use crate::mdbtools::*;
-use std::ffi::CStr;
 use std::os::raw::c_char;
 use std::ptr::NonNull;
 
@@ -982,7 +981,8 @@ pub unsafe fn mdb_index_dump(table: &mut MdbTableDef, idx: &mut MdbIndex) {
 /// int mdb_index_compute_cost(MdbTableDef *table, MdbIndex *idx)
 pub unsafe fn mdb_index_compute_cost(table: &MdbTableDef, idx: &MdbIndex) -> i32 {
     let mut col: *mut MdbColumn;
-    let mut sarg: *mut MdbSarg = std::ptr::null_mut();
+    // `None` when no sarg has been seen yet for the current key column.
+    let mut sarg: Option<NonNull<MdbSarg>> = None;
     let mut not_all_equal: i32 = 0;
 
     if idx.num_keys == 0 {
@@ -994,9 +994,9 @@ pub unsafe fn mdb_index_compute_cost(table: &MdbTableDef, idx: &MdbIndex) -> i32
             col = mdb_column(&table.columns, (idx.key_col_num[i as usize] - 1) as usize);
             if !(*col).sargs.is_empty() {
                 let sargs = &(*col).sargs;
-                sarg = &sargs[0] as *const MdbSarg as *mut MdbSarg;
+                sarg = NonNull::new(&sargs[0] as *const MdbSarg as *mut MdbSarg);
             }
-            if sarg.is_null() || (*sarg).op != MDB_EQUAL {
+            if sarg.map_or(true, |s| s.as_ref().op != MDB_EQUAL) {
                 not_all_equal += 1;
             }
             i += 1;
@@ -1012,14 +1012,13 @@ pub unsafe fn mdb_index_compute_cost(table: &MdbTableDef, idx: &MdbIndex) -> i32
         return 0;
     }
 
-    sarg = {
-        let sargs = &(*col).sargs;
-        &sargs[0] as *const MdbSarg as *mut MdbSarg
-    };
+    // From here on the first sarg of the first key column is always present.
+    let sargs = &(*col).sargs;
+    let sarg: &MdbSarg = &sargs[0];
 
     /*
      * a like with a wild card first is useless as a sarg */
-    if ((*sarg).op == MDB_LIKE || (*sarg).op == MDB_ILIKE) && (*sarg).value.as_bytes().first() == Some(&b'%') {
+    if (sarg.op == MDB_LIKE || sarg.op == MDB_ILIKE) && sarg.value.as_bytes().first() == Some(&b'%') {
         return 0;
     }
 
@@ -1028,14 +1027,14 @@ pub unsafe fn mdb_index_compute_cost(table: &MdbTableDef, idx: &MdbIndex) -> i32
      */
     if idx.flags as i32 & MDB_IDX_UNIQUE != 0 {
         if idx.num_keys == 1 {
-            match (*sarg).op {
+            match sarg.op {
                 x if x == MDB_EQUAL => return 1,
                 x if x == MDB_LIKE || x == MDB_ILIKE => return 4,
                 x if x == MDB_ISNULL => return 12,
                 _ => return 8,
             }
         } else {
-            match (*sarg).op {
+            match sarg.op {
                 x if x == MDB_EQUAL => {
                     if not_all_equal != 0 {
                         return 2;
@@ -1049,14 +1048,14 @@ pub unsafe fn mdb_index_compute_cost(table: &MdbTableDef, idx: &MdbIndex) -> i32
             }
         }
     } else if idx.num_keys == 1 {
-        match (*sarg).op {
+        match sarg.op {
             x if x == MDB_EQUAL => return 2,
             x if x == MDB_LIKE || x == MDB_ILIKE => return 5,
             x if x == MDB_ISNULL => return 12,
             _ => return 10,
         }
     } else {
-        match (*sarg).op {
+        match sarg.op {
             x if x == MDB_EQUAL => {
                 if not_all_equal != 0 {
                     return 3;

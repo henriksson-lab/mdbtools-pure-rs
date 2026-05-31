@@ -226,12 +226,11 @@ pub unsafe fn mdb_read_catalog(mdb: &mut MdbHandle, objtype: i32) -> bool {
                     m.catalog.last_mut().unwrap() as *mut MdbCatalogEntry
                 };
                 if mdb_col_bound_len(&*col_props) != 0 {
-                    let mut kkd_len: usize = 0;
-                    let kkd = mdb_ole_read_full(&mut *mdb, &mut *col_props, ptr::addr_of_mut!(kkd_len));
-                    //mdb_buffer_dump(kkd, 0, kkd_len);
-                    if !kkd.is_null() {
-                        (*entry).props = mdb_kkd_to_props(&mut *mdb, kkd, kkd_len);
-                        g_free(kkd);
+                    let mut kkd = mdb_ole_read_full(&mut *mdb, &mut *col_props);
+                    if !kkd.is_empty() {
+                        let kkd_len = kkd.len();
+                        (*entry).props =
+                            mdb_kkd_to_props(&mut *mdb, kkd.as_mut_ptr() as *mut c_void, kkd_len);
                     }
                 }
             }

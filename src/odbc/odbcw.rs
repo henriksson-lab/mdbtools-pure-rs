@@ -8,7 +8,7 @@ use crate::odbc::odbc::{
     SQLExecDirect, SQLGetInfo, _mdb_odbc_ascii2unicode,
 };
 use crate::sql::mdbsql::*;
-use std::os::raw::{c_char, c_void};
+use std::os::raw::c_char;
 
 // TRACE(x) is a no-op macro in the original C.
 macro_rules! TRACE {
@@ -130,7 +130,8 @@ pub unsafe fn SQLDriverConnectW(
     }
     {
         let mut l: usize = (cbConnStrIn as usize) * 4;
-        let tmp = g_malloc(l + 1) as *mut SQLCHAR;
+        let mut tmp_buf: Vec<u8> = vec![0u8; l + 1];
+        let tmp = tmp_buf.as_mut_ptr() as *mut SQLCHAR;
         let ret: SQLRETURN;
         l = unicode2ascii(
             hdbc as *mut _hdbc,
@@ -150,7 +151,7 @@ pub unsafe fn SQLDriverConnectW(
             pcbConnStrOut,
             fDriverCompletion,
         );
-        g_free(tmp as *mut c_void);
+        drop(tmp_buf);
         if !szConnStrOut.is_null() && cbConnStrOutMax > 0 {
             *szConnStrOut = 0;
         }
@@ -188,9 +189,12 @@ pub unsafe fn SQLConnectW(
         let mut l1: usize = (cbDSN as usize) * 4;
         let mut l2: usize = (cbUID as usize) * 4;
         let mut l3: usize = (cbAuthStr as usize) * 4;
-        let tmp1 = g_malloc0(l1) as *mut SQLCHAR;
-        let tmp2 = g_malloc0(l2) as *mut SQLCHAR;
-        let tmp3 = g_malloc0(l3) as *mut SQLCHAR;
+        let mut tmp1_buf: Vec<u8> = vec![0u8; l1];
+        let mut tmp2_buf: Vec<u8> = vec![0u8; l2];
+        let mut tmp3_buf: Vec<u8> = vec![0u8; l3];
+        let tmp1 = tmp1_buf.as_mut_ptr() as *mut SQLCHAR;
+        let tmp2 = tmp2_buf.as_mut_ptr() as *mut SQLCHAR;
+        let tmp3 = tmp3_buf.as_mut_ptr() as *mut SQLCHAR;
         let ret: SQLRETURN;
         l1 = unicode2ascii(hdbc as *mut _hdbc, szDSN, cbDSN as usize, tmp1, l1);
         l2 = unicode2ascii(hdbc as *mut _hdbc, szUID, cbUID as usize, tmp2, l2);
@@ -204,9 +208,9 @@ pub unsafe fn SQLConnectW(
             tmp3,
             l3 as SQLSMALLINT,
         );
-        g_free(tmp1 as *mut c_void);
-        g_free(tmp2 as *mut c_void);
-        g_free(tmp3 as *mut c_void);
+        drop(tmp1_buf);
+        drop(tmp2_buf);
+        drop(tmp3_buf);
         ret
     }
 }
@@ -230,7 +234,8 @@ pub unsafe fn SQLDescribeColW(
     }
     {
         let mut l: usize = (cbColNameMax as usize) * 4 + 1;
-        let tmp = g_malloc0(l) as *mut SQLCHAR;
+        let mut tmp_buf: Vec<u8> = vec![0u8; l];
+        let tmp = tmp_buf.as_mut_ptr() as *mut SQLCHAR;
         let ret: SQLRETURN = SQLDescribeCol(
             hstmt,
             icol,
@@ -249,7 +254,7 @@ pub unsafe fn SQLDescribeColW(
             szColName,
             cbColNameMax as usize,
         ) as SQLSMALLINT;
-        g_free(tmp as *mut c_void);
+        drop(tmp_buf);
         ret
     }
 }
@@ -269,7 +274,8 @@ pub unsafe fn SQLColAttributesW(
         SQLColAttributes(hstmt, icol, fDescType, rgbDesc, cbDescMax, pcbDesc, pfDesc)
     } else {
         let mut l: usize = (cbDescMax as usize) * 4 + 1;
-        let tmp = g_malloc0(l) as *mut SQLCHAR;
+        let mut tmp_buf: Vec<u8> = vec![0u8; l];
+        let tmp = tmp_buf.as_mut_ptr() as *mut SQLCHAR;
         let ret: SQLRETURN = SQLColAttributes(
             hstmt,
             icol,
@@ -286,7 +292,7 @@ pub unsafe fn SQLColAttributesW(
             rgbDesc as *mut SQLWCHAR,
             cbDescMax as usize,
         ) as SQLSMALLINT;
-        g_free(tmp as *mut c_void);
+        drop(tmp_buf);
         ret
     }
 }
@@ -305,7 +311,8 @@ pub unsafe fn SQLErrorW(
     let mut szSqlState8: [SQLCHAR; 6] = [0; 6];
     // VLA in C: SQLCHAR szErrorMsg8[3*cbErrorMsgMax+1];
     let msg8_len: usize = (3 * cbErrorMsgMax as isize + 1) as usize;
-    let szErrorMsg8 = g_malloc0(msg8_len) as *mut SQLCHAR;
+    let mut szErrorMsg8_buf: Vec<u8> = vec![0u8; msg8_len];
+    let szErrorMsg8 = szErrorMsg8_buf.as_mut_ptr() as *mut SQLCHAR;
     let mut pcbErrorMsg8: SQLSMALLINT = 0;
     let result: SQLRETURN;
 
@@ -346,7 +353,7 @@ pub unsafe fn SQLErrorW(
             *pcbErrorMsg = pcb as SQLSMALLINT;
         }
     }
-    g_free(szErrorMsg8 as *mut c_void);
+    drop(szErrorMsg8_buf);
     result
 }
 
@@ -363,7 +370,8 @@ pub unsafe fn SQLExecDirectW(
     }
     {
         let mut l: usize = (cbSqlStr as usize) * 4;
-        let tmp = g_malloc0(l) as *mut SQLCHAR;
+        let mut tmp_buf: Vec<u8> = vec![0u8; l];
+        let tmp = tmp_buf.as_mut_ptr() as *mut SQLCHAR;
         let ret: SQLRETURN;
         l = unicode2ascii(
             (*(hstmt as *mut _hstmt)).hdbc,
@@ -374,7 +382,7 @@ pub unsafe fn SQLExecDirectW(
         );
         ret = SQLExecDirect(hstmt, tmp, l as SQLINTEGER);
         TRACE!("SQLExecDirectW end");
-        g_free(tmp as *mut c_void);
+        drop(tmp_buf);
         ret
     }
 }
@@ -397,7 +405,8 @@ pub unsafe fn SQLColumnsW(
     }
     {
         let mut l: usize = (cbTableName as usize) * 4;
-        let tmp = g_malloc0(l) as *mut SQLCHAR;
+        let mut tmp_buf: Vec<u8> = vec![0u8; l];
+        let tmp = tmp_buf.as_mut_ptr() as *mut SQLCHAR;
         let ret: SQLRETURN;
         l = unicode2ascii(
             (*(hstmt as *mut _hstmt)).hdbc,
@@ -417,7 +426,7 @@ pub unsafe fn SQLColumnsW(
             std::ptr::null_mut(),
             0,
         );
-        g_free(tmp as *mut c_void);
+        drop(tmp_buf);
         ret
     }
 }
@@ -440,7 +449,8 @@ pub unsafe fn SQLGetInfoW(
     }
 
     let mut l: usize = (cbInfoValueMax as usize) * 4 + 1;
-    let tmp = g_malloc0(l) as *mut SQLCHAR;
+    let mut tmp_buf: Vec<u8> = vec![0u8; l];
+    let tmp = tmp_buf.as_mut_ptr() as *mut SQLCHAR;
     let ret: SQLRETURN = SQLGetInfo(
         hdbc,
         fInfoType,
@@ -458,6 +468,6 @@ pub unsafe fn SQLGetInfoW(
     if !pcbInfoValue.is_null() {
         *pcbInfoValue = pcb as SQLSMALLINT;
     }
-    g_free(tmp as *mut c_void);
+    drop(tmp_buf);
     ret
 }

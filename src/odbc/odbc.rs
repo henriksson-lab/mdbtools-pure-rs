@@ -26,12 +26,12 @@ pub const MAX_TYPE_INFO: usize = 11;
 // ---------------------------------------------------------------------------
 
 /// strcpy semantics over a `&mut [u8]` destination, copying the NUL terminator
-/// too. The destination is the raw struct buffer (e.g. `_hstmt::sqlState`).
-fn r_strcpy_bytes(dst: &mut [u8], src: &CStr) {
-    let src_bytes = src.to_bytes_with_nul();
-    let n = src_bytes.len().min(dst.len());
+/// too. `src` is the NUL-included source bytes. The destination is the raw
+/// struct buffer (e.g. `_hstmt::sqlState`).
+fn r_strcpy_bytes(dst: &mut [u8], src: &[u8]) {
+    let n = src.len().min(dst.len());
     if n > 0 {
-        dst[..n].copy_from_slice(&src_bytes[..n]);
+        dst[..n].copy_from_slice(&src[..n]);
     }
 }
 
@@ -49,25 +49,24 @@ unsafe fn sql_cur_table_ptr(sql: *mut MdbSQL) -> Option<*mut MdbTableDef> {
 /// callsites that write small fixed strings into struct buffers.
 #[inline]
 unsafe fn r_strcpy(dst: *mut c_char, src: *const c_char) {
-    let src_cstr = CStr::from_ptr(src);
-    let src_bytes = src_cstr.to_bytes_with_nul();
+    let src_bytes = c_str_bytes_with_nul(src);
     // Unbounded copy — safe core is r_strcpy_bytes but the destination here
     // is a raw pointer with no length, so we copy the full nul-terminated
     // source. Caller responsibility, identical to libc strcpy.
     let dst_slice = std::slice::from_raw_parts_mut(dst as *mut u8, src_bytes.len());
-    r_strcpy_bytes(dst_slice, src_cstr);
+    r_strcpy_bytes(dst_slice, src_bytes);
 }
 
 #[inline]
 unsafe fn cstr_len(p: *const c_char) -> usize {
-    CStr::from_ptr(p).to_bytes().len()
+    c_str_bytes(p).len()
 }
 
 /// snprintf for the trivial `"%s"` case — copy `src` into `dst` truncating to
 /// `dst.len() - 1` bytes, NUL-terminating. Returns the would-be full length
 /// per libc snprintf semantics.
-fn r_snprintf_s_bytes(dst: &mut [u8], src: &CStr) -> i32 {
-    let src_bytes = src.to_bytes();
+fn r_snprintf_s_bytes(dst: &mut [u8], src: &[u8]) -> i32 {
+    let src_bytes = src;
     let total = src_bytes.len();
     if !dst.is_empty() {
         let copy = total.min(dst.len() - 1);
@@ -95,7 +94,7 @@ fn r_snprintf_raw_bytes(dst: *mut c_char, size: usize, src: &[u8]) -> i32 {
 }
 
 unsafe fn bytes_eq_cstr_ignore_ascii_case(bytes: &[u8], cstr: *const c_char) -> bool {
-    bytes.eq_ignore_ascii_case(CStr::from_ptr(cstr).to_bytes())
+    bytes.eq_ignore_ascii_case(c_str_bytes(cstr))
 }
 
 /// FFI-boundary shim: invoke `r_snprintf_s_bytes` with a raw `(dst, size, src)`
@@ -103,20 +102,20 @@ unsafe fn bytes_eq_cstr_ignore_ascii_case(bytes: &[u8], cstr: *const c_char) -> 
 /// supplied capacity, so the slice has to be built at the boundary.
 #[inline]
 unsafe fn r_snprintf_s(dst: *mut c_char, size: usize, src: *const c_char) -> i32 {
-    let src_cstr = CStr::from_ptr(src);
+    let src_bytes = c_str_bytes(src);
     if dst.is_null() || size == 0 {
-        return src_cstr.to_bytes().len() as i32;
+        return src_bytes.len() as i32;
     }
     let dst_slice = std::slice::from_raw_parts_mut(dst as *mut u8, size);
-    r_snprintf_s_bytes(dst_slice, src_cstr)
+    r_snprintf_s_bytes(dst_slice, src_bytes)
 }
 
 /// snprintf for the `"%.*s"` case — copy first `precision` bytes of `src`
 /// (excluding any NUL inside that span) into `dst`, NUL-terminating.
-fn r_snprintf_precision_s_bytes(dst: &mut [u8], precision: i32, src: &CStr) -> i32 {
+fn r_snprintf_precision_s_bytes(dst: &mut [u8], precision: i32, src: &[u8]) -> i32 {
     let prec = if precision < 0 { 0 } else { precision as usize };
     // The original `%.*s` only outputs up to `prec` bytes (or until NUL).
-    let src_bytes = src.to_bytes();
+    let src_bytes = src;
     let total = prec.min(src_bytes.len());
     if !dst.is_empty() {
         let copy = total.min(dst.len() - 1);
@@ -136,13 +135,45 @@ unsafe fn r_snprintf_precision_s(
     precision: i32,
     src: *const c_char,
 ) -> i32 {
-    let src_cstr = CStr::from_ptr(src);
+    let src_bytes = c_str_bytes(src);
     if dst.is_null() || size == 0 {
         let prec = if precision < 0 { 0 } else { precision as usize };
-        return prec.min(src_cstr.to_bytes().len()) as i32;
+        return prec.min(src_bytes.len()) as i32;
     }
     let dst_slice = std::slice::from_raw_parts_mut(dst as *mut u8, size);
-    r_snprintf_precision_s_bytes(dst_slice, precision, src_cstr)
+    r_snprintf_precision_s_bytes(dst_slice, precision, src_bytes)
+}
+
+/// Store an owned `Vec<u8>` into the statement's raw `ole_str`/`ole_len`
+/// pointer pair, releasing any buffer previously held there. The vec is leaked
+/// (shrunk to fit so capacity == len) so the raw pointer can be reconstituted
+/// and dropped later by `free_ole_buf`. This replaces the original
+/// `g_malloc`/`g_free`-backed OLE scratch buffer with a Rust-owned allocation
+/// while keeping the existing struct field types intact.
+unsafe fn set_ole_buf(stmt: *mut _hstmt, mut v: Vec<u8>) {
+    free_ole_buf(stmt);
+    v.shrink_to_fit();
+    let len = v.len();
+    let ptr = v.as_mut_ptr();
+    std::mem::forget(v);
+    (*stmt).ole_str = ptr as *mut c_char;
+    (*stmt).ole_len = len;
+}
+
+/// Reconstitute and drop the `Vec<u8>` previously leaked into the statement's
+/// `ole_str`/`ole_len` fields (if any), then clear them. Safe to call when the
+/// pointer is null.
+unsafe fn free_ole_buf(stmt: *mut _hstmt) {
+    if !(*stmt).ole_str.is_null() {
+        // Reconstruct with capacity == len (set_ole_buf shrank to fit).
+        drop(Vec::from_raw_parts(
+            (*stmt).ole_str as *mut u8,
+            (*stmt).ole_len,
+            (*stmt).ole_len,
+        ));
+        (*stmt).ole_str = std::ptr::null_mut();
+        (*stmt).ole_len = 0;
+    }
 }
 
 //#define TRACE(x) fprintf(stderr,"Function %s\n", x);
@@ -161,22 +192,27 @@ pub struct TypeInfo {
     pub type_name: *mut SQLCHAR,
     pub data_type: SQLSMALLINT,
     pub column_size: SQLINTEGER,
-    pub literal_prefix: *mut SQLCHAR,
-    pub literal_suffix: *mut SQLCHAR,
-    pub create_params: *mut SQLCHAR,
+    // These string columns are absent for every Access type, so the original
+    // C table stored NULL. `None` carries that "no value" meaning; the bytes
+    // are a NUL-terminated static C-string when present (consumed by
+    // `mdb_ascii2unicode`, which reads up to the NUL).
+    pub literal_prefix: Option<&'static [u8]>,
+    pub literal_suffix: Option<&'static [u8]>,
+    pub create_params: Option<&'static [u8]>,
     pub nullable: SQLSMALLINT,
     pub case_sensitive: SQLSMALLINT,
     pub searchable: SQLSMALLINT,
-    pub unsigned_attribute: *mut SQLSMALLINT,
+    // Scalar columns left NULL ("not applicable") for every row.
+    pub unsigned_attribute: Option<&'static SQLSMALLINT>,
     pub fixed_prec_scale: SQLSMALLINT,
     pub auto_unique_value: SQLSMALLINT,
-    pub local_type_name: *mut SQLCHAR,
+    pub local_type_name: Option<&'static [u8]>,
     pub minimum_scale: SQLSMALLINT,
     pub maximum_scale: SQLSMALLINT,
     pub sql_data_type: SQLSMALLINT,
-    pub sql_datetime_sub: *mut SQLSMALLINT,
-    pub num_prec_radix: *mut SQLSMALLINT,
-    pub interval_precision: *mut SQLSMALLINT,
+    pub sql_datetime_sub: Option<&'static SQLSMALLINT>,
+    pub num_prec_radix: Option<&'static SQLSMALLINT>,
+    pub interval_precision: Option<&'static SQLSMALLINT>,
 }
 
 /// TypeInfo type_info[] = { ... };
@@ -185,232 +221,232 @@ pub static mut type_info: [TypeInfo; MAX_TYPE_INFO] = [
         type_name: c"text".as_ptr() as *mut SQLCHAR,
         data_type: SQL_VARCHAR,
         column_size: 255,
-        literal_prefix: std::ptr::null_mut(),
-        literal_suffix: std::ptr::null_mut(),
-        create_params: std::ptr::null_mut(),
+        literal_prefix: None,
+        literal_suffix: None,
+        create_params: None,
         nullable: SQL_TRUE as SQLSMALLINT,
         case_sensitive: SQL_TRUE as SQLSMALLINT,
         searchable: SQL_TRUE as SQLSMALLINT,
-        unsigned_attribute: std::ptr::null_mut(),
+        unsigned_attribute: None,
         fixed_prec_scale: SQL_FALSE as SQLSMALLINT,
         auto_unique_value: SQL_FALSE as SQLSMALLINT,
-        local_type_name: std::ptr::null_mut(),
+        local_type_name: None,
         minimum_scale: 0,
         maximum_scale: 255,
         sql_data_type: SQL_VARCHAR,
-        sql_datetime_sub: std::ptr::null_mut(),
-        num_prec_radix: std::ptr::null_mut(),
-        interval_precision: std::ptr::null_mut(),
+        sql_datetime_sub: None,
+        num_prec_radix: None,
+        interval_precision: None,
     },
     TypeInfo {
         type_name: c"memo".as_ptr() as *mut SQLCHAR,
         data_type: SQL_VARCHAR,
         column_size: 4096,
-        literal_prefix: std::ptr::null_mut(),
-        literal_suffix: std::ptr::null_mut(),
-        create_params: std::ptr::null_mut(),
+        literal_prefix: None,
+        literal_suffix: None,
+        create_params: None,
         nullable: SQL_TRUE as SQLSMALLINT,
         case_sensitive: SQL_TRUE as SQLSMALLINT,
         searchable: SQL_TRUE as SQLSMALLINT,
-        unsigned_attribute: std::ptr::null_mut(),
+        unsigned_attribute: None,
         fixed_prec_scale: SQL_FALSE as SQLSMALLINT,
         auto_unique_value: SQL_FALSE as SQLSMALLINT,
-        local_type_name: std::ptr::null_mut(),
+        local_type_name: None,
         minimum_scale: 0,
         maximum_scale: 4096,
         sql_data_type: SQL_VARCHAR,
-        sql_datetime_sub: std::ptr::null_mut(),
-        num_prec_radix: std::ptr::null_mut(),
-        interval_precision: std::ptr::null_mut(),
+        sql_datetime_sub: None,
+        num_prec_radix: None,
+        interval_precision: None,
     },
     TypeInfo {
         type_name: c"ole".as_ptr() as *mut SQLCHAR,
         data_type: SQL_VARCHAR,
         column_size: MDB_BIND_SIZE as SQLINTEGER,
-        literal_prefix: std::ptr::null_mut(),
-        literal_suffix: std::ptr::null_mut(),
-        create_params: std::ptr::null_mut(),
+        literal_prefix: None,
+        literal_suffix: None,
+        create_params: None,
         nullable: SQL_TRUE as SQLSMALLINT,
         case_sensitive: SQL_TRUE as SQLSMALLINT,
         searchable: SQL_TRUE as SQLSMALLINT,
-        unsigned_attribute: std::ptr::null_mut(),
+        unsigned_attribute: None,
         fixed_prec_scale: SQL_FALSE as SQLSMALLINT,
         auto_unique_value: SQL_FALSE as SQLSMALLINT,
-        local_type_name: std::ptr::null_mut(),
+        local_type_name: None,
         minimum_scale: 0,
         maximum_scale: MDB_BIND_SIZE as SQLSMALLINT,
         sql_data_type: SQL_VARCHAR,
-        sql_datetime_sub: std::ptr::null_mut(),
-        num_prec_radix: std::ptr::null_mut(),
-        interval_precision: std::ptr::null_mut(),
+        sql_datetime_sub: None,
+        num_prec_radix: None,
+        interval_precision: None,
     },
     TypeInfo {
         type_name: c"text".as_ptr() as *mut SQLCHAR,
         data_type: SQL_CHAR,
         column_size: 255,
-        literal_prefix: std::ptr::null_mut(),
-        literal_suffix: std::ptr::null_mut(),
-        create_params: std::ptr::null_mut(),
+        literal_prefix: None,
+        literal_suffix: None,
+        create_params: None,
         nullable: SQL_TRUE as SQLSMALLINT,
         case_sensitive: SQL_TRUE as SQLSMALLINT,
         searchable: SQL_TRUE as SQLSMALLINT,
-        unsigned_attribute: std::ptr::null_mut(),
+        unsigned_attribute: None,
         fixed_prec_scale: SQL_FALSE as SQLSMALLINT,
         auto_unique_value: SQL_FALSE as SQLSMALLINT,
-        local_type_name: std::ptr::null_mut(),
+        local_type_name: None,
         minimum_scale: 0,
         maximum_scale: 255,
         sql_data_type: SQL_CHAR,
-        sql_datetime_sub: std::ptr::null_mut(),
-        num_prec_radix: std::ptr::null_mut(),
-        interval_precision: std::ptr::null_mut(),
+        sql_datetime_sub: None,
+        num_prec_radix: None,
+        interval_precision: None,
     },
     TypeInfo {
         type_name: c"numeric".as_ptr() as *mut SQLCHAR,
         data_type: SQL_NUMERIC,
         column_size: 255,
-        literal_prefix: std::ptr::null_mut(),
-        literal_suffix: std::ptr::null_mut(),
-        create_params: std::ptr::null_mut(),
+        literal_prefix: None,
+        literal_suffix: None,
+        create_params: None,
         nullable: SQL_TRUE as SQLSMALLINT,
         case_sensitive: SQL_TRUE as SQLSMALLINT,
         searchable: SQL_TRUE as SQLSMALLINT,
-        unsigned_attribute: std::ptr::null_mut(),
+        unsigned_attribute: None,
         fixed_prec_scale: SQL_FALSE as SQLSMALLINT,
         auto_unique_value: SQL_FALSE as SQLSMALLINT,
-        local_type_name: std::ptr::null_mut(),
+        local_type_name: None,
         minimum_scale: 0,
         maximum_scale: 255,
         sql_data_type: SQL_NUMERIC,
-        sql_datetime_sub: std::ptr::null_mut(),
-        num_prec_radix: std::ptr::null_mut(),
-        interval_precision: std::ptr::null_mut(),
+        sql_datetime_sub: None,
+        num_prec_radix: None,
+        interval_precision: None,
     },
     TypeInfo {
         type_name: c"numeric".as_ptr() as *mut SQLCHAR,
         data_type: SQL_DECIMAL,
         column_size: 255,
-        literal_prefix: std::ptr::null_mut(),
-        literal_suffix: std::ptr::null_mut(),
-        create_params: std::ptr::null_mut(),
+        literal_prefix: None,
+        literal_suffix: None,
+        create_params: None,
         nullable: SQL_TRUE as SQLSMALLINT,
         case_sensitive: SQL_TRUE as SQLSMALLINT,
         searchable: SQL_TRUE as SQLSMALLINT,
-        unsigned_attribute: std::ptr::null_mut(),
+        unsigned_attribute: None,
         fixed_prec_scale: SQL_FALSE as SQLSMALLINT,
         auto_unique_value: SQL_FALSE as SQLSMALLINT,
-        local_type_name: std::ptr::null_mut(),
+        local_type_name: None,
         minimum_scale: 0,
         maximum_scale: 255,
         sql_data_type: SQL_DECIMAL,
-        sql_datetime_sub: std::ptr::null_mut(),
-        num_prec_radix: std::ptr::null_mut(),
-        interval_precision: std::ptr::null_mut(),
+        sql_datetime_sub: None,
+        num_prec_radix: None,
+        interval_precision: None,
     },
     TypeInfo {
         type_name: c"long integer".as_ptr() as *mut SQLCHAR,
         data_type: SQL_INTEGER,
         column_size: 4,
-        literal_prefix: std::ptr::null_mut(),
-        literal_suffix: std::ptr::null_mut(),
-        create_params: std::ptr::null_mut(),
+        literal_prefix: None,
+        literal_suffix: None,
+        create_params: None,
         nullable: SQL_TRUE as SQLSMALLINT,
         case_sensitive: SQL_TRUE as SQLSMALLINT,
         searchable: SQL_TRUE as SQLSMALLINT,
-        unsigned_attribute: std::ptr::null_mut(),
+        unsigned_attribute: None,
         fixed_prec_scale: SQL_FALSE as SQLSMALLINT,
         auto_unique_value: SQL_TRUE as SQLSMALLINT,
-        local_type_name: std::ptr::null_mut(),
+        local_type_name: None,
         minimum_scale: 0,
         maximum_scale: 4,
         sql_data_type: SQL_INTEGER,
-        sql_datetime_sub: std::ptr::null_mut(),
-        num_prec_radix: std::ptr::null_mut(),
-        interval_precision: std::ptr::null_mut(),
+        sql_datetime_sub: None,
+        num_prec_radix: None,
+        interval_precision: None,
     },
     TypeInfo {
         type_name: c"integer".as_ptr() as *mut SQLCHAR,
         data_type: SQL_SMALLINT,
         column_size: 4,
-        literal_prefix: std::ptr::null_mut(),
-        literal_suffix: std::ptr::null_mut(),
-        create_params: std::ptr::null_mut(),
+        literal_prefix: None,
+        literal_suffix: None,
+        create_params: None,
         nullable: SQL_TRUE as SQLSMALLINT,
         case_sensitive: SQL_TRUE as SQLSMALLINT,
         searchable: SQL_TRUE as SQLSMALLINT,
-        unsigned_attribute: std::ptr::null_mut(),
+        unsigned_attribute: None,
         fixed_prec_scale: SQL_FALSE as SQLSMALLINT,
         auto_unique_value: SQL_TRUE as SQLSMALLINT,
-        local_type_name: std::ptr::null_mut(),
+        local_type_name: None,
         minimum_scale: 0,
         maximum_scale: 4,
         sql_data_type: SQL_SMALLINT,
-        sql_datetime_sub: std::ptr::null_mut(),
-        num_prec_radix: std::ptr::null_mut(),
-        interval_precision: std::ptr::null_mut(),
+        sql_datetime_sub: None,
+        num_prec_radix: None,
+        interval_precision: None,
     },
     TypeInfo {
         type_name: c"integer".as_ptr() as *mut SQLCHAR,
         data_type: SQL_SMALLINT,
         column_size: 4,
-        literal_prefix: std::ptr::null_mut(),
-        literal_suffix: std::ptr::null_mut(),
-        create_params: std::ptr::null_mut(),
+        literal_prefix: None,
+        literal_suffix: None,
+        create_params: None,
         nullable: SQL_TRUE as SQLSMALLINT,
         case_sensitive: SQL_TRUE as SQLSMALLINT,
         searchable: SQL_TRUE as SQLSMALLINT,
-        unsigned_attribute: std::ptr::null_mut(),
+        unsigned_attribute: None,
         fixed_prec_scale: SQL_FALSE as SQLSMALLINT,
         auto_unique_value: SQL_TRUE as SQLSMALLINT,
-        local_type_name: std::ptr::null_mut(),
+        local_type_name: None,
         minimum_scale: 0,
         maximum_scale: 4,
         sql_data_type: SQL_SMALLINT,
-        sql_datetime_sub: std::ptr::null_mut(),
-        num_prec_radix: std::ptr::null_mut(),
-        interval_precision: std::ptr::null_mut(),
+        sql_datetime_sub: None,
+        num_prec_radix: None,
+        interval_precision: None,
     },
     TypeInfo {
         type_name: c"single".as_ptr() as *mut SQLCHAR,
         data_type: SQL_REAL,
         column_size: 4,
-        literal_prefix: std::ptr::null_mut(),
-        literal_suffix: std::ptr::null_mut(),
-        create_params: std::ptr::null_mut(),
+        literal_prefix: None,
+        literal_suffix: None,
+        create_params: None,
         nullable: SQL_TRUE as SQLSMALLINT,
         case_sensitive: SQL_TRUE as SQLSMALLINT,
         searchable: SQL_TRUE as SQLSMALLINT,
-        unsigned_attribute: std::ptr::null_mut(),
+        unsigned_attribute: None,
         fixed_prec_scale: SQL_FALSE as SQLSMALLINT,
         auto_unique_value: SQL_TRUE as SQLSMALLINT,
-        local_type_name: std::ptr::null_mut(),
+        local_type_name: None,
         minimum_scale: 0,
         maximum_scale: 4,
         sql_data_type: SQL_REAL,
-        sql_datetime_sub: std::ptr::null_mut(),
-        num_prec_radix: std::ptr::null_mut(),
-        interval_precision: std::ptr::null_mut(),
+        sql_datetime_sub: None,
+        num_prec_radix: None,
+        interval_precision: None,
     },
     TypeInfo {
         type_name: c"double".as_ptr() as *mut SQLCHAR,
         data_type: SQL_DOUBLE,
         column_size: 8,
-        literal_prefix: std::ptr::null_mut(),
-        literal_suffix: std::ptr::null_mut(),
-        create_params: std::ptr::null_mut(),
+        literal_prefix: None,
+        literal_suffix: None,
+        create_params: None,
         nullable: SQL_TRUE as SQLSMALLINT,
         case_sensitive: SQL_TRUE as SQLSMALLINT,
         searchable: SQL_TRUE as SQLSMALLINT,
-        unsigned_attribute: std::ptr::null_mut(),
+        unsigned_attribute: None,
         fixed_prec_scale: SQL_FALSE as SQLSMALLINT,
         auto_unique_value: SQL_TRUE as SQLSMALLINT,
-        local_type_name: std::ptr::null_mut(),
+        local_type_name: None,
         minimum_scale: 0,
         maximum_scale: 8,
         sql_data_type: SQL_FLOAT,
-        sql_datetime_sub: std::ptr::null_mut(),
-        num_prec_radix: std::ptr::null_mut(),
-        interval_precision: std::ptr::null_mut(),
+        sql_datetime_sub: None,
+        num_prec_radix: None,
+        interval_precision: None,
     },
 ];
 
@@ -561,24 +597,22 @@ pub unsafe fn SQLDriverConnect(
         dbc.params
     };
 
-    if !ExtractDSN(params, szConnStrIn as *const c_char).is_null() {
+    if ExtractDSN(params, szConnStrIn as *const c_char).is_some() {
         SetConnectString(params, szConnStrIn as *const c_char);
-        let database: *mut c_char = GetConnectParam(params, c"Database".as_ptr());
-        if database.is_null() {
-            let s = CStr::from_ptr(szConnStrIn as *const c_char).to_string_lossy();
+        let Some(database) = GetConnectParam(params, c"Database".as_ptr()) else {
+            let s = String::from_utf8_lossy(c_str_bytes(szConnStrIn as *const c_char));
             log_handle_error(
                 hdbc as *mut _hdbc,
                 &format!("Could not find Database parameter in '{}'", s),
             );
             return SQL_ERROR;
-        }
-        return do_connect(hdbc, database);
+        };
+        return do_connect(hdbc, database.as_ptr());
     }
-    let database: *mut c_char = ExtractDBQ(params, szConnStrIn as *const c_char);
-    if !database.is_null() {
-        return do_connect(hdbc, database);
+    if let Some(database) = ExtractDBQ(params, szConnStrIn as *const c_char) {
+        return do_connect(hdbc, database.as_ptr());
     }
-    let s = CStr::from_ptr(szConnStrIn as *const c_char).to_string_lossy();
+    let s = String::from_utf8_lossy(c_str_bytes(szConnStrIn as *const c_char));
     log_handle_error(
         hdbc as *mut _hdbc,
         &format!("Could not find DSN nor DBQ in connect string '{}'", s),
@@ -895,10 +929,21 @@ pub unsafe fn SQLAllocEnv(phenv: *mut SQLHENV) -> SQLRETURN {
 pub unsafe fn SQLAllocStmt(hdbc: SQLHDBC, phstmt: *mut SQLHSTMT) -> SQLRETURN {
     TRACE!("SQLAllocStmt");
     let dbc: *mut _hdbc = hdbc as *mut _hdbc;
-    let stmt: *mut _hstmt = g_new0::<_hstmt>();
+    let stmt: *mut _hstmt = Box::into_raw(Box::new(_hstmt {
+        sql: std::ptr::null_mut(),
+        hdbc: dbc,
+        query: [0; 4096],
+        lastError: [0; 256],
+        sqlState: [0; 6],
+        ole_str: std::ptr::null_mut(),
+        ole_len: 0,
+        bind_head: std::ptr::null_mut(),
+        rows_affected: 0,
+        icol: 0,
+        pos: 0,
+    }));
     {
         let s: &mut _hstmt = &mut *stmt;
-        s.hdbc = dbc;
         (*dbc).statements.push(stmt);
         s.sql = mdb_sql_init();
         (*s.sql).mdb =
@@ -961,15 +1006,14 @@ pub unsafe fn SQLBindCol(
         c.varaddr = rgbValue as *mut c_char;
     } else {
         /* didn't find it create a new one */
-        let newitem: *mut _sql_bind_info = g_new0::<_sql_bind_info>();
-        {
-            let n: &mut _sql_bind_info = &mut *newitem;
-            n.column_number = icol as i32;
-            n.column_bindtype = fCType as i32;
-            n.column_bindlen = cbValueMax;
-            n.column_lenbind = pcbValue;
-            n.varaddr = rgbValue as *mut c_char;
-        }
+        let newitem: *mut _sql_bind_info = Box::into_raw(Box::new(_sql_bind_info {
+            column_number: icol as i32,
+            column_bindtype: fCType as i32,
+            column_bindlen: cbValueMax,
+            column_lenbind: pcbValue,
+            varaddr: rgbValue as *mut c_char,
+            next: std::ptr::null_mut(),
+        }));
         /* if there's no head yet */
         if (*stmt).bind_head.is_null() {
             (*stmt).bind_head = newitem;
@@ -1009,19 +1053,18 @@ pub unsafe fn SQLConnect(
         dbc.params
     };
 
-    (*params).dsnName = g_string_assign((*params).dsnName, szDSN as *const c_char);
+    (*params).dsnName = Some(CStr::from_ptr(szDSN as *const c_char).to_owned());
 
-    let database: *mut c_char = GetConnectParam(params, c"Database".as_ptr());
-    if database.is_null() {
-        let s = CStr::from_ptr(szDSN as *const c_char).to_string_lossy();
+    let Some(database) = GetConnectParam(params, c"Database".as_ptr()) else {
+        let s = String::from_utf8_lossy(c_str_bytes(szDSN as *const c_char));
         log_handle_error(
             hdbc as *mut _hdbc,
             &format!("Could not find Database parameter in '{}'", s),
         );
         return SQL_ERROR;
-    }
+    };
 
-    do_connect(hdbc, database)
+    do_connect(hdbc, database.as_ptr())
 }
 
 /// SQLRETURN SQL_API SQLDescribeCol(SQLHSTMT hstmt, SQLUSMALLINT icol, SQLCHAR *szColName, SQLSMALLINT cbColNameMax, SQLSMALLINT *pcbColName, SQLSMALLINT *pfSqlType, SQLULEN *pcbColDef, SQLSMALLINT *pibScale, SQLSMALLINT *pfNullable);
@@ -1235,33 +1278,38 @@ pub unsafe fn SQLError(
 
     TRACE!("SQLError");
     //if(pfNativeError)fprintf(stderr,"NativeError %05d\n", *pfNativeError);
-    let mut src: *mut c_char = std::ptr::null_mut();
-    let mut state: *mut c_char = std::ptr::null_mut();
+    // `src`/`state` point into whichever supplied handle's lastError/sqlState
+    // buffer; `None` means no handle of that kind was passed.
+    let mut src: Option<NonNull<c_char>> = None;
+    let mut state: Option<NonNull<c_char>> = None;
     if !hstmt.is_null() {
-        src = (*(hstmt as *mut _hstmt)).lastError.as_mut_ptr();
-        state = (*(hstmt as *mut _hstmt)).sqlState.as_mut_ptr();
+        src = NonNull::new((*(hstmt as *mut _hstmt)).lastError.as_mut_ptr());
+        state = NonNull::new((*(hstmt as *mut _hstmt)).sqlState.as_mut_ptr());
     } else if !hdbc.is_null() {
-        src = (*(hdbc as *mut _hdbc)).lastError.as_mut_ptr();
-        state = (*(hdbc as *mut _hdbc)).sqlState.as_mut_ptr();
+        src = NonNull::new((*(hdbc as *mut _hdbc)).lastError.as_mut_ptr());
+        state = NonNull::new((*(hdbc as *mut _hdbc)).sqlState.as_mut_ptr());
     } else if !henv.is_null() {
-        state = (*(henv as *mut _henv)).sqlState.as_mut_ptr();
+        state = NonNull::new((*(henv as *mut _henv)).sqlState.as_mut_ptr());
     }
 
-    if !state.is_null() {
-        r_strcpy(szSqlState as *mut c_char, state);
+    if let Some(state) = state {
+        r_strcpy(szSqlState as *mut c_char, state.as_ptr());
     }
 
-    if !src.is_null() && *src != 0 {
-        let l = r_snprintf_s(szErrorMsg as *mut c_char, cbErrorMsgMax as usize, src);
-        if !pcbErrorMsg.is_null() {
-            *pcbErrorMsg = l as SQLSMALLINT;
-        }
-        if !pfNativeError.is_null() {
-            *pfNativeError = 1;
-        }
+    if let Some(src) = src {
+        let src = src.as_ptr();
+        if *src != 0 {
+            let l = r_snprintf_s(szErrorMsg as *mut c_char, cbErrorMsgMax as usize, src);
+            if !pcbErrorMsg.is_null() {
+                *pcbErrorMsg = l as SQLSMALLINT;
+            }
+            if !pfNativeError.is_null() {
+                *pfNativeError = 1;
+            }
 
-        result = SQL_SUCCESS;
-        r_strcpy(src, c"".as_ptr());
+            result = SQL_SUCCESS;
+            r_strcpy(src, c"".as_ptr());
+        }
     }
 
     result
@@ -1307,7 +1355,7 @@ unsafe fn unbind_columns(stmt: *mut _hstmt) {
     let mut cur: *mut _sql_bind_info = s.bind_head;
     while !cur.is_null() {
         let next: *mut _sql_bind_info = (*cur).next;
-        g_free(cur as *mut c_void);
+        drop(Box::from_raw(cur));
         cur = next;
     }
     s.bind_head = std::ptr::null_mut();
@@ -1406,8 +1454,7 @@ pub unsafe fn SQLFreeStmt(hstmt: SQLHSTMT, fOption: SQLUSMALLINT) -> SQLRETURN {
     let stmt: *mut _hstmt = hstmt as *mut _hstmt;
     let dbc: *mut _hdbc = (*stmt).hdbc as *mut _hdbc;
 
-    g_free((*stmt).ole_str as *mut c_void);
-    (*stmt).ole_str = std::ptr::null_mut();
+    free_ole_buf(stmt);
     if fOption == SQL_DROP {
         let Some(pos) = (&(*dbc).statements)
             .iter()
@@ -1419,7 +1466,7 @@ pub unsafe fn SQLFreeStmt(hstmt: SQLHSTMT, fOption: SQLUSMALLINT) -> SQLRETURN {
         let sql = (*stmt).sql;
         mdb_sql_exit(sql);
         unbind_columns(stmt);
-        g_free(stmt as *mut c_void);
+        drop(Box::from_raw(stmt));
     } else if fOption == SQL_CLOSE {
         (*stmt).rows_affected = 0;
     } else if fOption == SQL_UNBIND {
@@ -1758,13 +1805,13 @@ pub unsafe fn SQLColumns(
             }
         }
         let Some(table_ptr) = mdb_read_table(&mut *mdb, &mut *entry) else {
-            let s = CStr::from_ptr(szTableName as *const c_char).to_string_lossy();
+            let s = String::from_utf8_lossy(c_str_bytes(szTableName as *const c_char));
             log_statement_error(stmt, &format!("Could not read table '{}'", s));
             return SQL_ERROR;
         };
         table = table_ptr.as_ptr();
         if !mdb_read_columns(&mut *mdb, &mut *table) {
-            let s = CStr::from_ptr(szTableName as *const c_char).to_string_lossy();
+            let s = String::from_utf8_lossy(c_str_bytes(szTableName as *const c_char));
             log_statement_error(stmt, &format!("Could not read columns of table '{}'", s));
             return SQL_ERROR;
         }
@@ -2182,10 +2229,8 @@ pub unsafe fn SQLGetData(
                 return SQL_ERROR;
             }
             if (*stmt).pos == 0 {
-                if !(*stmt).ole_str.is_null() {
-                    g_free((*stmt).ole_str as *mut c_void);
-                }
-                (*stmt).ole_str = mdb_ole_read_full(&mut *mdb, &mut *col, &mut (*stmt).ole_len) as *mut c_char;
+                let ole = mdb_ole_read_full(&mut *mdb, &mut *col);
+                set_ole_buf(stmt, ole);
             }
             if (*stmt).pos as usize >= (*stmt).ole_len {
                 return SQL_NO_DATA;
@@ -2222,8 +2267,7 @@ pub unsafe fn SQLGetData(
                 return SQL_SUCCESS_WITH_INFO;
             }
             (*stmt).pos = (*stmt).ole_len as i32;
-            g_free((*stmt).ole_str as *mut c_void);
-            (*stmt).ole_str = std::ptr::null_mut();
+            free_ole_buf(stmt);
         }
         _ => {
             /* FIXME here we assume fCType == SQL_C_CHAR || fCType == SQL_C_WCHAR */
@@ -2251,8 +2295,9 @@ unsafe fn get_data_to_c_char(
         r_strcpy((*stmt).sqlState.as_mut_ptr(), c"HY090".as_ptr()); // Invalid string or buffer length
         return SQL_ERROR;
     }
-    let mut wstr: *mut SQLWCHAR = std::ptr::null_mut();
-    // Core value-formatters now return owned bytes; reconstitute a `g_malloc`'d
+    // `None` outside the SQL_C_WCHAR branch; `Some` selects the wide copy path.
+    let mut wstr: Option<NonNull<SQLWCHAR>> = None;
+    // Core value-formatters now return owned bytes; build a Rust-owned,
     // NUL-terminated buffer for the C-shaped ODBC code below.
     let v: Vec<u8> = if (*col).col_type == MDB_NUMERIC {
         mdb_numeric_to_string(
@@ -2273,28 +2318,31 @@ unsafe fn get_data_to_c_char(
             )
         }
     };
-    let mut str_: *mut c_char = g_malloc(v.len() + 1) as *mut c_char;
-    std::ptr::copy_nonoverlapping(v.as_ptr(), str_ as *mut u8, v.len());
-    *str_.add(v.len()) = 0;
+    // Owned NUL-terminated copy backing `str_`; lives until function exit.
+    let mut str_buf: Vec<u8> = Vec::with_capacity(v.len() + 1);
+    str_buf.extend_from_slice(&v);
+    str_buf.push(0);
+    let str_: *mut c_char = str_buf.as_mut_ptr() as *mut c_char;
     let mut len: usize = cstr_len(str_);
     let mut charsize: usize = 1;
+    // Owned wide buffer backing `wstr` (only used in the SQL_C_WCHAR branch);
+    // declared here so it outlives all uses of `wstr`.
+    let mut wstr_buf: Vec<SQLWCHAR> = Vec::new();
     if fCType == SQL_C_WCHAR {
         charsize = std::mem::size_of::<SQLWCHAR>();
-        wstr = g_malloc0((len + 1) * charsize) as *mut SQLWCHAR;
-        len = _mdb_odbc_ascii2unicode((*(hstmt as *mut _hstmt)).hdbc, str_, len, wstr, len + 1);
+        wstr_buf = vec![0 as SQLWCHAR; len + 1];
+        let wstr_ptr = wstr_buf.as_mut_ptr();
+        wstr = NonNull::new(wstr_ptr);
+        len = _mdb_odbc_ascii2unicode((*(hstmt as *mut _hstmt)).hdbc, str_, len, wstr_ptr, len + 1);
     }
 
     if (*stmt).pos as usize >= len {
-        g_free(wstr as *mut c_void);
-        g_free(str_ as *mut c_void);
         return SQL_NO_DATA;
     }
     if !pcbValue.is_null() {
         *pcbValue = ((len - (*stmt).pos as usize) * charsize) as SQLLEN;
     }
     if cbValueMax == 0 {
-        g_free(wstr as *mut c_void);
-        g_free(str_ as *mut c_void);
         return SQL_SUCCESS_WITH_INFO;
     }
 
@@ -2306,9 +2354,9 @@ unsafe fn get_data_to_c_char(
         total_characters_remaining
     };
 
-    if !wstr.is_null() {
+    if let Some(wstr) = wstr {
         std::ptr::copy_nonoverlapping(
-            wstr.add((*stmt).pos as usize) as *const u8,
+            wstr.as_ptr().add((*stmt).pos as usize) as *const u8,
             rgbValue as *mut u8,
             characters_to_read_this_part as usize * std::mem::size_of::<SQLWCHAR>(),
         );
@@ -2322,10 +2370,11 @@ unsafe fn get_data_to_c_char(
         *(rgbValue as *mut SQLCHAR).add(characters_to_read_this_part as usize) = b'\0';
     }
 
-    g_free(wstr as *mut c_void);
-    wstr = std::ptr::null_mut();
-    g_free(str_ as *mut c_void);
-    str_ = std::ptr::null_mut();
+    // `str_buf` / `wstr_buf` own the buffers; the raw `str_`/`wstr` aliases are
+    // no longer used past this point. Explicitly drop the owners (they would
+    // otherwise drop at function exit) to mirror the original free site.
+    drop(str_buf);
+    drop(wstr_buf);
 
     if parts_remain {
         (*stmt).pos += characters_to_read_this_part;
@@ -2819,28 +2868,28 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         ) as u32;
         ts3 = mdb_ascii2unicode(
             &mut *mdb,
-            ti.literal_prefix as *mut c_char,
+            ti.literal_prefix.map_or(std::ptr::null(), |b| b.as_ptr()) as *mut c_char,
             0,
             t3.as_mut_ptr() as *mut c_char,
             std::mem::size_of_val(&t3),
         ) as u32;
         ts4 = mdb_ascii2unicode(
             &mut *mdb,
-            ti.literal_suffix as *mut c_char,
+            ti.literal_suffix.map_or(std::ptr::null(), |b| b.as_ptr()) as *mut c_char,
             0,
             t4.as_mut_ptr() as *mut c_char,
             std::mem::size_of_val(&t4),
         ) as u32;
         ts5 = mdb_ascii2unicode(
             &mut *mdb,
-            ti.create_params as *mut c_char,
+            ti.create_params.map_or(std::ptr::null(), |b| b.as_ptr()) as *mut c_char,
             0,
             t5.as_mut_ptr() as *mut c_char,
             std::mem::size_of_val(&t5),
         ) as u32;
         ts12 = mdb_ascii2unicode(
             &mut *mdb,
-            ti.local_type_name as *mut c_char,
+            ti.local_type_name.map_or(std::ptr::null(), |b| b.as_ptr()) as *mut c_char,
             0,
             t12.as_mut_ptr() as *mut c_char,
             std::mem::size_of_val(&t12),
@@ -2875,7 +2924,12 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
             &mut ti.searchable as *mut SQLSMALLINT as *mut c_void,
             0,
         );
-        FILL_FIELD(&mut fields[9], ti.unsigned_attribute as *mut c_void, 0);
+        FILL_FIELD(
+            &mut fields[9],
+            ti.unsigned_attribute
+                .map_or(std::ptr::null(), |v| v as *const SQLSMALLINT) as *mut c_void,
+            0,
+        );
         FILL_FIELD(
             &mut fields[10],
             &mut ti.fixed_prec_scale as *mut SQLSMALLINT as *mut c_void,
@@ -2906,9 +2960,24 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
             &mut ti.sql_data_type as *mut SQLSMALLINT as *mut c_void,
             0,
         );
-        FILL_FIELD(&mut fields[16], ti.sql_datetime_sub as *mut c_void, 0);
-        FILL_FIELD(&mut fields[17], ti.num_prec_radix as *mut c_void, 0);
-        FILL_FIELD(&mut fields[18], ti.interval_precision as *mut c_void, 0);
+        FILL_FIELD(
+            &mut fields[16],
+            ti.sql_datetime_sub
+                .map_or(std::ptr::null(), |v| v as *const SQLSMALLINT) as *mut c_void,
+            0,
+        );
+        FILL_FIELD(
+            &mut fields[17],
+            ti.num_prec_radix
+                .map_or(std::ptr::null(), |v| v as *const SQLSMALLINT) as *mut c_void,
+            0,
+        );
+        FILL_FIELD(
+            &mut fields[18],
+            ti.interval_precision
+                .map_or(std::ptr::null(), |v| v as *const SQLSMALLINT) as *mut c_void,
+            0,
+        );
 
         row_size = mdb_pack_row(
             &mut *mdb,

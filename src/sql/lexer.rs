@@ -8,7 +8,6 @@
 //! the flex "longest match, earliest rule on tie" semantics by hand.
 
 use crate::libmdb::fakeglib::c_str_bytes;
-use std::ffi::CStr;
 use std::os::raw::c_char;
 
 /* ------------------------------------------------------------------ */

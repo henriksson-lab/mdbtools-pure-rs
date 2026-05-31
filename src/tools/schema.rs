@@ -8,7 +8,7 @@ use crate::libmdb::backend::*;
 use crate::libmdb::fakeglib::*;
 use crate::mdbtools::*;
 use crate::safe::Db;
-use crate::tools::util::cstring_ptr_or_null;
+use crate::tools::util::vec_ptr_or_null;
 
 /// `#define MDB_FULL_VERSION "@PACKAGE@ v@VERSION@"` -> "mdbtools v1.0.1"
 const MDB_FULL_VERSION: &str = "mdbtools v1.0.1";
@@ -176,8 +176,7 @@ pub fn run(args: Args) -> i32 {
         let mdb = db.as_raw();
 
         if let Some(backend) = args.backend.as_deref() {
-            let backend_c = std::ffi::CString::new(backend).unwrap();
-            if mdb_set_default_backend(&mut *mdb, backend_c.to_bytes()) == 0 {
+            if mdb_set_default_backend(&mut *mdb, backend.as_bytes()) == 0 {
                 eprintln!("Invalid backend type");
                 std::process::exit(1);
             }
@@ -190,13 +189,18 @@ pub fn run(args: Args) -> i32 {
         }
 
         // tabname / namespace as nul-terminated C strings (or NULL).
-        let tabname_c = args
-            .table
-            .as_ref()
-            .map(|t| std::ffi::CString::new(t.as_str()).unwrap());
-        let tabname_ptr = cstring_ptr_or_null(&tabname_c);
-        let namespace_c = args.namespace.map(|n| std::ffi::CString::new(n).unwrap());
-        let namespace_ptr = cstring_ptr_or_null(&namespace_c);
+        let tabname_c = args.table.as_ref().map(|t| {
+            let mut v = t.as_bytes().to_vec();
+            v.push(0);
+            v
+        });
+        let tabname_ptr = vec_ptr_or_null(&tabname_c);
+        let namespace_c = args.namespace.as_ref().map(|n| {
+            let mut v = n.as_bytes().to_vec();
+            v.push(0);
+            v
+        });
+        let namespace_ptr = vec_ptr_or_null(&namespace_c);
 
         let success = {
             let mut out = std::io::stdout().lock();

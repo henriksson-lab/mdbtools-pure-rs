@@ -354,15 +354,13 @@ fn test_ole_chunked_equals_full() {
         assert!(mdb_fetch_row(&mut *mdb, &mut *table) != 0, "no Employees rows");
         let photo_col = col_at(table, pi);
 
-        let mut full_size: usize = 0;
-        let full_ptr = mdb_ole_read_full(&mut *(mdb), &mut *(photo_col), &mut full_size);
-        assert!(!full_ptr.is_null(), "mdb_ole_read_full returned NULL");
+        let full_bytes = mdb_ole_read_full(&mut *(mdb), &mut *(photo_col));
+        let full_size = full_bytes.len();
+        assert!(!full_bytes.is_empty(), "mdb_ole_read_full returned empty");
         assert!(
             full_size > 1000,
             "Photo blob unexpectedly small: {full_size}"
         );
-        let full_bytes = std::slice::from_raw_parts(full_ptr as *const u8, full_size).to_vec();
-        libc::free(full_ptr);
         eprintln!("Photo full read size = {full_size}");
         mdb_close(mdb);
 

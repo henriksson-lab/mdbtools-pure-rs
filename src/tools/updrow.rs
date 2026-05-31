@@ -148,7 +148,7 @@ unsafe fn read_to_row(mdb: &mut MdbHandle, table: &mut MdbTableDef, sargname: &[
 
         sarg.op = MDB_EQUAL; /* only support = for now, sorry */
         sarg.value = MdbValue::Int(cstr_atoi(sargval));
-        (*table).sarg_tree = std::ptr::from_mut(&mut sarg);
+        (*table).sarg_tree = Some(std::ptr::NonNull::from(&mut sarg));
 
         // mdb_add_sarg_by_name(table, sargcol, &sarg);
     }
@@ -162,5 +162,5 @@ unsafe fn read_to_row(mdb: &mut MdbHandle, table: &mut MdbTableDef, sargname: &[
             table_ref.cur_phys_pg, table_ref.cur_row
         );
     }
-    (*table).sarg_tree = std::ptr::null_mut();
+    (*table).sarg_tree = None;
 }

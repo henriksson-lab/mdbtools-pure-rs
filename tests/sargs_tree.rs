@@ -287,9 +287,9 @@ fn test_sargs_and_or_not_trees() {
             let mut tf_c = TextField::new(mdb, ctry);
             let mut tf_t = TextField::new(mdb, cty);
             let mut fields = [tf_c.field(country), tf_t.field(city)];
-            (*table).sarg_tree = tree;
+            (*table).sarg_tree = std::ptr::NonNull::new(tree);
             let r = mdb_test_sargs(&mut *mdb, &mut *table, fields.as_mut_ptr(), fields.len() as c_int);
-            (*table).sarg_tree = std::ptr::null_mut();
+            (*table).sarg_tree = None;
             r
         };
 
@@ -344,7 +344,7 @@ fn test_sargs_and_or_not_trees() {
         );
 
         // --- null sarg_tree => always pass ---
-        (*table).sarg_tree = std::ptr::null_mut();
+        (*table).sarg_tree = None;
         let mut tf = TextField::new(mdb, "anything");
         let mut fields = [tf.field(country)];
         assert_eq!(
@@ -391,7 +391,7 @@ fn test_end_to_end_and_filter() {
         and_node.left = Some(Box::new(leaf_country));
         and_node.right = Some(Box::new(leaf_city));
 
-        (*table).sarg_tree = &mut and_node;
+        (*table).sarg_tree = Some(std::ptr::NonNull::from(&mut and_node));
         mdb_rewind_table(&mut *table);
 
         let mut ci = usize::MAX;
@@ -422,7 +422,7 @@ fn test_end_to_end_and_filter() {
         eprintln!("AND(Country=Germany, City=Berlin) matched {rows} rows");
         assert!(rows > 0, "expected at least one Berlin/Germany customer");
 
-        (*table).sarg_tree = std::ptr::null_mut();
+        (*table).sarg_tree = None;
         mdb_close(mdb);
     }
 }
@@ -445,9 +445,9 @@ fn test_end_to_end_or_filter_is_union() {
             let country = find_col(table, "Country");
             let mut leaf = mk_str(MDB_EQUAL, want);
             leaf.col = col_idx(table, country);
-            (*table).sarg_tree = &mut leaf;
+            (*table).sarg_tree = Some(std::ptr::NonNull::from(&mut leaf));
             let n = count_rows(mdb, table);
-            (*table).sarg_tree = std::ptr::null_mut();
+            (*table).sarg_tree = None;
             mdb_close(mdb);
             n
         };
@@ -477,7 +477,7 @@ fn test_end_to_end_or_filter_is_union() {
         or_node.op = MDB_OR;
         or_node.left = Some(Box::new(leaf_g));
         or_node.right = Some(Box::new(leaf_f));
-        (*table).sarg_tree = &mut or_node;
+        (*table).sarg_tree = Some(std::ptr::NonNull::from(&mut or_node));
         mdb_rewind_table(&mut *table);
 
         let mut ci = usize::MAX;
@@ -510,7 +510,7 @@ fn test_end_to_end_or_filter_is_union() {
             "OR result must be the union of the two disjoint country sets"
         );
 
-        (*table).sarg_tree = std::ptr::null_mut();
+        (*table).sarg_tree = None;
         mdb_close(mdb);
     }
 }

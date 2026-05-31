@@ -34,15 +34,6 @@ static boolean_false_word: &[u8] = b"FALSE";
 /// static const char boolean_true_word[] = "TRUE";
 static boolean_true_word: &[u8] = b"TRUE";
 
-/// static void *reallocf(void *ptr, size_t len)
-unsafe fn reallocf(ptr: *mut c_void, len: usize) -> *mut c_void {
-    let ptr2 = g_realloc(ptr, len);
-    if ptr2.is_null() {
-        g_free(ptr);
-        return std::ptr::null_mut();
-    }
-    ptr2
-}
 
 /// `strcasecmp(s1, s2)` — case-insensitive ASCII equality.
 fn ascii_str_eq_ignore_case(s1: &[u8], s2: &[u8]) -> bool {
@@ -838,16 +829,10 @@ pub unsafe fn mdb_ole_read(
  * Note that this function is not idempotent: It may be called only once per column after each bind.
  */
 /// void *mdb_ole_read_full(MdbHandle *mdb, MdbColumn *col, size_t *size)
-pub unsafe fn mdb_ole_read_full(
-    mdb: &mut MdbHandle,
-    col: &mut MdbColumn,
-    size: *mut usize,
-) -> *mut c_void {
+pub unsafe fn mdb_ole_read_full(mdb: &mut MdbHandle, col: &mut MdbColumn) -> Vec<u8> {
     let mut ole_ptr: [u8; MDB_MEMO_OVERHEAD as usize] = [0; MDB_MEMO_OVERHEAD as usize];
-    let mut result: *mut c_char = g_malloc(OLE_BUFFER_SIZE) as *mut c_char;
-    let mut result_buffer_size: usize = OLE_BUFFER_SIZE;
+    let mut result: Vec<u8> = Vec::new();
     let mut len: usize;
-    let mut pos: usize;
 
     // The bound buffer holds the 12-byte OLE descriptor after fetch; copy it
     // out (mdb_ole_read overwrites the buffer with blob chunks), then loop
@@ -861,30 +846,15 @@ pub unsafe fn mdb_ole_read_full(
         ole_ptr.as_mut_ptr().cast::<c_void>(),
         OLE_BUFFER_SIZE,
     );
-    let buf_ptr = (*col).bound_value.as_ptr();
-    std::ptr::copy_nonoverlapping(buf_ptr, result as *mut u8, len);
-    pos = len;
+    result.extend_from_slice(&col.bound_value[..len]);
     loop {
         len = mdb_ole_read_next(mdb, col, ole_ptr.as_mut_ptr().cast::<c_void>());
         if len == 0 {
             break;
         }
-        if pos + len >= result_buffer_size {
-            result_buffer_size += OLE_BUFFER_SIZE;
-            result = reallocf(result as *mut c_void, result_buffer_size) as *mut c_char;
-            if result.is_null() {
-                eprintln!("Out of memory while reading OLE object");
-                return std::ptr::null_mut();
-            }
-        }
-        let buf_ptr = (*col).bound_value.as_ptr();
-        std::ptr::copy_nonoverlapping(buf_ptr, result.add(pos) as *mut u8, len);
-        pos += len;
+        result.extend_from_slice(&col.bound_value[..len]);
     }
-    if !size.is_null() {
-        *size = pos;
-    }
-    result as *mut c_void
+    result
 }
 
 /// static size_t mdb_copy_ole(MdbHandle *mdb, void *dest, int start, int size)
@@ -990,11 +960,14 @@ unsafe fn mdb_memo_to_string(mdb: &mut MdbHandle, start: i32, size: i32) -> Vec<
     let mut len: usize = 0;
     let bind_size = (*mdb).bind_size;
     let pg_buf: *mut c_void = (*mdb).pg_buf.as_mut_ptr() as *mut c_void;
-    let text: *mut c_char = g_malloc(bind_size) as *mut c_char;
+    // Owned output buffer (was `g_malloc`'d); the raw `text` ptr aliases it and
+    // the buffer drops at function exit — no `g_free`.
+    let mut text_buf = vec![0u8; bind_size];
+    let text: *mut c_char = text_buf.as_mut_ptr() as *mut c_char;
 
     if size < MDB_MEMO_OVERHEAD {
         *text = 0;
-        return take_cstr_to_vec(text);
+        return c_str_bytes(text).to_vec();
     }
 
     /* The 32 bit integer at offset 0 is the length of the memo field
@@ -1012,30 +985,28 @@ unsafe fn mdb_memo_to_string(mdb: &mut MdbHandle, start: i32, size: i32) -> Vec<
             text,
             bind_size,
         );
-        take_cstr_to_vec(text)
+        c_str_bytes(text).to_vec()
     } else if (memo_len & 0x40000000) != 0 {
         /* single-page memo field */
         pg_row = mdb_get_int32(&(*mdb).pg_buf, start + 4) as i32;
         if mdb_find_pg_row(&mut *mdb, pg_row, &mut row_start, &mut len) != 0 {
             *text = 0;
-            return take_cstr_to_vec(text);
+            return c_str_bytes(text).to_vec();
         }
         let src = (*mdb).alt_pg_buf.as_ptr().add(row_start as usize) as *mut c_char;
         mdb_unicode2ascii(mdb, src, len, text, bind_size);
-        take_cstr_to_vec(text)
+        c_str_bytes(text).to_vec()
     } else if (memo_len & 0xff000000) == 0 {
         // assume all flags in MSB
         /* multi-page memo field */
         let mut tmpoff: u32 = 0;
-        let tmp: *mut c_char;
-
-        tmp = g_malloc(memo_len as usize) as *mut c_char;
+        let mut tmp_buf = vec![0u8; memo_len as usize];
+        let tmp: *mut c_char = tmp_buf.as_mut_ptr() as *mut c_char;
         pg_row = mdb_get_int32(&(*mdb).pg_buf, start + 4) as i32;
         loop {
             if mdb_find_pg_row(&mut *mdb, pg_row, &mut row_start, &mut len) != 0 {
-                g_free(tmp as *mut c_void);
                 *text = 0;
-                return take_cstr_to_vec(text);
+                return c_str_bytes(text).to_vec();
             }
             if tmpoff as usize + len - 4 > memo_len as usize {
                 break;
@@ -1062,12 +1033,11 @@ unsafe fn mdb_memo_to_string(mdb: &mut MdbHandle, start: i32, size: i32) -> Vec<
             eprintln!("Warning: incorrect memo length");
         }
         mdb_unicode2ascii(mdb, tmp, tmpoff as usize, text, bind_size);
-        g_free(tmp as *mut c_void);
-        take_cstr_to_vec(text)
+        c_str_bytes(text).to_vec()
     } else {
         eprintln!("Unhandled memo field flags = {:02x}", memo_len >> 24);
         *text = 0;
-        take_cstr_to_vec(text)
+        c_str_bytes(text).to_vec()
     }
 }
 
@@ -1169,14 +1139,15 @@ unsafe fn mdb_date_to_string(
     let mut t: Tm = Tm::default();
     let mdb_ref = &*mdb;
     let bind_size = mdb_ref.bind_size;
-    let text: *mut c_char = g_malloc(bind_size) as *mut c_char;
+    let mut text_buf = vec![0u8; bind_size];
+    let text: *mut c_char = text_buf.as_mut_ptr() as *mut c_char;
     let td: f64 = mdb_get_double(buf, start);
 
     mdb_date_to_tm(td, &mut t);
 
     rust_strftime(text, bind_size, mdb_ref.date_fmt().to_bytes(), &t);
 
-    take_cstr_to_vec(text)
+    nul_terminated_bytes(&text_buf).to_vec()
 }
 
 /// Pure-Rust replacement for the small `strftime` subset the crate uses.
@@ -1321,12 +1292,7 @@ pub unsafe fn mdb_uuid_to_string_fmt(
             b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15
         ),
     };
-    // Allocate via fakeglib so callers can g_free.
-    let n = s.len();
-    let out = g_malloc(n + 1) as *mut c_char;
-    std::ptr::copy_nonoverlapping(s.as_ptr(), out as *mut u8, n);
-    *out.add(n) = 0;
-    take_cstr_to_vec(out)
+    s.into_bytes()
 }
 
 /// char *mdb_col_to_string(MdbHandle *mdb, void *buf, int start, int datatype, int size)
@@ -1337,88 +1303,50 @@ pub unsafe fn mdb_col_to_string(
     datatype: i32,
     size: i32,
 ) -> Vec<u8> {
-    let mut text: *mut c_char = std::ptr::null_mut();
-    let tf: f32;
-    let td: f64;
-
     match datatype {
-        x if x == MDB_BYTE => {
-            // C's "%hhu" formatting: decimal print the byte value.
-            text = rust_string_to_c(&format!("{}", mdb_get_byte(buf, start)));
-        }
+        // C's "%hhu" formatting: decimal print the byte value.
+        x if x == MDB_BYTE => format!("{}", mdb_get_byte(buf, start)).into_bytes(),
+        // C's "%hd" of a signed short — sign-extend the 16-bit read.
         x if x == MDB_INT => {
-            // C's "%hd" of a signed short — sign-extend the 16-bit read.
-            text = rust_string_to_c(&format!(
-                "{}",
-                mdb_get_int16(buf, start) as std::os::raw::c_short
-            ));
+            format!("{}", mdb_get_int16(buf, start) as std::os::raw::c_short).into_bytes()
         }
+        // C's "%d" of a signed int.
         x if x == MDB_LONGINT || x == MDB_COMPLEX => {
-            // C's "%d" of a signed int.
-            text = rust_string_to_c(&format!("{}", mdb_get_int32(buf, start) as i32));
+            format!("{}", mdb_get_int32(buf, start) as i32).into_bytes()
         }
-        x if x == MDB_FLOAT => {
-            // Original C used g_strdup_printf("%.8g", tf). Rust's Display
-            // for f32/f64 produces the shortest round-trippable decimal,
-            // which matches `%g` for the values the tests exercise
-            // (1.5 -> "1.5", 3.25 -> "3.25", etc.). We use `{}` here
-            // intentionally to keep parity with the test expectations.
-            tf = mdb_get_single(buf, start);
-            let s = format!("{}", tf);
-            let n = s.len();
-            text = g_malloc(n + 1) as *mut c_char;
-            std::ptr::copy_nonoverlapping(s.as_ptr(), text as *mut u8, n);
-            *text.add(n) = 0;
-        }
-        x if x == MDB_DOUBLE => {
-            // Same as MDB_FLOAT above (was `%.16lg` in C).
-            td = mdb_get_double(buf, start);
-            let s = format!("{}", td);
-            let n = s.len();
-            text = g_malloc(n + 1) as *mut c_char;
-            std::ptr::copy_nonoverlapping(s.as_ptr(), text as *mut u8, n);
-            *text.add(n) = 0;
-        }
+        // Original C used %.8g/%.16lg; Rust's `{}` gives the shortest
+        // round-trippable decimal, matching the test expectations.
+        x if x == MDB_FLOAT => format!("{}", mdb_get_single(buf, start)).into_bytes(),
+        x if x == MDB_DOUBLE => format!("{}", mdb_get_double(buf, start)).into_bytes(),
         x if x == MDB_BINARY => {
             if size < 0 {
-                return Vec::new();
+                Vec::new()
             } else {
-                text = g_malloc((size + 1) as usize) as *mut c_char;
-                std::ptr::copy_nonoverlapping(
-                    buf.as_ptr().add(start as usize),
-                    text as *mut u8,
-                    size as usize,
-                );
-                *text.add(size as usize) = 0;
+                buf[start as usize..(start + size) as usize].to_vec()
             }
         }
         x if x == MDB_TEXT => {
             if size < 0 {
-                return Vec::new();
+                Vec::new()
             } else {
                 let bind_size = (*mdb).bind_size;
-                text = g_malloc(bind_size) as *mut c_char;
+                let mut tb = vec![0u8; bind_size];
                 mdb_unicode2ascii(
                     mdb,
                     (buf.as_ptr() as *const c_char).add(start as usize),
                     size as usize,
-                    text,
+                    tb.as_mut_ptr() as *mut c_char,
                     bind_size,
                 );
+                nul_terminated_bytes(&tb).to_vec()
             }
         }
         x if x == MDB_DATETIME => {
-            return mdb_date_to_string(mdb, (*mdb).date_fmt().as_ptr(), buf, start);
+            mdb_date_to_string(mdb, (*mdb).date_fmt().as_ptr(), buf, start)
         }
-        x if x == MDB_MEMO => {
-            return mdb_memo_to_string(mdb, start, size);
-        }
-        x if x == MDB_MONEY => {
-            return mdb_money_to_string(&*mdb, start);
-        }
-        x if x == MDB_REPID => {
-            return mdb_uuid_to_string_fmt(buf, start, (*mdb).repid_fmt);
-        }
+        x if x == MDB_MEMO => mdb_memo_to_string(mdb, start, size),
+        x if x == MDB_MONEY => mdb_money_to_string(&*mdb, start),
+        x if x == MDB_REPID => mdb_uuid_to_string_fmt(buf, start, (*mdb).repid_fmt),
         _ => {
             /* shouldn't happen.  bools are handled specially
              ** by mdb_xfer_bound_bool() */
@@ -1426,34 +1354,11 @@ pub unsafe fn mdb_col_to_string(
                 "Warning: mdb_col_to_string called on unsupported data type {}.",
                 datatype
             );
-            return Vec::new();
+            Vec::new()
         }
     }
-    take_cstr_to_vec(text)
 }
 
-/// Take ownership of a C string allocated by `g_malloc`, return it as an owned
-/// Rust `String`, and free the original buffer. Returns an empty `String` for
-/// a null pointer. Lossy UTF-8 conversion (textual formatters).
-pub(crate) unsafe fn take_cstr_to_string(p: *mut c_char) -> String {
-    if p.is_null() {
-        return String::new();
-    }
-    let s = String::from_utf8_lossy(c_str_bytes(p)).into_owned();
-    g_free(p as *mut c_void);
-    s
-}
-
-/// Take ownership of a `g_malloc`'d C string, return its bytes (no trailing
-/// NUL) as an owned `Vec<u8>`, and free the original. Null → empty vec.
-pub(crate) unsafe fn take_cstr_to_vec(p: *mut c_char) -> Vec<u8> {
-    if p.is_null() {
-        return Vec::new();
-    }
-    let v = c_str_bytes(p).to_vec();
-    g_free(p as *mut c_void);
-    v
-}
 
 /// Like `mdb_col_to_string`, but returns the formatted text as an owned Rust
 /// `String`. No `g_free` needed.

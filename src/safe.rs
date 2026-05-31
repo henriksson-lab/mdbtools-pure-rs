@@ -18,7 +18,7 @@
 //!
 //! There is also a small [`Sql`] wrapper over the SQL engine (`MdbSQL`).
 
-use std::ffi::{CStr, CString};
+use std::ffi::CString;
 use std::io;
 use std::iter::FusedIterator;
 use std::marker::PhantomData;

@@ -235,7 +235,7 @@ fn test_sarg_filter_country_germany() {
         node.col =
             (0..(*table).num_cols as usize).find(|&i| (&(*table).columns)[i].name_str() == "Country");
         node.value = MdbValue::Text(germany.to_vec());
-        (*table).sarg_tree = &mut node;
+        (*table).sarg_tree = Some(std::ptr::NonNull::from(&mut node));
 
         mdb_rewind_table(&mut *table);
 
@@ -271,7 +271,7 @@ fn test_sarg_filter_country_germany() {
         );
 
         // sanity: clear sarg_tree before closing (node is stack-local)
-        (*table).sarg_tree = std::ptr::null_mut();
+        (*table).sarg_tree = None;
 
         mdb_close(mdb);
     }

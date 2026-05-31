@@ -3,16 +3,15 @@
 //! Interactive SQL shell / batch SQL runner. Reads SQL from stdin (or a file
 //! via `-i`), executing on a line equal to `go` or on a `;` terminator.
 
-use std::ffi::CString;
 use std::fs::File;
 use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
-use std::os::raw::{c_char, c_void};
+use std::os::raw::c_void;
 
 use crate::libmdb::fakeglib::*;
 use crate::libmdb::stats::*;
 use crate::mdbtools::*;
 use crate::sql::mdbsql::*;
-use crate::tools::util::{cstr_bytes, cstr_len, cstring_ptr_or_null};
+use crate::tools::util::{cstr_bytes, cstr_len};
 
 /// MDB_FULL_VERSION "@PACKAGE@ v@VERSION@"
 const MDB_FULL_VERSION: &str = "mdbtools v1.0.1";
@@ -212,7 +211,7 @@ unsafe fn run_query(
     out: &mut dyn Write,
     sql: *mut MdbSQL,
     mybuf: &[u8],
-    delimiter: *mut c_char,
+    delimiter: Option<&[u8]>,
     options: &SqlOutputOptions,
 ) {
     let table: *mut MdbTableDef;
@@ -225,8 +224,8 @@ unsafe fn run_query(
             };
             table = cur_table;
             let table_ref: &MdbTableDef = &*table;
-            if !table_ref.sarg_tree.is_null() {
-                mdb_sql_dump_node(&mut *table_ref.sarg_tree, 0);
+            if let Some(mut node) = table_ref.sarg_tree {
+                mdb_sql_dump_node(node.as_mut(), 0);
             }
             let name = table_ref.name_str();
             if table_ref.strategy == MdbStrategy::MDB_TABLE_SCAN {
@@ -298,14 +297,13 @@ unsafe fn sql_bound_values<'a>(sql: &'a MdbSQL) -> impl Iterator<Item = &'a [u8]
 unsafe fn dump_results(
     out: &mut dyn Write,
     sql: *mut MdbSQL,
-    delimiter: *mut c_char,
+    delimiter: Option<&[u8]>,
     options: &SqlOutputOptions,
 ) {
     // delim text bytes (default "\t").
-    let delim_bytes: Vec<u8> = if !delimiter.is_null() {
-        cstr_bytes(delimiter).to_vec()
-    } else {
-        b"\t".to_vec()
+    let delim_bytes: Vec<u8> = match delimiter {
+        Some(d) => d.to_vec(),
+        None => b"\t".to_vec(),
     };
     let columns = sql_columns(&*sql);
     let Some(cur_table) = (*sql).cur_table.map(std::ptr::NonNull::as_ptr) else {
@@ -484,19 +482,11 @@ pub fn run(args: Args) -> i32 {
         let mut in_from_colon_r: i32 = 0;
 
         // -d delimiter
-        let delimiter_cs = args
-            .delim
-            .as_ref()
-            .map(|d| CString::new(d.as_str()).unwrap());
-        let delimiter = cstring_ptr_or_null(&delimiter_cs);
+        let delimiter: Option<&[u8]> = args.delim.as_deref().map(str::as_bytes);
 
         // The original counts argc (program name + optional file). With clap the
         // program name is dropped, so argc == 1 + (file present as i32).
-        let file_cs = args
-            .file
-            .as_ref()
-            .map(|f| CString::new(f.as_str()).unwrap());
-        let argc: i32 = file_cs.is_some() as i32 + 1;
+        let argc: i32 = args.file.is_some() as i32 + 1;
 
         if args.version {
             if argc > 1 {
@@ -556,7 +546,7 @@ pub fn run(args: Args) -> i32 {
         // initialize the SQL engine
         sql = mdb_sql_init();
         if argc == 2 {
-            mdb_sql_open(&mut *sql, file_cs.as_ref().unwrap().to_bytes());
+            mdb_sql_open(&mut *sql, args.file.as_ref().unwrap().as_bytes());
         }
 
         /* give the buffer an initial size */
@@ -673,8 +663,6 @@ pub fn run(args: Args) -> i32 {
         if let OutputSink::File(ref mut f) = out_sink {
             let _ = f.flush();
         }
-
-        let _ = delimiter; // backing CString owns storage
 
         // Silence unused (interactive_stdin always touched; may be unread if
         // input was piped and never returned to interactive mode).

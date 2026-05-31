@@ -1,52 +1,14 @@
-use std::ffi::{CStr, CString};
+use std::ffi::CStr;
 use std::io::Write;
 use std::os::raw::{c_char, c_void};
 
 use crate::libmdb::data::{
     mdb_bind_column, mdb_bind_column_by_name, mdb_col_bound_len, mdb_col_bound_ptr,
 };
-use crate::libmdb::fakeglib::{c_str_bytes, c_str_bytes_with_nul, g_free, g_strfreev};
+use crate::libmdb::fakeglib::{c_str_bytes, c_str_bytes_with_nul};
 use crate::libmdb::table::mdb_column;
 use crate::mdbtools::{MdbColumn, MdbTableDef};
 use crate::safe::Column;
-
-pub(super) struct GPtr<T>(*mut T);
-
-impl<T> GPtr<T> {
-    pub(super) unsafe fn from_raw(ptr: *mut T) -> Self {
-        Self(ptr)
-    }
-
-    pub(super) fn as_ptr(&self) -> *mut T {
-        self.0
-    }
-}
-
-impl<T> Drop for GPtr<T> {
-    fn drop(&mut self) {
-        unsafe { g_free(self.0.cast::<c_void>()) };
-    }
-}
-
-pub(super) struct GStrv(*mut *mut c_char);
-
-impl GStrv {
-    pub(super) unsafe fn from_raw(ptr: *mut *mut c_char) -> Self {
-        Self(ptr)
-    }
-
-    pub(super) unsafe fn get(&self, idx: usize) -> *mut c_char {
-        *self.0.add(idx)
-    }
-}
-
-impl Drop for GStrv {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe { g_strfreev(self.0) };
-        }
-    }
-}
 
 /// View over each column's owned output buffer. Binding a column makes it
 /// allocate its own `bind_size` buffer (filled on each fetch); this helper just
@@ -104,15 +66,18 @@ impl BindBuffers {
 
 pub(super) struct OutputColumn {
     raw: *mut crate::mdbtools::MdbColumn,
-    name: CString,
+    /// Owned, NUL-terminated column name, for handing a C pointer to raw calls.
+    name: Vec<u8>,
     col_type: i32,
 }
 
 impl OutputColumn {
     pub(super) fn from_column(col: &Column<'_>) -> Self {
+        let mut name = col.name().as_bytes().to_vec();
+        name.push(0);
         Self {
             raw: col.as_raw(),
-            name: CString::new(col.name()).unwrap(),
+            name,
             col_type: col.col_type(),
         }
     }
@@ -122,7 +87,7 @@ impl OutputColumn {
     }
 
     pub(super) fn name_ptr(&self) -> *mut c_char {
-        self.name.as_ptr().cast_mut()
+        self.name.as_ptr().cast::<c_char>().cast_mut()
     }
 
     pub(super) fn col_type(&self) -> i32 {
@@ -138,15 +103,15 @@ impl OutputColumn {
 ///    the current row's value.
 pub(super) struct RawBuffer {
     data: Box<[u8]>,
-    /// When non-null, this buffer aliases a bound column's owned storage.
-    col: *mut MdbColumn,
+    /// When `Some`, this buffer aliases a bound column's owned storage.
+    col: Option<std::ptr::NonNull<MdbColumn>>,
 }
 
 impl RawBuffer {
     pub(super) fn new(size: usize) -> Self {
         Self {
             data: vec![0; size].into_boxed_slice(),
-            col: std::ptr::null_mut(),
+            col: None,
         }
     }
 
@@ -164,9 +129,9 @@ impl RawBuffer {
 
     unsafe fn capture(&mut self, table: *mut MdbTableDef, ret: i32) -> i32 {
         self.col = if ret >= 1 {
-            mdb_column(&(*table).columns, (ret - 1) as usize)
+            std::ptr::NonNull::new(mdb_column(&(*table).columns, (ret - 1) as usize))
         } else {
-            std::ptr::null_mut()
+            None
         };
         ret
     }
@@ -204,27 +169,24 @@ impl RawBuffer {
     }
 
     pub(super) fn as_bytes(&self) -> &[u8] {
-        if self.col.is_null() {
-            &self.data
-        } else {
-            unsafe { &(*self.col).bound_value }
+        match self.col {
+            None => &self.data,
+            Some(col) => unsafe { &col.as_ref().bound_value },
         }
     }
 
     pub(super) fn as_mut_bytes(&mut self) -> &mut [u8] {
-        if self.col.is_null() {
-            &mut self.data
-        } else {
-            unsafe { &mut (*self.col).bound_value }
+        match self.col {
+            None => &mut self.data,
+            Some(mut col) => unsafe { &mut col.as_mut().bound_value },
         }
     }
 
     /// Number of value bytes the most recent fetch wrote into a bound column.
     pub(super) fn bound_len(&self) -> i32 {
-        if self.col.is_null() {
-            0
-        } else {
-            unsafe { mdb_col_bound_len(&*self.col) }
+        match self.col {
+            None => 0,
+            Some(col) => unsafe { mdb_col_bound_len(col.as_ref()) },
         }
     }
 
@@ -235,9 +197,9 @@ impl RawBuffer {
         let n = bytes.len().min(buf.len().saturating_sub(1));
         buf[..n].copy_from_slice(&bytes[..n]);
         buf[n] = 0;
-        if !self.col.is_null() {
+        if let Some(mut col) = self.col {
             unsafe {
-                (*self.col).bound_len = n as i32;
+                col.as_mut().bound_len = n as i32;
             }
         }
     }
@@ -247,10 +209,13 @@ impl RawBuffer {
     }
 }
 
-pub(super) fn cstring_ptr_or_null(value: &Option<CString>) -> *mut c_char {
+/// Pointer to an optional owned, NUL-terminated byte buffer (or NULL). The
+/// caller must ensure each `Vec<u8>` ends in a `0` so the pointer is a valid
+/// C string for the downstream raw call.
+pub(super) fn vec_ptr_or_null(value: &Option<Vec<u8>>) -> *mut c_char {
     value
         .as_ref()
-        .map_or(std::ptr::null_mut(), |s| s.as_ptr().cast_mut())
+        .map_or(std::ptr::null_mut(), |v| v.as_ptr().cast::<c_char>().cast_mut())
 }
 
 pub(super) trait CStrByte: Copy {

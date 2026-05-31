@@ -13,7 +13,6 @@ use crate::libmdb::table::*;
 use crate::libmdb::worktable::*;
 use crate::libmdb::write::*;
 use crate::mdbtools::*;
-use std::ffi::CStr;
 use std::os::raw::{c_char, c_void};
 use std::ptr::NonNull;
 
@@ -142,10 +141,10 @@ pub struct MdbSQL {
 pub struct MdbSQLColumn {
     pub name: Vec<u8>,
     pub disp_size: i32,
-    /// if !NULL then cp parameter to here
-    pub bind_addr: *mut c_void,
+    /// if Some then cp parameter to here (caller-supplied result-binding target)
+    pub bind_addr: Option<NonNull<c_void>>,
     pub bind_type: i32,
-    pub bind_len: *mut i32,
+    pub bind_len: Option<NonNull<i32>>,
     pub bind_max: i32,
 }
 
@@ -528,15 +527,17 @@ pub unsafe fn mdb_sql_dump_node(node: &mut MdbSargNode, level: i32) {
         }
         _ => {}
     }
+    // Take raw child pointers out of the Option<Box> links so we can drop the
+    // shared `&*node` borrow before recursing with a fresh &mut.
     let left = sarg_child_ptr(&n.left);
     let right = sarg_child_ptr(&n.right);
-    if !left.is_null() {
+    if let Some(left) = NonNull::new(left) {
         print!("left  ");
-        mdb_sql_dump_node(&mut *left, mylevel);
+        mdb_sql_dump_node(&mut *left.as_ptr(), mylevel);
     }
-    if !right.is_null() {
+    if let Some(right) = NonNull::new(right) {
         print!("right ");
-        mdb_sql_dump_node(&mut *right, mylevel);
+        mdb_sql_dump_node(&mut *right.as_ptr(), mylevel);
     }
 }
 
@@ -905,9 +906,9 @@ pub fn mdb_sql_add_column_bytes(sql: &mut MdbSQL, column_name: &[u8]) -> i32 {
     sql.columns.push(Box::new(MdbSQLColumn {
         name: column_name.to_vec(),
         disp_size: 0,
-        bind_addr: std::ptr::null_mut(),
+        bind_addr: None,
         bind_type: 0,
-        bind_len: std::ptr::null_mut(),
+        bind_len: None,
         bind_max: 0,
     }));
     sql.num_columns += 1;
@@ -1257,7 +1258,7 @@ unsafe fn mdb_sql_find_colbyname_bytes(
     let t: &MdbTableDef = &*table;
     for i in 0..t.num_cols {
         let col = mdb_column(&t.columns, i as usize);
-        if (*col).name().to_bytes().eq_ignore_ascii_case(name) {
+        if (*col).name_bytes().eq_ignore_ascii_case(name) {
             return NonNull::new(col);
         }
     }
@@ -1412,7 +1413,7 @@ pub unsafe fn mdb_sql_select(sql: &mut MdbSQL) {
             col = mdb_column(&(*table).columns, j as usize);
             if (*sqlcol)
                 .name_bytes()
-                .eq_ignore_ascii_case((*col).name().to_bytes())
+                .eq_ignore_ascii_case((*col).name_bytes())
             {
                 (*sqlcol).disp_size = mdb_col_disp_size(&*col);
                 found = 1;
@@ -1447,10 +1448,7 @@ pub unsafe fn mdb_sql_select(sql: &mut MdbSQL) {
      * move the sarg_tree.
      * XXX - this won't work when we implement joins
      */
-    (*table).sarg_tree = (*sql)
-        .sarg_tree
-        .take()
-        .map_or(std::ptr::null_mut(), |s| s.as_ptr());
+    (*table).sarg_tree = (*sql).sarg_tree.take();
 
     (*sql).cur_table = NonNull::new(table);
     mdb_index_scan_init(&mut *mdb, &mut *table);
@@ -1586,7 +1584,10 @@ pub unsafe fn mdb_sql_dump_results(sql: &mut MdbSQL) {
 /// MdbSQLSarg *mdb_sql_alloc_sarg(void)
 // Declared in mdbsql.h; the parser allocates a zeroed MdbSQLSarg (g_malloc0).
 pub unsafe fn mdb_sql_alloc_sarg() -> *mut MdbSQLSarg {
-    g_new0::<MdbSQLSarg>()
+    Box::into_raw(Box::new(MdbSQLSarg {
+        col_name: std::ptr::null_mut(),
+        sarg: std::ptr::null_mut(),
+    }))
 }
 
 /// int parse_sql(MdbSQL * mdb, const c_char* str)

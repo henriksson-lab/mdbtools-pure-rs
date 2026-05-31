@@ -1,19 +1,22 @@
 //! Translation of `src/odbc/getproperties.c`.
 
-use crate::libmdb::fakeglib::*;
 use crate::odbc::mdbodbc::*;
+use std::ffi::CString;
+
+// NOTE: `ODBCINSTGetProperties` is an exported ODBC driver entry point. The
+// unixODBC installer (libodbcinst) calls it, takes ownership of the linked-list
+// node and help string it produces, and later releases them with libc `free()`.
+// To keep the crate pure-Rust we allocate them through the global Rust
+// allocator (`Box`/`CString`), which on every supported Unix platform forwards
+// to the same `malloc`/`free` the installer uses — the same handoff convention
+// the rest of the crate relies on for its `Box::into_raw` C-API objects.
 
 /// int ODBCINSTGetProperties(HODBCINSTPROPERTY hLastProperty);
 pub unsafe fn ODBCINSTGetProperties(mut hLastProperty: HODBCINSTPROPERTY) -> i32 {
-    (*hLastProperty).pNext = g_new0::<ODBCINSTPROPERTY>();
-    hLastProperty = (*hLastProperty).pNext;
-    // g_malloc0 already zeroes the allocation; mirror the original memset(0)
-    // for clarity.
-    std::ptr::write_bytes(
-        hLastProperty as *mut u8,
-        0,
-        std::mem::size_of::<ODBCINSTPROPERTY>(),
-    );
+    // Zeroed node handed to the caller (mirrors the original calloc + memset).
+    let node: *mut ODBCINSTPROPERTY = Box::into_raw(Box::new(std::mem::zeroed::<ODBCINSTPROPERTY>()));
+    (*hLastProperty).pNext = node;
+    hLastProperty = node;
     (*hLastProperty).nPromptType = ODBCINST_PROMPTTYPE_FILENAME;
 
     // strncpy(szName, "Database", INI_MAX_PROPERTY_NAME);
@@ -29,13 +32,12 @@ pub unsafe fn ODBCINSTGetProperties(mut hLastProperty: HODBCINSTPROPERTY) -> i32
         INI_MAX_PROPERTY_VALUE,
     );
 
-    // strdup(...) — duplicate into a g_malloc'd buffer (matches the libc
-    // strdup contract used here; the original called libc::strdup which the
-    // caller is expected to libc::free, which now maps to g_free via the same
-    // System allocator).
-    (*hLastProperty).pszHelp = strdup_g(
-        b"Filename and Path of MDB file to connect to.\nUse the full path to the database file.",
-    );
+    // strdup(...) — owned C string handed to the caller, which frees it.
+    (*hLastProperty).pszHelp = CString::new(
+        &b"Filename and Path of MDB file to connect to.\nUse the full path to the database file."[..],
+    )
+    .unwrap()
+    .into_raw();
 
     1
 }
@@ -52,16 +54,4 @@ unsafe fn copy_truncated(dst: *mut std::os::raw::c_char, src: &[u8], n: usize) {
     if copy < n {
         std::ptr::write_bytes(dst.add(copy) as *mut u8, 0, n - copy);
     }
-}
-
-/// strdup(s): allocate via g_malloc and copy `s` plus a NUL terminator.
-unsafe fn strdup_g(src: &[u8]) -> *mut std::os::raw::c_char {
-    let len = src.len();
-    let p = g_malloc(len + 1) as *mut u8;
-    if p.is_null() {
-        return std::ptr::null_mut();
-    }
-    std::ptr::copy_nonoverlapping(src.as_ptr(), p, len);
-    *p.add(len) = 0;
-    p as *mut std::os::raw::c_char
 }

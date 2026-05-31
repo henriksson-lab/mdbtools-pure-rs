@@ -7,7 +7,7 @@
 //! hand it is documented inline.
 
 use std::ffi::{CStr, CString};
-use std::os::raw::{c_char, c_int, c_void};
+use std::os::raw::c_int;
 
 use mdbtools::libmdb::data::*;
 use mdbtools::libmdb::fakeglib::*;
@@ -19,13 +19,6 @@ use mdbtools::libmdb::file::{mdb_close, mdb_open};
 fn db_path() -> CString {
     let p = format!("{}/tests/data/nwind.mdb", env!("CARGO_MANIFEST_DIR"));
     CString::new(p).unwrap()
-}
-
-unsafe fn take_string(p: *mut c_char) -> String {
-    assert!(!p.is_null(), "conversion returned NULL");
-    let s = CStr::from_ptr(p).to_string_lossy().into_owned();
-    g_free(p as *mut c_void);
-    s
 }
 
 /// `mdb_col_to_string` now returns owned `Vec<u8>`; render it lossily.

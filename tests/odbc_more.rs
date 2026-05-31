@@ -602,8 +602,8 @@ fn test_odbcinst_getproperties() {
     // THAT new node (name="Database", prompt type FILENAME, help text). It does
     // NOT touch the node the caller passed in. So we pass a zeroed "head" node
     // and read the populated property back out of head.pNext, then free the
-    // malloc'd node + strdup'd help string (mirroring the driver-manager's
-    // ownership of the list).
+    // g_malloc'd node + strdup'd help string via g_free (mirroring the
+    // driver-manager's ownership of the list).
     unsafe {
         let mut head: ODBCINSTPROPERTY = std::mem::zeroed();
 
@@ -641,10 +641,12 @@ fn test_odbcinst_getproperties() {
             "help text should mention the MDB file, got {help:?}"
         );
 
-        // Free what the function allocated.
+        // Reclaim what the function allocated (a `Box`-allocated node + a
+        // `CString::into_raw`'d help string); in production unixODBC frees
+        // these with libc free(), which shares the allocator on Unix.
         if !(*prop).pszHelp.is_null() {
-            libc::free((*prop).pszHelp as *mut libc::c_void);
+            drop(std::ffi::CString::from_raw((*prop).pszHelp));
         }
-        libc::free(prop as *mut libc::c_void);
+        drop(Box::from_raw(prop));
     }
 }

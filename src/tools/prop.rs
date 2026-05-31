@@ -6,7 +6,6 @@
 //! `src/util/mdb-prop.rs`).
 //! Positionals: `<database> <object name> [<prop col>]` (propcol default "LvProp").
 
-use std::ffi::CStr;
 use std::os::raw::{c_char, c_void};
 
 use crate::libmdb::data::*;
@@ -14,7 +13,7 @@ use crate::libmdb::fakeglib::{c_str_bytes, c_str_bytes_with_nul};
 use crate::libmdb::props::*;
 use crate::mdbtools::*;
 use crate::safe::Db;
-use crate::tools::util::{GPtr, RawBuffer};
+use crate::tools::util::RawBuffer;
 
 /// `#define MDB_FULL_VERSION "@PACKAGE@ v@VERSION@"` -> "mdbtools v1.0.1"
 const MDB_FULL_VERSION: &str = "mdbtools v1.0.1";
@@ -57,7 +56,7 @@ pub fn run(args: Args) -> i32 {
             return 1;
         }
 
-        let object_name = std::ffi::CString::new(args.args[1].as_str()).unwrap();
+        let object_name: &[u8] = args.args[1].as_bytes();
         let prop_col_name = if argc < 4 {
             std::ffi::CString::new("LvProp").unwrap()
         } else {
@@ -99,17 +98,17 @@ pub fn run(args: Args) -> i32 {
 
         let mut found = 0;
         while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
-            if c_str_bytes(name.as_c_char()) == object_name.as_c_str().to_bytes() {
+            if c_str_bytes(name.as_c_char()) == object_name {
                 found = 1;
                 break;
             }
         }
 
         if found != 0 {
-            let mut size: usize = 0;
-            let kkd = GPtr::from_raw(mdb_ole_read_full(&mut *mdb, &mut *prop_col, &mut size));
+            let kkd = mdb_ole_read_full(&mut *mdb, &mut *prop_col);
+            let size = kkd.len();
             if size != 0 {
-                dump_kkd(&mut *mdb, std::slice::from_raw_parts(kkd.as_ptr() as *const u8, size), size);
+                dump_kkd(&mut *mdb, &kkd, size);
             } else {
                 println!("No properties.");
             }
