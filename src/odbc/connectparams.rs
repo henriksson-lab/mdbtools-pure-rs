@@ -350,7 +350,7 @@ pub unsafe fn ExtractDSN(
      * (max 2 parts) and used only the first part; replicate by taking the
      * substring up to the first ';' (or the whole string) as an owned CString.
      */
-    let first = first_component(q);
+    let first = first_component(c_str_bytes(q));
     (*params).dsnName = Some(first);
     (*params)
         .dsnName
@@ -358,10 +358,9 @@ pub unsafe fn ExtractDSN(
         .and_then(|c| NonNull::new(c.as_ptr() as *mut c_char))
 }
 
-/// Return the prefix of the NUL-terminated `q` up to (but not including) the
+/// Return the prefix of `bytes` up to (but not including) the
 /// first ';' as an owned `CString`. Mirrors `g_strsplit(q, ";", 2)[0]`.
-unsafe fn first_component(q: *const c_char) -> std::ffi::CString {
-    let bytes = c_str_bytes(q);
+fn first_component(bytes: &[u8]) -> std::ffi::CString {
     let end = bytes.iter().position(|&b| b == b';').unwrap_or(bytes.len());
     std::ffi::CString::new(&bytes[..end]).unwrap()
 }
@@ -398,7 +397,7 @@ pub unsafe fn ExtractDBQ(
     /*
      * Save it as a string in the params object (first ';'-delimited component).
      */
-    let first = first_component(q);
+    let first = first_component(c_str_bytes(q));
     (*params).dsnName = Some(first);
     (*params)
         .dsnName

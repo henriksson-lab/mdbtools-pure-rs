@@ -27,14 +27,13 @@ fn copy_cstr_bounded(dst: &mut [u8], src: &[u8]) {
 /// void mdb_fill_temp_col(MdbColumn *tcol, char *col_name, int col_size, int col_type, int is_fixed)
 pub unsafe fn mdb_fill_temp_col(
     tcol: &mut MdbColumn,
-    col_name: *mut c_char,
+    col_name: &[u8],
     col_size: i32,
     col_type: i32,
     is_fixed: bool,
 ) {
     *tcol = MdbColumn::default();
-    let src_bytes = c_str_bytes(col_name);
-    copy_cstr_bounded(&mut tcol.name, src_bytes);
+    copy_cstr_bounded(&mut tcol.name, col_name);
     tcol.col_type = col_type;
     if (col_type == MDB_TEXT) || (col_type == MDB_MEMO) {
         tcol.col_size = col_size;

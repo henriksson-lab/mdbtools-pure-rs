@@ -93,8 +93,8 @@ fn r_snprintf_raw_bytes(dst: *mut c_char, size: usize, src: &[u8]) -> i32 {
     src.len() as i32
 }
 
-unsafe fn bytes_eq_cstr_ignore_ascii_case(bytes: &[u8], cstr: *const c_char) -> bool {
-    bytes.eq_ignore_ascii_case(c_str_bytes(cstr))
+fn bytes_eq_cstr_ignore_ascii_case(bytes: &[u8], other: &[u8]) -> bool {
+    bytes.eq_ignore_ascii_case(other)
 }
 
 /// FFI-boundary shim: invoke `r_snprintf_s_bytes` with a raw `(dst, size, src)`
@@ -484,11 +484,11 @@ fn write_last_error(buf: &mut [c_char; 256], msg: &str) {
 }
 
 /// static SQLRETURN do_connect (SQLHDBC hdbc, char *database);
-unsafe fn do_connect(hdbc: SQLHDBC, database: *mut c_char) -> SQLRETURN {
+unsafe fn do_connect(hdbc: SQLHDBC, database: &[u8]) -> SQLRETURN {
     let dbc: &_hdbc = &*(hdbc as *mut _hdbc);
     let sqlconn = dbc.sqlconn;
 
-    if let Some(mdb) = mdb_sql_open(&mut *sqlconn, c_str_bytes(database)) {
+    if let Some(mdb) = mdb_sql_open(&mut *sqlconn, database) {
         let mdb = mdb.as_ptr();
         // ODBC requires ISO format dates, see
         // https://docs.microsoft.com/en-us/sql/relational-databases/native-client-odbc-date-time/datetime-data-type-conversions-odbc?view=sql-server-ver15
@@ -607,10 +607,10 @@ pub unsafe fn SQLDriverConnect(
             );
             return SQL_ERROR;
         };
-        return do_connect(hdbc, database.as_ptr());
+        return do_connect(hdbc, c_str_bytes(database.as_ptr()));
     }
     if let Some(database) = ExtractDBQ(params, szConnStrIn as *const c_char) {
-        return do_connect(hdbc, database.as_ptr());
+        return do_connect(hdbc, c_str_bytes(database.as_ptr()));
     }
     let s = String::from_utf8_lossy(c_str_bytes(szConnStrIn as *const c_char));
     log_handle_error(
@@ -1064,7 +1064,7 @@ pub unsafe fn SQLConnect(
         return SQL_ERROR;
     };
 
-    do_connect(hdbc, database.as_ptr())
+    do_connect(hdbc, c_str_bytes(database.as_ptr()))
 }
 
 /// SQLRETURN SQL_API SQLDescribeCol(SQLHSTMT hstmt, SQLUSMALLINT icol, SQLCHAR *szColName, SQLSMALLINT cbColNameMax, SQLSMALLINT *pcbColName, SQLSMALLINT *pfSqlType, SQLULEN *pcbColDef, SQLSMALLINT *pibScale, SQLSMALLINT *pfNullable);
@@ -1096,7 +1096,7 @@ pub unsafe fn SQLDescribeCol(
     let mut i: i32 = 0;
     while (i as u32) < table_ref.num_cols {
         col = mdb_column(&table_ref.columns, i as usize);
-        if bytes_eq_cstr_ignore_ascii_case(sqlcol.name_bytes(), (*col).name().as_ptr()) {
+        if bytes_eq_cstr_ignore_ascii_case(sqlcol.name_bytes(), (*col).name_bytes()) {
             break;
         }
         i += 1;
@@ -1183,7 +1183,7 @@ pub unsafe fn SQLColAttributes(
     let mut i: i32 = 0;
     while (i as u32) < table_ref.num_cols {
         col = mdb_column(&table_ref.columns, i as usize);
-        if bytes_eq_cstr_ignore_ascii_case(sqlcol.name_bytes(), (*col).name().as_ptr()) {
+        if bytes_eq_cstr_ignore_ascii_case(sqlcol.name_bytes(), (*col).name_bytes()) {
             break;
         }
         i += 1;
@@ -1632,7 +1632,7 @@ pub unsafe fn SQLColumns(
         &mut *sql,
         &mut *ttable,
         0,
-        c"TABLE_CAT".as_ptr() as *mut c_char,
+        b"TABLE_CAT",
         MDB_TEXT,
         128,
         false,
@@ -1641,7 +1641,7 @@ pub unsafe fn SQLColumns(
         &mut *sql,
         &mut *ttable,
         1,
-        c"TABLE_SCHEM".as_ptr() as *mut c_char,
+        b"TABLE_SCHEM",
         MDB_TEXT,
         128,
         false,
@@ -1650,7 +1650,7 @@ pub unsafe fn SQLColumns(
         &mut *sql,
         &mut *ttable,
         2,
-        c"TABLE_NAME".as_ptr() as *mut c_char,
+        b"TABLE_NAME",
         MDB_TEXT,
         128,
         false,
@@ -1659,7 +1659,7 @@ pub unsafe fn SQLColumns(
         &mut *sql,
         &mut *ttable,
         3,
-        c"COLUMN_NAME".as_ptr() as *mut c_char,
+        b"COLUMN_NAME",
         MDB_TEXT,
         128,
         false,
@@ -1668,7 +1668,7 @@ pub unsafe fn SQLColumns(
         &mut *sql,
         &mut *ttable,
         4,
-        c"DATA_TYPE".as_ptr() as *mut c_char,
+        b"DATA_TYPE",
         MDB_INT,
         0,
         true,
@@ -1677,7 +1677,7 @@ pub unsafe fn SQLColumns(
         &mut *sql,
         &mut *ttable,
         5,
-        c"TYPE_NAME".as_ptr() as *mut c_char,
+        b"TYPE_NAME",
         MDB_TEXT,
         128,
         false,
@@ -1686,7 +1686,7 @@ pub unsafe fn SQLColumns(
         &mut *sql,
         &mut *ttable,
         6,
-        c"COLUMN_SIZE".as_ptr() as *mut c_char,
+        b"COLUMN_SIZE",
         MDB_LONGINT,
         0,
         true,
@@ -1695,7 +1695,7 @@ pub unsafe fn SQLColumns(
         &mut *sql,
         &mut *ttable,
         7,
-        c"BUFFER_LENGTH".as_ptr() as *mut c_char,
+        b"BUFFER_LENGTH",
         MDB_LONGINT,
         0,
         true,
@@ -1704,7 +1704,7 @@ pub unsafe fn SQLColumns(
         &mut *sql,
         &mut *ttable,
         8,
-        c"DECIMAL_DIGITS".as_ptr() as *mut c_char,
+        b"DECIMAL_DIGITS",
         MDB_INT,
         0,
         true,
@@ -1713,7 +1713,7 @@ pub unsafe fn SQLColumns(
         &mut *sql,
         &mut *ttable,
         9,
-        c"NUM_PREC_RADIX".as_ptr() as *mut c_char,
+        b"NUM_PREC_RADIX",
         MDB_INT,
         0,
         true,
@@ -1722,7 +1722,7 @@ pub unsafe fn SQLColumns(
         &mut *sql,
         &mut *ttable,
         10,
-        c"NULLABLE".as_ptr() as *mut c_char,
+        b"NULLABLE",
         MDB_INT,
         0,
         true,
@@ -1731,7 +1731,7 @@ pub unsafe fn SQLColumns(
         &mut *sql,
         &mut *ttable,
         11,
-        c"REMARKS".as_ptr() as *mut c_char,
+        b"REMARKS",
         MDB_TEXT,
         254,
         false,
@@ -1740,7 +1740,7 @@ pub unsafe fn SQLColumns(
         &mut *sql,
         &mut *ttable,
         12,
-        c"COLUMN_DEF".as_ptr() as *mut c_char,
+        b"COLUMN_DEF",
         MDB_TEXT,
         254,
         false,
@@ -1749,7 +1749,7 @@ pub unsafe fn SQLColumns(
         &mut *sql,
         &mut *ttable,
         13,
-        c"SQL_DATA_TYPE".as_ptr() as *mut c_char,
+        b"SQL_DATA_TYPE",
         MDB_INT,
         0,
         true,
@@ -1758,7 +1758,7 @@ pub unsafe fn SQLColumns(
         &mut *sql,
         &mut *ttable,
         14,
-        c"SQL_DATETIME_SUB".as_ptr() as *mut c_char,
+        b"SQL_DATETIME_SUB",
         MDB_INT,
         0,
         true,
@@ -1767,7 +1767,7 @@ pub unsafe fn SQLColumns(
         &mut *sql,
         &mut *ttable,
         15,
-        c"CHAR_OCTET_LENGTH".as_ptr() as *mut c_char,
+        b"CHAR_OCTET_LENGTH",
         MDB_LONGINT,
         0,
         true,
@@ -1776,7 +1776,7 @@ pub unsafe fn SQLColumns(
         &mut *sql,
         &mut *ttable,
         16,
-        c"ORDINAL_POSITION".as_ptr() as *mut c_char,
+        b"ORDINAL_POSITION",
         MDB_LONGINT,
         0,
         true,
@@ -1785,7 +1785,7 @@ pub unsafe fn SQLColumns(
         &mut *sql,
         &mut *ttable,
         17,
-        c"IS_NULLABLE".as_ptr() as *mut c_char,
+        b"IS_NULLABLE",
         MDB_TEXT,
         254,
         false,
@@ -1931,7 +1931,7 @@ pub unsafe fn SQLGetData(
     let mut i: i32 = 0;
     while (i as u32) < table_ref.num_cols {
         col = mdb_column(&table_ref.columns, i as usize);
-        if bytes_eq_cstr_ignore_ascii_case(sqlcol.name_bytes(), (*col).name().as_ptr()) {
+        if bytes_eq_cstr_ignore_ascii_case(sqlcol.name_bytes(), (*col).name_bytes()) {
             break;
         }
         i += 1;
@@ -2684,7 +2684,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         &mut *sql,
         &mut *ttable,
         0,
-        c"TYPE_NAME".as_ptr() as *mut c_char,
+        b"TYPE_NAME",
         MDB_TEXT,
         30,
         false,
@@ -2693,7 +2693,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         &mut *sql,
         &mut *ttable,
         1,
-        c"DATA_TYPE".as_ptr() as *mut c_char,
+        b"DATA_TYPE",
         MDB_INT,
         0,
         true,
@@ -2702,7 +2702,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         &mut *sql,
         &mut *ttable,
         2,
-        c"COLUMN_SIZE".as_ptr() as *mut c_char,
+        b"COLUMN_SIZE",
         MDB_LONGINT,
         0,
         true,
@@ -2711,7 +2711,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         &mut *sql,
         &mut *ttable,
         3,
-        c"LITERAL_PREFIX".as_ptr() as *mut c_char,
+        b"LITERAL_PREFIX",
         MDB_TEXT,
         30,
         false,
@@ -2720,7 +2720,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         &mut *sql,
         &mut *ttable,
         4,
-        c"LITERAL_SUFFIX".as_ptr() as *mut c_char,
+        b"LITERAL_SUFFIX",
         MDB_TEXT,
         30,
         false,
@@ -2729,7 +2729,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         &mut *sql,
         &mut *ttable,
         5,
-        c"CREATE_PARAMS".as_ptr() as *mut c_char,
+        b"CREATE_PARAMS",
         MDB_TEXT,
         30,
         false,
@@ -2738,7 +2738,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         &mut *sql,
         &mut *ttable,
         6,
-        c"NULLABLE".as_ptr() as *mut c_char,
+        b"NULLABLE",
         MDB_INT,
         0,
         true,
@@ -2747,7 +2747,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         &mut *sql,
         &mut *ttable,
         7,
-        c"CASE_SENSITIVE".as_ptr() as *mut c_char,
+        b"CASE_SENSITIVE",
         MDB_INT,
         0,
         true,
@@ -2756,7 +2756,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         &mut *sql,
         &mut *ttable,
         8,
-        c"SEARCHABLE".as_ptr() as *mut c_char,
+        b"SEARCHABLE",
         MDB_INT,
         0,
         true,
@@ -2765,7 +2765,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         &mut *sql,
         &mut *ttable,
         9,
-        c"UNSIGNED_ATTRIBUTE".as_ptr() as *mut c_char,
+        b"UNSIGNED_ATTRIBUTE",
         MDB_INT,
         0,
         true,
@@ -2774,7 +2774,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         &mut *sql,
         &mut *ttable,
         10,
-        c"FIXED_PREC_SCALE".as_ptr() as *mut c_char,
+        b"FIXED_PREC_SCALE",
         MDB_INT,
         0,
         true,
@@ -2783,7 +2783,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         &mut *sql,
         &mut *ttable,
         11,
-        c"AUTO_UNIQUE_VALUE".as_ptr() as *mut c_char,
+        b"AUTO_UNIQUE_VALUE",
         MDB_INT,
         0,
         true,
@@ -2792,7 +2792,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         &mut *sql,
         &mut *ttable,
         12,
-        c"LOCAL_TYPE_NAME".as_ptr() as *mut c_char,
+        b"LOCAL_TYPE_NAME",
         MDB_TEXT,
         30,
         false,
@@ -2801,7 +2801,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         &mut *sql,
         &mut *ttable,
         13,
-        c"MINIMUM_SCALE".as_ptr() as *mut c_char,
+        b"MINIMUM_SCALE",
         MDB_INT,
         0,
         true,
@@ -2810,7 +2810,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         &mut *sql,
         &mut *ttable,
         14,
-        c"MAXIMUM_SCALE".as_ptr() as *mut c_char,
+        b"MAXIMUM_SCALE",
         MDB_INT,
         0,
         true,
@@ -2819,7 +2819,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         &mut *sql,
         &mut *ttable,
         15,
-        c"SQL_DATA_TYPE".as_ptr() as *mut c_char,
+        b"SQL_DATA_TYPE",
         MDB_INT,
         0,
         true,
@@ -2828,7 +2828,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         &mut *sql,
         &mut *ttable,
         16,
-        c"SQL_DATETIME_SUB".as_ptr() as *mut c_char,
+        b"SQL_DATETIME_SUB",
         MDB_INT,
         0,
         true,
@@ -2837,7 +2837,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         &mut *sql,
         &mut *ttable,
         17,
-        c"NUM_PREC_RADIX".as_ptr() as *mut c_char,
+        b"NUM_PREC_RADIX",
         MDB_INT,
         0,
         true,
@@ -2846,7 +2846,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         &mut *sql,
         &mut *ttable,
         18,
-        c"INTERVAL_PRECISION".as_ptr() as *mut c_char,
+        b"INTERVAL_PRECISION",
         MDB_INT,
         0,
         true,
@@ -3102,7 +3102,7 @@ pub unsafe fn SQLTables(
         &mut *sql,
         &mut *ttable,
         0,
-        c"TABLE_CAT".as_ptr() as *mut c_char,
+        b"TABLE_CAT",
         MDB_TEXT,
         128,
         false,
@@ -3111,7 +3111,7 @@ pub unsafe fn SQLTables(
         &mut *sql,
         &mut *ttable,
         1,
-        c"TABLE_SCHEM".as_ptr() as *mut c_char,
+        b"TABLE_SCHEM",
         MDB_TEXT,
         128,
         false,
@@ -3120,7 +3120,7 @@ pub unsafe fn SQLTables(
         &mut *sql,
         &mut *ttable,
         2,
-        c"TABLE_NAME".as_ptr() as *mut c_char,
+        b"TABLE_NAME",
         MDB_TEXT,
         128,
         false,
@@ -3129,7 +3129,7 @@ pub unsafe fn SQLTables(
         &mut *sql,
         &mut *ttable,
         3,
-        c"TABLE_TYPE".as_ptr() as *mut c_char,
+        b"TABLE_TYPE",
         MDB_TEXT,
         128,
         false,
@@ -3138,7 +3138,7 @@ pub unsafe fn SQLTables(
         &mut *sql,
         &mut *ttable,
         4,
-        c"REMARKS".as_ptr() as *mut c_char,
+        b"REMARKS",
         MDB_TEXT,
         254,
         false,

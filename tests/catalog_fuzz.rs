@@ -215,7 +215,7 @@ fn test_get_catalogentry_by_name() {
         assert!(mdb_read_catalog(&mut *(mdb), MDB_TABLE));
 
         let cust = CString::new("Customers").unwrap();
-        let entry = mdb_get_catalogentry_by_name(&mut *(mdb), cust.as_ptr() as *const c_char)
+        let entry = mdb_get_catalogentry_by_name(&mut *(mdb), cust.as_bytes())
             .expect("Customers not found by name")
             .as_ptr();
         assert_eq!(
@@ -231,7 +231,7 @@ fn test_get_catalogentry_by_name() {
 
         // case-insensitive lookup (g_ascii_strcasecmp).
         let lower = CString::new("customers").unwrap();
-        let entry_lc = mdb_get_catalogentry_by_name(&mut *(mdb), lower.as_ptr() as *const c_char);
+        let entry_lc = mdb_get_catalogentry_by_name(&mut *(mdb), lower.as_bytes());
         let entry_lc = entry_lc.expect("case-insensitive lookup failed").as_ptr();
         assert_eq!(
             entry_lc, entry,
@@ -240,7 +240,7 @@ fn test_get_catalogentry_by_name() {
 
         // bogus name -> NULL.
         let bogus = CString::new("ThisTableDoesNotExist_xyzzy").unwrap();
-        let none = mdb_get_catalogentry_by_name(&mut *(mdb), bogus.as_ptr() as *const c_char);
+        let none = mdb_get_catalogentry_by_name(&mut *(mdb), bogus.as_bytes());
         assert!(none.is_none(), "bogus name should return NULL");
 
         mdb_close(mdb);

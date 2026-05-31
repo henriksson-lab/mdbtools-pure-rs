@@ -54,7 +54,7 @@ unsafe fn cstr_to_str<'a>(p: *const SQLCHAR) -> std::borrow::Cow<'a, str> {
 }
 
 /// static void printStatementError(HSTMT hstmt, char *msg);
-unsafe fn printStatementError(hstmt_: HSTMT, msg: *mut c_char) {
+unsafe fn printStatementError(hstmt_: HSTMT, msg: &str) {
     // param renamed (shadows static `hstmt`)
     let mut szSqlState: [UCHAR; 6] = [0; 6];
     let mut szErrorMsg: [UCHAR; SQL_MAX_MESSAGE_LENGTH] = [0; SQL_MAX_MESSAGE_LENGTH];
@@ -74,7 +74,7 @@ unsafe fn printStatementError(hstmt_: HSTMT, msg: *mut c_char) {
 
     eprintln!(
         "{}\n{}\n{}",
-        String::from_utf8_lossy(c_str_bytes(msg)),
+        msg,
         cstr_to_str(szSqlState.as_ptr()),
         cstr_to_str(szErrorMsg.as_ptr()),
     );
@@ -237,7 +237,7 @@ pub unsafe fn unittest_main(_argc: i32, _argv: *mut *mut c_char) -> i32 {
             );
         }
         if retcode != SQL_NO_DATA_FOUND {
-            printStatementError(hstmt, c"problem with SQLFetch".as_ptr() as *mut c_char);
+            printStatementError(hstmt, "problem with SQLFetch");
             return 1;
         }
     }
@@ -331,7 +331,7 @@ pub unsafe fn unittest_main(_argc: i32, _argv: *mut *mut c_char) -> i32 {
             /* Order Details table might not exist in all test databases */
             printStatementError(
                 hstmt,
-                c"Note: Order Details query failed (table may not exist)".as_ptr() as *mut c_char,
+                "Note: Order Details query failed (table may not exist)",
             );
             println!("Skipping column type test (Order Details table not available)");
         }

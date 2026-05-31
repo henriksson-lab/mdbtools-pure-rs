@@ -425,7 +425,13 @@ pub unsafe fn mdb_read_row(mdb: &mut MdbHandle, table: &mut MdbTableDef, row: u3
     fields = fields_owned.as_mut_ptr();
 
     num_fields = mdb_crack_row(&mut *mdb, &mut *table_ptr, row_start, row_size, fields);
-    if num_fields < 0 || mdb_test_sargs(&mut *mdb, &mut *table_ptr, fields, num_fields) == 0 {
+    if num_fields < 0
+        || mdb_test_sargs(
+            &mut *mdb,
+            &mut *table_ptr,
+            &mut fields_owned[..num_fields as usize],
+        ) == 0
+    {
         return 0;
     }
 

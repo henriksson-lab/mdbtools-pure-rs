@@ -288,7 +288,7 @@ fn test_sargs_and_or_not_trees() {
             let mut tf_t = TextField::new(mdb, cty);
             let mut fields = [tf_c.field(country), tf_t.field(city)];
             (*table).sarg_tree = std::ptr::NonNull::new(tree);
-            let r = mdb_test_sargs(&mut *mdb, &mut *table, fields.as_mut_ptr(), fields.len() as c_int);
+            let r = mdb_test_sargs(&mut *mdb, &mut *table, &mut fields);
             (*table).sarg_tree = None;
             r
         };
@@ -348,7 +348,7 @@ fn test_sargs_and_or_not_trees() {
         let mut tf = TextField::new(mdb, "anything");
         let mut fields = [tf.field(country)];
         assert_eq!(
-            mdb_test_sargs(&mut *mdb, &mut *table, fields.as_mut_ptr(), 1),
+            mdb_test_sargs(&mut *mdb, &mut *table, &mut fields),
             1,
             "no sarg tree => row always passes"
         );

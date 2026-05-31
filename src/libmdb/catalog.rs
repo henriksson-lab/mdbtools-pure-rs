@@ -9,7 +9,7 @@ use crate::libmdb::props::{mdb_free_props, mdb_kkd_to_props};
 use crate::libmdb::table::{mdb_column, mdb_free_tabledef, mdb_read_columns, mdb_read_table};
 use crate::mdbtools::*;
 use std::io::Write;
-use std::os::raw::{c_char, c_void};
+use std::os::raw::c_void;
 use std::ptr;
 use std::ptr::NonNull;
 
@@ -251,12 +251,12 @@ pub unsafe fn mdb_read_catalog(mdb: &mut MdbHandle, objtype: i32) -> bool {
 /// Find a catalog entry by name.
 pub unsafe fn mdb_get_catalogentry_by_name(
     mdb: &mut MdbHandle,
-    name: *const c_char,
+    name: &[u8],
 ) -> Option<NonNull<MdbCatalogEntry>> {
     let mdb_ref = &*mdb;
     for i in 0..mdb_ref.num_catalog {
         let entry = mdb_catalog_entry(&mdb_ref.catalog, i as usize);
-        if ascii_str_eq_ignore_case((*entry).name().to_bytes(), c_str_bytes(name)) {
+        if ascii_str_eq_ignore_case((*entry).name().to_bytes(), name) {
             return NonNull::new(entry);
         }
     }

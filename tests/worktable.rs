@@ -80,7 +80,7 @@ fn test_create_temp_table_and_columns() {
         let mut tcol0: MdbColumn = MdbColumn::default();
         mdb_fill_temp_col(
             &mut tcol0,
-            cname0.as_ptr() as *mut c_char,
+            cname0.as_bytes(),
             30,
             MDB_TEXT,
             false,
@@ -112,7 +112,7 @@ fn test_create_temp_table_and_columns() {
         // mdb_col_fixed_size -> INT == 2 bytes.
         let cname1 = CString::new("id").unwrap();
         let mut tcol1: MdbColumn = MdbColumn::default();
-        mdb_fill_temp_col(&mut tcol1, cname1.as_ptr() as *mut c_char, 0, MDB_INT, true);
+        mdb_fill_temp_col(&mut tcol1, cname1.as_bytes(), 0, MDB_INT, true);
         assert_eq!(tcol1.name_str(), "id");
         assert_eq!(tcol1.col_type, MDB_INT);
         assert_eq!(tcol1.col_size, 2, "INT col_size should be fixed size 2");
@@ -175,12 +175,12 @@ fn test_temp_columns_end_fixed_offsets() {
         // col0: fixed INT (size 2), col1: fixed LONGINT (size 4).
         let a = CString::new("a").unwrap();
         let mut c0: MdbColumn = MdbColumn::default();
-        mdb_fill_temp_col(&mut c0, a.as_ptr() as *mut c_char, 0, MDB_INT, true);
+        mdb_fill_temp_col(&mut c0, a.as_bytes(), 0, MDB_INT, true);
         mdb_temp_table_add_col(&mut *table, &mut c0);
 
         let b = CString::new("b").unwrap();
         let mut c1: MdbColumn = MdbColumn::default();
-        mdb_fill_temp_col(&mut c1, b.as_ptr() as *mut c_char, 0, MDB_LONGINT, true);
+        mdb_fill_temp_col(&mut c1, b.as_bytes(), 0, MDB_LONGINT, true);
         mdb_temp_table_add_col(&mut *table, &mut c1);
 
         assert_eq!((*table).num_cols, 2);

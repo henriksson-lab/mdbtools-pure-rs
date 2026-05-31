@@ -42,11 +42,8 @@ use crate::mdbtools::{
 /// Helper: convert a C-string field (e.g. `[c_char; N]` array) to a borrowed
 /// `&str`. Returns `""` on non-UTF-8.
 #[inline]
-fn cstr_to_str<'a>(p: *const c_char) -> &'a str {
-    if p.is_null() {
-        return "";
-    }
-    unsafe { std::str::from_utf8(c_str_bytes(p)).unwrap_or("") }
+fn cstr_to_str(bytes: &[u8]) -> &str {
+    std::str::from_utf8(bytes).unwrap_or("")
 }
 
 /// Owned catalog metadata detached from the raw MDB handle.
@@ -1179,7 +1176,7 @@ impl<'a> SqlRow<'a> {
         if p.is_null() {
             return Some("");
         }
-        Some(cstr_to_str(p))
+        Some(cstr_to_str(unsafe { c_str_bytes(p) }))
     }
 
     /// Iterate column values.

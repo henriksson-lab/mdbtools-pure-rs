@@ -8,7 +8,6 @@ use crate::libmdb::backend::*;
 use crate::libmdb::fakeglib::*;
 use crate::mdbtools::*;
 use crate::safe::Db;
-use crate::tools::util::vec_ptr_or_null;
 
 /// `#define MDB_FULL_VERSION "@PACKAGE@ v@VERSION@"` -> "mdbtools v1.0.1"
 const MDB_FULL_VERSION: &str = "mdbtools v1.0.1";
@@ -188,31 +187,21 @@ pub fn run(args: Args) -> i32 {
             std::process::exit(1);
         }
 
-        // tabname / namespace as nul-terminated C strings (or NULL).
-        let tabname_c = args.table.as_ref().map(|t| {
-            let mut v = t.as_bytes().to_vec();
-            v.push(0);
-            v
-        });
-        let tabname_ptr = vec_ptr_or_null(&tabname_c);
-        let namespace_c = args.namespace.as_ref().map(|n| {
-            let mut v = n.as_bytes().to_vec();
-            v.push(0);
-            v
-        });
-        let namespace_ptr = vec_ptr_or_null(&namespace_c);
+        // tabname / namespace as optional byte slices (or None).
+        let tabname_bytes = args.table.as_deref().map(str::as_bytes);
+        let namespace_bytes = args.namespace.as_deref().map(str::as_bytes);
 
         let success = {
             let mut out = std::io::stdout().lock();
             mdb_print_schema(
                 &mut *mdb,
                 &mut out,
-                tabname_ptr,
-                namespace_ptr,
+                tabname_bytes,
+                namespace_bytes,
                 export_options.bits(),
             )
         };
-        if !tabname_ptr.is_null() && success == 0 {
+        if tabname_bytes.is_some() && success == 0 {
             let name = args.table.as_deref().unwrap_or("");
             eprintln!("Error: No table named \"{}\" found in the database", name);
         }

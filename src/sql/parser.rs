@@ -40,9 +40,9 @@ use crate::sql::mdbsql::*;
 /// (only used internally for the sarg_list expression parser)
 
 /// Parser state, equivalent to the bison `sql_context` plus the lookahead.
-struct Parser {
+struct Parser<'a> {
     lexer: Lexer,
-    mdb: *mut MdbSQL,
+    mdb: &'a mut MdbSQL,
     /// one-token lookahead
     tok: i32,
     lval: YYSTYPE,
@@ -50,8 +50,8 @@ struct Parser {
     error: bool,
 }
 
-impl Parser {
-    unsafe fn new(mdb: *mut MdbSQL, lexer: Lexer) -> Parser {
+impl<'a> Parser<'a> {
+    unsafe fn new(mdb: &'a mut MdbSQL, lexer: Lexer) -> Parser<'a> {
         let mut p = Parser {
             lexer,
             mdb,

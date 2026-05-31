@@ -666,7 +666,7 @@ fn r_strptime(data: &[u8], format: &[u8], tm: &mut Tm) -> Result<(), ()> {
 /// fields the SQL engine actually consumes (tm_year, tm_mon, tm_mday,
 /// tm_hour, tm_min, tm_sec). Handles the full positive and negative
 /// timestamp range via day-of-epoch arithmetic.
-unsafe fn unix_to_tm(t: i64, tm: *mut Tm) {
+unsafe fn unix_to_tm(t: i64, tm: &mut Tm) {
     let secs_per_day: i64 = 86400;
     let mut days = t.div_euclid(secs_per_day);
     let mut tod = t.rem_euclid(secs_per_day);
@@ -1047,7 +1047,7 @@ pub unsafe fn mdb_sql_listtables(sql: &mut MdbSQL) {
         sql,
         &mut *ttable,
         0,
-        c"Tables".as_ptr() as *mut c_char,
+        b"Tables",
         MDB_TEXT,
         30,
         false,
@@ -1088,7 +1088,7 @@ pub unsafe fn mdb_sql_add_temp_col(
     sql: &mut MdbSQL,
     ttable: &mut MdbTableDef,
     col_num: i32,
-    name: *mut c_char,
+    name: &[u8],
     col_type: i32,
     col_size: i32,
     is_fixed: bool,
@@ -1097,7 +1097,7 @@ pub unsafe fn mdb_sql_add_temp_col(
 
     mdb_fill_temp_col(&mut tcol, name, col_size, col_type, is_fixed);
     mdb_temp_table_add_col(&mut *ttable, &mut tcol);
-    mdb_sql_add_column_bytes(&mut *sql, cstr_bytes(name));
+    mdb_sql_add_column_bytes(&mut *sql, name);
     let sqlcol: &mut MdbSQLColumn = &mut (*sql).columns[col_num as usize];
     sqlcol.disp_size = mdb_col_disp_size(&mut tcol);
 
@@ -1153,7 +1153,7 @@ pub unsafe fn mdb_sql_describe_table(sql: &mut MdbSQL) {
         sql,
         &mut *ttable,
         0,
-        c"Column Name".as_ptr() as *mut c_char,
+        b"Column Name",
         MDB_TEXT,
         30,
         false,
@@ -1162,7 +1162,7 @@ pub unsafe fn mdb_sql_describe_table(sql: &mut MdbSQL) {
         sql,
         &mut *ttable,
         1,
-        c"Type".as_ptr() as *mut c_char,
+        b"Type",
         MDB_TEXT,
         20,
         false,
@@ -1171,7 +1171,7 @@ pub unsafe fn mdb_sql_describe_table(sql: &mut MdbSQL) {
         sql,
         &mut *ttable,
         2,
-        c"Size".as_ptr() as *mut c_char,
+        b"Size",
         MDB_TEXT,
         10,
         false,
@@ -1365,7 +1365,7 @@ pub unsafe fn mdb_sql_select(sql: &mut MdbSQL) {
             sql,
             &mut *ttable,
             0,
-            c"count".as_ptr() as *mut c_char,
+            b"count",
             MDB_TEXT,
             30,
             false,

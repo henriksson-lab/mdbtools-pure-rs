@@ -1439,7 +1439,7 @@ unsafe fn mdb_print_indexes(
     mdb: &mut MdbHandle,
     outfile: &mut dyn Write,
     table: &mut MdbTableDef,
-    dbnamespace: *mut c_char,
+    dbnamespace: Option<&[u8]>,
 ) {
     let backend: i32;
     let mdb: *mut MdbHandle = mdb;
@@ -1467,11 +1467,7 @@ unsafe fn mdb_print_indexes(
 
     let quote_schema_name = (*(*mdb).default_backend_ptr()).quote_schema_name.unwrap();
     let normalise_case = (*(*mdb).default_backend_ptr()).normalise_case.unwrap();
-    let ns: Option<&[u8]> = if dbnamespace.is_null() {
-        None
-    } else {
-        Some(c_str_bytes(dbnamespace))
-    };
+    let ns: Option<&[u8]> = dbnamespace;
     // Re-derive via a raw pointer so this read-only view doesn't hold a borrow
     // of `table` across the `&mut`-taking calls below (e.g. mdb_get_index_name).
     let t = &*(table as *const MdbTableDef);
@@ -1569,8 +1565,8 @@ unsafe fn mdb_print_indexes(
 /// static char *mdb_get_relationships(MdbHandle *mdb, const c_char *dbnamespace, const char* tablename)
 unsafe fn mdb_get_relationships(
     mdb: &mut MdbHandle,
-    dbnamespace: *const c_char,
-    tablename: *const c_char,
+    dbnamespace: Option<&[u8]>,
+    tablename: Option<&[u8]>,
 ) -> Option<Vec<u8>> {
     // Raw pointer to the bound-column links so the `colval` closure does not
     // hold a borrow of `*mdb` across the surrounding mutations.
@@ -1651,17 +1647,13 @@ unsafe fn mdb_get_relationships(
             (*mdb).relationships_table = None;
             return None;
         }
-        if tablename.is_null() || c_str_bytes(colval(1)) == c_str_bytes(tablename) {
+        if tablename.map_or(true, |t| c_str_bytes(colval(1)) == t) {
             break;
         }
     }
 
     let quote_schema_name = (*(*mdb).default_backend_ptr()).quote_schema_name.unwrap();
-    let ns: Option<&[u8]> = if dbnamespace.is_null() {
-        None
-    } else {
-        Some(c_str_bytes(dbnamespace))
-    };
+    let ns: Option<&[u8]> = dbnamespace;
     let quoted_table_1: Vec<u8> = quote_schema_name(ns, c_str_bytes(colval(1)));
     let quoted_table_2: Vec<u8> = quote_schema_name(ns, c_str_bytes(colval(3)));
     grbit = {
@@ -1827,7 +1819,7 @@ unsafe fn generate_table_schema(
     mdb: &mut MdbHandle,
     outfile: &mut dyn Write,
     entry: &mut MdbCatalogEntry,
-    dbnamespace: *mut c_char,
+    dbnamespace: Option<&[u8]>,
     export_options: u32,
 ) {
     let entry_ref = &*(entry as *const MdbCatalogEntry);
@@ -1835,11 +1827,7 @@ unsafe fn generate_table_schema(
     let mut col: *mut MdbColumn;
     let mut quoted_name: Vec<u8>;
     let backend_ptr: *const MdbBackend = (*mdb).default_backend_ptr();
-    let ns: Option<&[u8]> = if dbnamespace.is_null() {
-        None
-    } else {
-        Some(c_str_bytes(dbnamespace))
-    };
+    let ns: Option<&[u8]> = dbnamespace;
 
     let quoted_table_name: Vec<u8> = mdb_normalise_and_replace(
         &mut *mdb,
@@ -2054,12 +2042,14 @@ unsafe fn generate_table_schema(
 pub unsafe fn mdb_print_schema(
     mdb: &mut MdbHandle,
     outfile: &mut dyn Write,
-    tabname: *mut c_char,
-    dbnamespace: *mut c_char,
+    tabname: Option<&[u8]>,
+    dbnamespace: Option<&[u8]>,
     mut export_options: u32,
 ) -> i32 {
     let mut entry: *mut MdbCatalogEntry;
-    let mut success = tabname.is_null() as i32;
+    let mut success = tabname.is_none() as i32;
+    let ns = dbnamespace;
+    let tab = tabname;
     let backend_ptr: *const MdbBackend = (*mdb).default_backend_ptr();
 
     /* clear unsupported options */
@@ -2092,10 +2082,10 @@ pub unsafe fn mdb_print_schema(
         entry = mdb_catalog_entry(&(*mdb).catalog, i as usize);
         let e = &*entry;
         if e.object_type == MDB_TABLE {
-            if (!tabname.is_null() && e.name().to_bytes() == c_str_bytes(tabname))
-                || (tabname.is_null() && mdb_is_user_table(&*entry) != 0)
+            if tab.map_or(false, |t| e.name_bytes() == t)
+                || (tab.is_none() && mdb_is_user_table(&*entry) != 0)
             {
-                generate_table_schema(&mut *mdb, outfile, &mut *entry, dbnamespace, export_options);
+                generate_table_schema(&mut *mdb, outfile, &mut *entry, ns, export_options);
                 success = 1;
             }
         }
@@ -2104,7 +2094,7 @@ pub unsafe fn mdb_print_schema(
 
     if export_options & MDB_SHEXP_RELATIONS as u32 != 0 {
         let _ = outfile.write_all(b"-- CREATE Relationships ...\n");
-        match mdb_get_relationships(mdb, dbnamespace, tabname) {
+        match mdb_get_relationships(mdb, ns, tab) {
             None => {
                 let _ = outfile.write_all(b"-- relationships are not implemented for ");
                 let _ = outfile.write_all(&(*mdb).backend_name);
@@ -2114,7 +2104,7 @@ pub unsafe fn mdb_print_schema(
                 let mut the_relation = Some(first);
                 while let Some(rel) = the_relation {
                     write_cstr(outfile, &rel);
-                    the_relation = mdb_get_relationships(mdb, dbnamespace, tabname);
+                    the_relation = mdb_get_relationships(mdb, ns, tab);
                 }
             }
         }

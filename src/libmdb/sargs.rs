@@ -229,8 +229,8 @@ pub unsafe fn mdb_test_sarg(
 }
 
 /// int mdb_find_field(int col_num, MdbField *fields, int num_fields)
-pub unsafe fn mdb_find_field(col_num: i32, fields: *mut MdbField, num_fields: i32) -> i32 {
-    let fields = std::slice::from_raw_parts(fields, num_fields as usize);
+/// (the `num_fields` count is implied by the slice length)
+pub fn mdb_find_field(col_num: i32, fields: &[MdbField]) -> i32 {
     match fields.iter().position(|f| f.colnum == col_num) {
         Some(i) => i as i32,
         None => -1,
@@ -245,8 +245,7 @@ pub unsafe fn mdb_test_sarg_node(
     mdb: &mut MdbHandle,
     table: &MdbTableDef,
     node: &mut MdbSargNode,
-    fields: *mut MdbField,
-    num_fields: i32,
+    fields: &mut [MdbField],
 ) -> i32 {
     let node_ref = &*node;
     if mdb_is_relational_op(node_ref.op) {
@@ -255,8 +254,8 @@ pub unsafe fn mdb_test_sarg_node(
             return node_ref.value.as_i32();
         };
         let col: &MdbColumn = table.columns[ci].as_ref();
-        let elem = mdb_find_field(col.col_num, fields, num_fields);
-        if mdb_test_sarg(mdb, col, node, &mut *fields.add(elem as usize)) == 0 {
+        let elem = mdb_find_field(col.col_num, fields);
+        if mdb_test_sarg(mdb, col, node, &mut fields[elem as usize]) == 0 {
             return 0;
         }
     } else {
@@ -264,24 +263,24 @@ pub unsafe fn mdb_test_sarg_node(
         match node_ref.op {
             MDB_NOT => {
                 let left = sarg_child_ptr(&node_ref.left);
-                let rc = mdb_test_sarg_node(mdb, table, &mut *left, fields, num_fields);
+                let rc = mdb_test_sarg_node(mdb, table, &mut *left, fields);
                 return (rc == 0) as i32;
             }
             MDB_AND => {
                 let left = sarg_child_ptr(&node_ref.left);
                 let right = sarg_child_ptr(&node_ref.right);
-                if mdb_test_sarg_node(mdb, table, &mut *left, fields, num_fields) == 0 {
+                if mdb_test_sarg_node(mdb, table, &mut *left, fields) == 0 {
                     return 0;
                 }
-                return mdb_test_sarg_node(mdb, table, &mut *right, fields, num_fields);
+                return mdb_test_sarg_node(mdb, table, &mut *right, fields);
             }
             MDB_OR => {
                 let left = sarg_child_ptr(&node_ref.left);
                 let right = sarg_child_ptr(&node_ref.right);
-                if mdb_test_sarg_node(mdb, table, &mut *left, fields, num_fields) != 0 {
+                if mdb_test_sarg_node(mdb, table, &mut *left, fields) != 0 {
                     return 1;
                 }
-                return mdb_test_sarg_node(mdb, table, &mut *right, fields, num_fields);
+                return mdb_test_sarg_node(mdb, table, &mut *right, fields);
             }
             _ => {}
         }
@@ -293,8 +292,7 @@ pub unsafe fn mdb_test_sarg_node(
 pub unsafe fn mdb_test_sargs(
     mdb: &mut MdbHandle,
     table: &mut MdbTableDef,
-    fields: *mut MdbField,
-    num_fields: i32,
+    fields: &mut [MdbField],
 ) -> i32 {
     let table_ref = &*table;
     let mdb: *mut MdbHandle = mdb;
@@ -304,7 +302,7 @@ pub unsafe fn mdb_test_sargs(
         return 1;
     };
 
-    mdb_test_sarg_node(&mut *mdb, &*table, node.as_mut(), fields, num_fields)
+    mdb_test_sarg_node(&mut *mdb, &*table, node.as_mut(), fields)
 }
 
 /// int mdb_add_sarg(MdbColumn *col, MdbSarg *in_sarg)
