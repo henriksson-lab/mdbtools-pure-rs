@@ -5,13 +5,15 @@
 //! read a table's columns -> bind -> fetch rows.
 
 use std::ffi::{CStr, CString};
-use std::os::raw::{c_char, c_int, c_void};
+use std::os::raw::{c_char, c_int};
 
 use mdbtools::libmdb::fakeglib::*;
 use mdbtools::mdbtools::*;
 
 use mdbtools::libmdb::catalog::{mdb_get_objtype_string, mdb_read_catalog};
-use mdbtools::libmdb::data::{mdb_bind_column, mdb_col_to_string, mdb_fetch_row, mdb_rewind_table};
+use mdbtools::libmdb::data::{
+    mdb_bind_column, mdb_col_bound_ptr, mdb_col_to_string, mdb_fetch_row, mdb_rewind_table,
+};
 use mdbtools::libmdb::file::{mdb_close, mdb_open};
 use mdbtools::libmdb::table::{mdb_column, mdb_read_columns, mdb_read_table_by_name};
 
@@ -137,21 +139,11 @@ fn test_fetch_rows() {
 
         mdb_rewind_table(&mut *table);
 
-        // bind a buffer + length per column (mirrors mdb-export)
+        // bind an owned buffer per column (mirrors mdb-export)
         let bind_size = MDB_BIND_SIZE;
-        let mut bufs: Vec<*mut c_char> = Vec::with_capacity(ncols);
-        let mut lens: Vec<c_int> = vec![0; ncols];
         for i in 0..ncols {
-            let buf = libc::malloc(bind_size) as *mut c_char;
-            assert!(!buf.is_null());
-            bufs.push(buf);
             // columns are 1-based in mdb_bind_column
-            mdb_bind_column(
-                &mut *table,
-                (i + 1) as c_int,
-                buf as *mut c_void,
-                &mut lens[i],
-            );
+            mdb_bind_column(&mut *table, (i + 1) as c_int, bind_size);
         }
 
         let mut rows_read = 0;
@@ -159,7 +151,8 @@ fn test_fetch_rows() {
             if rows_read < 3 {
                 let mut fields = Vec::new();
                 for i in 0..ncols {
-                    fields.push(cstr_to_string(bufs[i]));
+                    let col = mdb_column(&(*table).columns, i);
+                    fields.push(cstr_to_string(mdb_col_bound_ptr(&*col)));
                 }
                 eprintln!("row {}: {:?}", rows_read, fields);
             }
@@ -171,9 +164,6 @@ fn test_fetch_rows() {
         eprintln!("fetched {rows_read} rows from Customers");
         assert!(rows_read > 0, "fetched zero rows from Customers");
 
-        for b in bufs {
-            libc::free(b as *mut c_void);
-        }
         mdb_close(mdb);
     }
 }

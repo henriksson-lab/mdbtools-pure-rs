@@ -8,14 +8,16 @@
 //!  - table `props` (lenient: only exercised if present)
 
 use std::ffi::{CStr, CString};
-use std::os::raw::{c_char, c_int, c_void};
+use std::os::raw::c_char;
 
 use mdbtools::libmdb::fakeglib::*;
 use mdbtools::mdbtools::*;
 
 use mdbtools::libmdb::backend::{mdb_print_schema, mdb_set_default_backend};
 use mdbtools::libmdb::catalog::mdb_read_catalog;
-use mdbtools::libmdb::data::{mdb_bind_column, mdb_fetch_row, mdb_ole_read_full, mdb_rewind_table};
+use mdbtools::libmdb::data::{
+    mdb_bind_column, mdb_col_bound_ptr, mdb_fetch_row, mdb_ole_read_full, mdb_rewind_table,
+};
 use mdbtools::libmdb::file::{mdb_close, mdb_open};
 use mdbtools::libmdb::table::{mdb_column, mdb_read_columns, mdb_read_table_by_name};
 
@@ -214,20 +216,10 @@ fn test_ole_and_memo() {
         let notes_idx = notes_idx.expect("Notes column not found");
         let photo_idx = photo_idx.expect("Photo column not found");
 
-        // bind a buffer + length per column
+        // bind each column (each owns an MDB_BIND_SIZE output buffer)
         mdb_rewind_table(&mut *table);
-        let mut bufs: Vec<*mut c_char> = Vec::with_capacity(ncols);
-        let mut lens: Vec<c_int> = vec![0; ncols];
         for i in 0..ncols {
-            let buf = libc::malloc(MDB_BIND_SIZE) as *mut c_char;
-            assert!(!buf.is_null());
-            bufs.push(buf);
-            mdb_bind_column(
-                &mut *table,
-                (i + 1) as c_int,
-                buf as *mut c_void,
-                &mut lens[i],
-            );
+            mdb_bind_column(&mut *table, (i + 1) as i32, MDB_BIND_SIZE);
         }
 
         // fetch the first row
@@ -235,7 +227,7 @@ fn test_ole_and_memo() {
 
         // MEMO: Notes should stringify to non-empty text. The bound buffer for a
         // MEMO holds the decoded text after fetch.
-        let notes = cstr(bufs[notes_idx]);
+        let notes = cstr(mdb_col_bound_ptr(&*col_ptrs[notes_idx]));
         eprintln!(
             "Employees row0 Notes (len {}): {:?}",
             notes.len(),
@@ -248,8 +240,8 @@ fn test_ole_and_memo() {
 
         // OLE: read the full Photo blob via mdb_ole_read_full on the bound column.
         let photo_col = col_ptrs[photo_idx];
-        // mdb_ole_read_full reads from col->bind_ptr; the bound buffer carries the
-        // OLE descriptor after fetch.
+        // mdb_ole_read_full reads the OLE descriptor from the column's own bound
+        // buffer (populated by the fetch above).
         let mut size: usize = 0;
         let blob = mdb_ole_read_full(&mut *mdb, &mut *photo_col, &mut size);
         eprintln!("Employees row0 Photo OLE size = {size}");
@@ -259,9 +251,6 @@ fn test_ole_and_memo() {
         assert!(size > 0, "OLE Photo blob had zero length");
         libc::free(blob);
 
-        for b in bufs {
-            libc::free(b as *mut c_void);
-        }
         mdb_close(mdb);
     }
 }

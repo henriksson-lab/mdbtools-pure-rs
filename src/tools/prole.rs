@@ -52,10 +52,9 @@ pub fn run(args: Args) -> i32 {
 /// void dump_ole(MdbTableDef *table, char *colname, char *sargname)
 unsafe fn dump_ole(table: &mut MdbTableDef, colname: &[u8], sargname: Option<&[u8]>) {
     let mut ole_data = RawBuffer::new(200000);
-    let mut len: i32 = 0;
     let mut sarg = MdbSarg::default();
 
-    ole_data.bind_by_bytes(&mut *table, colname, Some(&mut len));
+    ole_data.bind_by_bytes(&mut *table, colname, None);
 
     if let Some(sargname) = sargname {
         let mut parts = sargname.split(|&b| b == b' ').filter(|p| !p.is_empty());
@@ -76,13 +75,14 @@ unsafe fn dump_ole(table: &mut MdbTableDef, colname: &[u8], sargname: Option<&[u
         }
 
         sarg.op = MDB_EQUAL; /* only support = for now, sorry */
-        cstr_copy(&mut sarg.value.s, sargval);
+        sarg.value = MdbValue::Text(sargval.to_vec());
         mdb_add_sarg_by_name_bytes(&mut *table, sargcol, &mut sarg);
     }
 
     mdb_rewind_table(&mut *table);
     let mut out = std::io::stdout().lock();
     while mdb_fetch_row(&mut *table) != 0 {
+        let len = ole_data.bound_len();
         mdb_buffer_dump(&mut out, std::slice::from_raw_parts(ole_data.as_c_void() as *const u8, len as usize), 0, len as usize);
         let _ = out.write_all(b"---\n");
     }

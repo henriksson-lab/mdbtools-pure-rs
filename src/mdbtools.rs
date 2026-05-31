@@ -273,7 +273,10 @@ pub struct MdbHandle {
     /// Active backend name as owned bytes (set by `mdb_set_default_backend`).
     pub backend_name: Vec<u8>,
     pub relationships_table: *mut MdbTableDef,
-    pub relationships_values: [*mut c_char; 5],
+    /// The 5 bound columns of MSysRelationships, iterated by
+    /// `mdb_get_relationships`. Each column owns its output buffer (read via
+    /// `mdb_col_bound_*`); these are just non-owning pointers into the table.
+    pub relationships_cols: [*mut MdbColumn; 5],
     pub stats: Option<MdbStatistics>,
     /// Registered SQL backends by name. Owned `Box<MdbBackend>` values (RAII).
     pub backends: HashMap<Vec<u8>, Box<MdbBackend>>,
@@ -306,7 +309,7 @@ impl Default for MdbHandle {
             default_backend: std::ptr::null_mut(),
             backend_name: Vec::new(),
             relationships_table: std::ptr::null_mut(),
-            relationships_values: [std::ptr::null_mut(); 5],
+            relationships_cols: [std::ptr::null_mut(); 5],
             stats: None,
             backends: HashMap::new(),
             iconv_in: None,
@@ -376,16 +379,137 @@ impl Default for MdbProperties {
     }
 }
 
-#[derive(Clone, Copy)]
-pub union MdbAny {
-    pub i: i32,
-    pub d: f64,
-    pub s: [u8; 256],
+/// A typed Access value. Replaces the old `MdbAny` C union (`i`/`d`/`s`) and,
+/// progressively, the `*mut c_void` byte buffers throughout the value pipeline.
+/// No UTF-8 assumption — textual data is raw codepage bytes.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum MdbValue {
+    #[default]
+    Null,
+    Bool(bool),
+    Int(i32),
+    Double(f64),
+    Money(i64),
+    /// JET date serial (days since 1899-12-30, fractional = time of day).
+    DateTime(f64),
+    Text(Vec<u8>),
+    Binary(Vec<u8>),
+    Memo(Vec<u8>),
+    Repid([u8; 16]),
+    /// Decimal stored as its rendered digit bytes.
+    Numeric(Vec<u8>),
 }
 
-impl Default for MdbAny {
-    fn default() -> Self {
-        Self { i: 0 }
+impl MdbValue {
+    /// Integer view (for `INT`-ish comparisons): `Double` truncates, `Bool`
+    /// maps to 0/1, everything else is 0.
+    pub fn as_i32(&self) -> i32 {
+        match self {
+            MdbValue::Int(i) => *i,
+            MdbValue::Double(d) | MdbValue::DateTime(d) => *d as i32,
+            MdbValue::Bool(b) => *b as i32,
+            MdbValue::Money(m) => *m as i32,
+            _ => 0,
+        }
+    }
+    /// Float view (for `FLOAT`/`DOUBLE`/`DATETIME` comparisons).
+    pub fn as_f64(&self) -> f64 {
+        match self {
+            MdbValue::Double(d) | MdbValue::DateTime(d) => *d,
+            MdbValue::Int(i) => *i as f64,
+            MdbValue::Money(m) => *m as f64,
+            _ => 0.0,
+        }
+    }
+    /// Raw byte view of a textual/binary value (empty for non-byte variants).
+    pub fn as_bytes(&self) -> &[u8] {
+        match self {
+            MdbValue::Text(v) | MdbValue::Binary(v) | MdbValue::Memo(v) | MdbValue::Numeric(v) => v,
+            MdbValue::Repid(b) => b,
+            _ => &[],
+        }
+    }
+    /// True when this value was parsed as an integer literal (the old
+    /// `val_type == MDB_INT` check used by the DATETIME sarg coercion).
+    pub fn is_int(&self) -> bool {
+        matches!(self, MdbValue::Int(_))
+    }
+
+    /// True when a value is actually present (the old `!field.value.is_null()`
+    /// pointer test used by the temp-table pack path).
+    pub fn is_set(&self) -> bool {
+        !matches!(self, MdbValue::Null)
+    }
+
+    /// Decode the raw on-disk field bytes of a column of `col_type` into a
+    /// typed value. This is the single source of truth for cracking a row
+    /// field — `mdb_crack_row` and the index-key path both call it, so the
+    /// numeric reads here mirror the old `mdb_test_sarg` byte interpretation
+    /// exactly (little-endian, matching `mdb_get_int16`/`int32`/`single`/
+    /// `double`). Textual/blob types keep their raw codepage bytes (no UTF-8
+    /// assumption); MEMO/OLE in-row bytes are the LVAL reference, read lazily
+    /// by the consumer.
+    pub fn decode(col_type: i32, bytes: &[u8]) -> MdbValue {
+        let b = |i: usize| -> u32 { bytes.get(i).copied().unwrap_or(0) as u32 };
+        match col_type {
+            MDB_BOOL => MdbValue::Null, // truth lives in the null bitmask
+            MDB_BYTE => MdbValue::Int(b(0) as i32),
+            MDB_INT => MdbValue::Int((b(0) | (b(1) << 8)) as i32),
+            MDB_LONGINT => MdbValue::Int((b(0) | (b(1) << 8) | (b(2) << 16) | (b(3) << 24)) as i32),
+            MDB_FLOAT => {
+                let g = b(0) | (b(1) << 8) | (b(2) << 16) | (b(3) << 24);
+                MdbValue::Double(f32::from_bits(g) as f64)
+            }
+            MDB_DOUBLE | MDB_DATETIME => {
+                let g = (b(0) as u64)
+                    | ((b(1) as u64) << 8)
+                    | ((b(2) as u64) << 16)
+                    | ((b(3) as u64) << 24)
+                    | ((b(4) as u64) << 32)
+                    | ((b(5) as u64) << 40)
+                    | ((b(6) as u64) << 48)
+                    | ((b(7) as u64) << 56);
+                let d = f64::from_bits(g);
+                if col_type == MDB_DATETIME {
+                    MdbValue::DateTime(d)
+                } else {
+                    MdbValue::Double(d)
+                }
+            }
+            MDB_TEXT => MdbValue::Text(bytes.to_vec()),
+            MDB_MEMO => MdbValue::Memo(bytes.to_vec()),
+            // OLE / BINARY / NUMERIC / REPID / MONEY: keep the raw on-disk bytes.
+            _ => MdbValue::Binary(bytes.to_vec()),
+        }
+    }
+
+    /// Encode this value back to its on-disk byte representation for a column
+    /// of `col_type` (inverse of [`MdbValue::decode`], used by
+    /// `mdb_pack_row`). Numeric variants re-encode little-endian at the
+    /// column's natural width; byte-carrying variants pass through verbatim,
+    /// so crack→pack of an unchanged column is byte-exact.
+    pub fn to_disk_bytes(&self, col_type: i32) -> Vec<u8> {
+        match self {
+            MdbValue::Null | MdbValue::Bool(_) => Vec::new(),
+            MdbValue::Int(v) => match col_type {
+                MDB_BYTE => vec![*v as u8],
+                MDB_INT => (*v as u16).to_le_bytes().to_vec(),
+                _ => (*v).to_le_bytes().to_vec(),
+            },
+            MdbValue::Double(d) => {
+                if col_type == MDB_FLOAT {
+                    (*d as f32).to_bits().to_le_bytes().to_vec()
+                } else {
+                    d.to_bits().to_le_bytes().to_vec()
+                }
+            }
+            MdbValue::DateTime(d) => d.to_bits().to_le_bytes().to_vec(),
+            MdbValue::Money(m) => m.to_le_bytes().to_vec(),
+            MdbValue::Text(v) | MdbValue::Binary(v) | MdbValue::Memo(v) | MdbValue::Numeric(v) => {
+                v.clone()
+            }
+            MdbValue::Repid(b) => b.to_vec(),
+        }
     }
 }
 
@@ -394,8 +518,16 @@ pub struct MdbColumn {
     pub name: [u8; MDB_MAX_OBJ_NAME + 1],
     pub col_type: i32,
     pub col_size: i32,
-    pub bind_ptr: *mut c_void,
-    pub len_ptr: *mut i32,
+    /// Whether this column is bound for output. When set, each fetched row
+    /// formats this column's value into `bound_value` (replacing the old
+    /// `bind_ptr`/`len_ptr` raw user pointers — the column now owns its buffer).
+    pub bound: bool,
+    /// Owned output buffer, sized at bind time. Holds the NUL-terminated
+    /// formatted display string (or raw OLE bytes) of the current row's value.
+    pub bound_value: Vec<u8>,
+    /// Number of meaningful bytes written into `bound_value` for the current
+    /// row (the old `*len_ptr`).
+    pub bound_len: i32,
     pub num_sargs: u32,
     /// Query sargs for this column. Owned `MdbSarg` values (RAII). These Vecs
     /// are frozen-after-build (all pushes precede any element alias), so plain
@@ -431,8 +563,9 @@ impl Default for MdbColumn {
             name: [0; MDB_MAX_OBJ_NAME + 1],
             col_type: 0,
             col_size: 0,
-            bind_ptr: std::ptr::null_mut(),
-            len_ptr: std::ptr::null_mut(),
+            bound: false,
+            bound_value: Vec::new(),
+            bound_len: 0,
             num_sargs: 0,
             sargs: Vec::new(),
             idx_sarg_cache: Vec::new(),
@@ -466,8 +599,11 @@ impl Clone for MdbColumn {
             name: self.name,
             col_type: self.col_type,
             col_size: self.col_size,
-            bind_ptr: self.bind_ptr,
-            len_ptr: self.len_ptr,
+            // Binding state is per-handle output wiring, not duplicated into a
+            // cloned (temp) column.
+            bound: false,
+            bound_value: Vec::new(),
+            bound_len: 0,
             num_sargs: 0,
             sargs: Vec::new(),
             idx_sarg_cache: Vec::new(),
@@ -493,8 +629,7 @@ impl Clone for MdbColumn {
 pub struct mdbsargtree {
     pub op: i32,
     pub col: *mut MdbColumn,
-    pub val_type: u8,
-    pub value: MdbAny,
+    pub value: MdbValue,
     pub parent: *mut c_void,
     pub left: *mut MdbSargNode,
     pub right: *mut MdbSargNode,
@@ -505,8 +640,7 @@ impl Default for mdbsargtree {
         Self {
             op: 0,
             col: std::ptr::null_mut(),
-            val_type: 0,
-            value: MdbAny::default(),
+            value: MdbValue::Null,
             parent: std::ptr::null_mut(),
             left: std::ptr::null_mut(),
             right: std::ptr::null_mut(),
@@ -654,9 +788,9 @@ pub struct mdbindex {
 }
 
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct MdbField {
-    pub value: *mut c_void,
+    pub value: MdbValue,
     pub siz: i32,
     pub start: i32,
     pub is_null: u8,
@@ -665,10 +799,10 @@ pub struct MdbField {
     pub offset: i32,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct MdbSarg {
     pub op: i32,
-    pub value: MdbAny,
+    pub value: MdbValue,
 }
 
 /// Pure-Rust replacement for `libc::tm` (broken-down calendar time).

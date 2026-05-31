@@ -164,7 +164,6 @@ pub fn run(args: Args) -> i32 {
 
 struct ImportRow {
     fields: Vec<MdbField>,
-    values: Vec<Box<[u8]>>,
 }
 
 struct ImportColumn {
@@ -178,17 +177,13 @@ impl ImportRow {
     fn new(columns: usize) -> Self {
         let mut fields = Vec::with_capacity(columns);
         fields.resize_with(columns, MdbField::default);
-        Self {
-            fields,
-            values: Vec::new(),
-        }
+        Self { fields }
     }
 
     fn clear(&mut self) {
         for field in &mut self.fields {
             *field = MdbField::default();
         }
-        self.values.clear();
     }
 
     fn as_mut_ptr(&mut self) -> *mut MdbField {
@@ -200,11 +195,11 @@ impl ImportRow {
     }
 
     fn push_value(&mut self, field_idx: usize, bytes: Vec<u8>, size: i32) {
-        let mut bytes = bytes.into_boxed_slice();
+        // `bytes` is already on-disk-encoded by convert_field; the packer's
+        // Binary passthrough copies `size` of them verbatim.
         let field = self.field_mut(field_idx);
-        field.value = bytes.as_mut_ptr().cast::<c_void>();
+        field.value = MdbValue::Binary(bytes);
         field.siz = size;
-        self.values.push(bytes);
     }
 }
 

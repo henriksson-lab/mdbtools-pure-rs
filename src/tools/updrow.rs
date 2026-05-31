@@ -11,7 +11,7 @@ use crate::libmdb::index::*;
 use crate::libmdb::write::*;
 use crate::mdbtools::*;
 use crate::safe::Db;
-use crate::tools::util::{cstr_bytes_or_null, cstr_copy, RawBuffer};
+use crate::tools::util::{cstr_bytes_or_null, RawBuffer};
 
 /// Lenient C-style atoi: skip leading whitespace, accept optional sign, then
 /// read decimal digits until non-digit.
@@ -64,7 +64,6 @@ impl UpdateColumn {
 pub fn run(args: Args) -> i32 {
     unsafe {
         let mut data = RawBuffer::new(255);
-        let mut len: i32 = 0;
 
         let mut db = match Db::open_writable(&args.database) {
             Ok(db) => db,
@@ -94,7 +93,7 @@ pub fn run(args: Args) -> i32 {
                 Some(pos) => (&updstr[..pos], &updstr[pos + 1..]),
                 None => (updstr, b"".as_slice()),
             };
-            let colnum = data.bind_by_bytes(table, colname, Some(&mut len));
+            let colnum = data.bind_by_bytes(table, colname, None);
             // C: printf("column %d\n", colnum);
             println!("column {colnum}");
             read_to_row(&mut *table, args.sargs.as_bytes(), &columns);
@@ -111,8 +110,7 @@ pub fn run(args: Args) -> i32 {
                 let _ = stdout.write_all(b"\n");
             }
 
-            len = colval.len() as i32;
-            cstr_copy(data.as_mut_bytes(), colval);
+            data.set_value(colval);
             mdb_update_row(&mut *table);
         }
 
@@ -147,7 +145,7 @@ unsafe fn read_to_row(table: &mut MdbTableDef, sargname: &[u8], columns: &[Updat
         }
 
         sarg.op = MDB_EQUAL; /* only support = for now, sorry */
-        sarg.value.i = cstr_atoi(sargval);
+        sarg.value = MdbValue::Int(cstr_atoi(sargval));
         (*table).sarg_tree = std::ptr::from_mut(&mut sarg);
 
         // mdb_add_sarg_by_name(table, sargcol, &sarg);

@@ -1,7 +1,8 @@
 //! Translation of `src/libmdb/catalog.c`
 
 use crate::libmdb::data::{
-    mdb_bind_column_by_name, mdb_fetch_row, mdb_ole_read_full, mdb_rewind_table,
+    mdb_bind_column_by_name, mdb_col_bound_len, mdb_col_bound_value, mdb_fetch_row,
+    mdb_ole_read_full, mdb_rewind_table,
 };
 use crate::libmdb::fakeglib::*;
 use crate::libmdb::props::{mdb_free_props, mdb_kkd_to_props};
@@ -125,7 +126,6 @@ pub unsafe fn mdb_catalog_entry(cat: &[MdbCatalogEntry], i: usize) -> *mut MdbCa
 pub unsafe fn mdb_read_catalog(mdb: &mut MdbHandle, objtype: i32) -> bool {
     let mut table: Option<NonNull<MdbTableDef>> = None;
     let mut msysobj = MdbCatalogEntry::default();
-    let mut kkd_size_ole: i32 = 0;
 
     if !mdb.catalog.is_empty() {
         mdb_free_catalog(mdb);
@@ -137,12 +137,6 @@ pub unsafe fn mdb_read_catalog(mdb: &mut MdbHandle, objtype: i32) -> bool {
         m.num_catalog = 0;
         bind_size = m.bind_size;
     }
-
-    let mut obj_id = vec![0u8; bind_size];
-    let mut obj_name = vec![0u8; bind_size];
-    let mut obj_type = vec![0u8; bind_size];
-    let mut obj_flags = vec![0u8; bind_size];
-    let mut obj_props = vec![0u8; bind_size];
 
     /* dummy up a catalog entry so we may read the table def */
     std::ptr::write_bytes(
@@ -178,31 +172,11 @@ pub unsafe fn mdb_read_catalog(mdb: &mut MdbHandle, objtype: i32) -> bool {
             break 'cleanup;
         }
 
-        if mdb_bind_column_by_name(
-            &mut *table_raw,
-            b"Id",
-            obj_id.as_mut_ptr().cast::<c_void>(),
-            ptr::null_mut(),
-        ) == -1
-            || mdb_bind_column_by_name(
-                &mut *table_raw,
-                b"Name",
-                obj_name.as_mut_ptr().cast::<c_void>(),
-                ptr::null_mut(),
-            ) == -1
-            || mdb_bind_column_by_name(
-                &mut *table_raw,
-                b"Type",
-                obj_type.as_mut_ptr().cast::<c_void>(),
-                ptr::null_mut(),
-            ) == -1
-            || mdb_bind_column_by_name(
-                &mut *table_raw,
-                b"Flags",
-                obj_flags.as_mut_ptr().cast::<c_void>(),
-                ptr::null_mut(),
-            ) == -1
-        {
+        let col_id = mdb_bind_column_by_name(&mut *table_raw, b"Id", bind_size);
+        let col_name = mdb_bind_column_by_name(&mut *table_raw, b"Name", bind_size);
+        let col_type = mdb_bind_column_by_name(&mut *table_raw, b"Type", bind_size);
+        let col_flags = mdb_bind_column_by_name(&mut *table_raw, b"Flags", bind_size);
+        if col_id == -1 || col_name == -1 || col_type == -1 || col_flags == -1 {
             let n = msysobj.name_str();
             eprintln!(
                 "Unable to bind columns from table {} ({} columns found)",
@@ -212,24 +186,25 @@ pub unsafe fn mdb_read_catalog(mdb: &mut MdbHandle, objtype: i32) -> bool {
             mdb_free_catalog(mdb);
             break 'cleanup;
         }
-        let i = mdb_bind_column_by_name(
-            &mut *table_raw,
-            b"LvProp",
-            obj_props.as_mut_ptr().cast::<c_void>(),
-            ptr::addr_of_mut!(kkd_size_ole),
-        );
+        let i = mdb_bind_column_by_name(&mut *table_raw, b"LvProp", bind_size);
         if i == -1 {
             let n = msysobj.name_str();
             eprintln!("Unable to bind column LvProp from table {}", n);
             mdb_free_catalog(mdb);
             break 'cleanup;
         }
-        let col_props = mdb_column(&(*table_raw).columns, (i - 1) as usize);
+        // Column pointers to read each bound value from after every fetch.
+        let cols = &(*table_raw).columns;
+        let col_id_p = mdb_column(cols, (col_id - 1) as usize);
+        let col_name_p = mdb_column(cols, (col_name - 1) as usize);
+        let col_type_p = mdb_column(cols, (col_type - 1) as usize);
+        let col_flags_p = mdb_column(cols, (col_flags - 1) as usize);
+        let col_props = mdb_column(cols, (i - 1) as usize);
 
         mdb_rewind_table(&mut *table_raw);
 
         while mdb_fetch_row(&mut *table_raw) != 0 {
-            let type_ = c_atoi_bytes(nul_terminated_bytes(&obj_type));
+            let type_ = c_atoi_bytes(nul_terminated_bytes(mdb_col_bound_value(&*col_type_p)));
             if objtype == MDB_ANY || type_ == objtype {
                 //fprintf(stderr, "obj_id: %10ld objtype: %-3d (0x%04x) obj_name: %s\n",
                 //	(atol(obj_id) & 0x00FFFFFF), type, type, obj_name);
@@ -238,10 +213,12 @@ pub unsafe fn mdb_read_catalog(mdb: &mut MdbHandle, objtype: i32) -> bool {
                     let e = &mut entry_val;
                     e.mdb = mdb;
                     let dst = &mut e.object_name[..];
-                    copy_bytes_into(dst, nul_terminated_bytes(&obj_name));
+                    copy_bytes_into(dst, nul_terminated_bytes(mdb_col_bound_value(&*col_name_p)));
                     e.object_type = type_ & 0x7F;
-                    e.table_pg = (c_atol_bytes(nul_terminated_bytes(&obj_id)) & 0x00FFFFFF) as u64;
-                    e.flags = c_atol_bytes(nul_terminated_bytes(&obj_flags)) as i32;
+                    e.table_pg = (c_atol_bytes(nul_terminated_bytes(mdb_col_bound_value(&*col_id_p)))
+                        & 0x00FFFFFF) as u64;
+                    e.flags =
+                        c_atol_bytes(nul_terminated_bytes(mdb_col_bound_value(&*col_flags_p))) as i32;
                 }
                 // Push the value, then re-derive a raw pointer to it from the
                 // Vec for the `(*entry).props = …` write below (no further
@@ -252,7 +229,7 @@ pub unsafe fn mdb_read_catalog(mdb: &mut MdbHandle, objtype: i32) -> bool {
                     m.catalog.push(entry_val);
                     m.catalog.last_mut().unwrap() as *mut MdbCatalogEntry
                 };
-                if kkd_size_ole != 0 {
+                if mdb_col_bound_len(&*col_props) != 0 {
                     let mut kkd_len: usize = 0;
                     let kkd = mdb_ole_read_full(&mut *mdb, &mut *col_props, ptr::addr_of_mut!(kkd_len));
                     //mdb_buffer_dump(kkd, 0, kkd_len);

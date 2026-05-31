@@ -20,9 +20,10 @@
 //!    low-level `mdb_fetch_row`.
 
 use std::ffi::{CStr, CString};
-use std::os::raw::{c_char, c_void};
+use std::os::raw::c_char;
 
-use mdbtools::libmdb::data::mdb_fetch_row;
+use mdbtools::libmdb::data::{mdb_col_bound_ptr, mdb_fetch_row};
+use mdbtools::libmdb::table::mdb_column;
 use mdbtools::libmdb::fakeglib::*;
 use mdbtools::mdbtools::*;
 use mdbtools::sql::mdbsql::*;
@@ -78,7 +79,7 @@ unsafe fn eval(sql: *mut MdbSQL, a: &str, op: i32, b: &str) -> i32 {
         MDB_EQUAL,
         "eval_expr should push an MDB_EQUAL node"
     );
-    (*node).value.i
+    (*node).value.as_i32()
 }
 
 // -------------------- 1. mdb_sql_eval_expr --------------------
@@ -388,27 +389,14 @@ fn test_programmatic_build_specific_columns() {
         );
         assert_eq!((*sql).num_columns, 2);
 
-        // Bind the two columns explicitly and read the first row.
-        let mut buf1 = vec![0u8; (*(*sql).mdb.expect("mdb").as_ptr()).bind_size as usize];
-        let mut buf2 = vec![0u8; (*(*sql).mdb.expect("mdb").as_ptr()).bind_size as usize];
-        assert_ne!(
-            mdb_sql_bind_column(
-                &mut *sql,
-                1,
-                buf1.as_mut_ptr() as *mut c_void,
-                std::ptr::null_mut()
-            ),
-            -1
-        );
-        assert_ne!(
-            mdb_sql_bind_column(
-                &mut *sql,
-                2,
-                buf2.as_mut_ptr() as *mut c_void,
-                std::ptr::null_mut()
-            ),
-            -1
-        );
+        // Bind the two columns explicitly and read the first row. The bind
+        // functions return the underlying table's 1-based column number; the
+        // row value is read back from the column's owned buffer.
+        let bind_size = (*(*sql).mdb.expect("mdb").as_ptr()).bind_size as usize;
+        let col1 = mdb_sql_bind_column(&mut *sql, 1, bind_size);
+        assert_ne!(col1, -1);
+        let col2 = mdb_sql_bind_column(&mut *sql, 2, bind_size);
+        assert_ne!(col2, -1);
 
         let mut n = 0;
         let mut first_id = String::new();
@@ -416,8 +404,14 @@ fn test_programmatic_build_specific_columns() {
         let cur_table = (*sql).cur_table.expect("cur_table").as_ptr();
         while mdb_fetch_row(&mut *cur_table) != 0 {
             if n == 0 {
-                first_id = cstr(buf1.as_ptr() as *const c_char);
-                first_city = cstr(buf2.as_ptr() as *const c_char);
+                first_id = cstr(mdb_col_bound_ptr(&*mdb_column(
+                    &(*cur_table).columns,
+                    (col1 - 1) as usize,
+                )));
+                first_city = cstr(mdb_col_bound_ptr(&*mdb_column(
+                    &(*cur_table).columns,
+                    (col2 - 1) as usize,
+                )));
             }
             n += 1;
             if n > 1000 {

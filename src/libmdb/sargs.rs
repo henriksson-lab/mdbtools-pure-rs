@@ -48,10 +48,7 @@ pub unsafe fn mdb_sql_walk_tree(node: &mut MdbSargNode, func: &mut dyn FnMut(&mu
 
 /// Test a single sarg node against a byte-string column value.
 pub unsafe fn mdb_test_string_bytes(node: &MdbSargNode, s: &[u8]) -> i32 {
-    let value = {
-        let s = &node.value.s;
-        &s[..s.iter().position(|&b| b == 0).unwrap_or(s.len())]
-    };
+    let value = node.value.as_bytes();
     if node.op == MDB_LIKE {
         return mdb_like_cmp_bytes(s, value);
     }
@@ -75,11 +72,7 @@ pub unsafe fn mdb_test_string_bytes(node: &MdbSargNode, s: &[u8]) -> i32 {
 
 /// int mdb_test_int(MdbSargNode *node, gint32 i)
 pub unsafe fn mdb_test_int(node: &MdbSargNode, i: i32) -> i32 {
-    let val: i32 = if node.val_type as i32 == MDB_INT {
-        node.value.i as i32
-    } else {
-        node.value.d as i32
-    };
+    let val: i32 = node.value.as_i32();
     match node.op {
         //fprintf(stderr, "comparing %ld and %ld\n", i, node->value.i);
         MDB_EQUAL => (val == i) as i32,
@@ -149,7 +142,7 @@ pub unsafe fn mdb_find_indexable_sargs(node: &mut MdbSargNode) -> i32 {
     if mdb_is_relational_op(node.op) && !node.col.is_null() {
         //printf("op = %d value = %s\n", node->op, node->value.s);
         sarg.op = node.op;
-        sarg.value = std::ptr::read(&node.value);
+        sarg.value = node.value.clone();
         mdb_add_sarg(&mut *node.col, &sarg);
     }
     0
@@ -177,60 +170,18 @@ pub unsafe fn mdb_test_sarg(
         MDB_BOOL => {
             ret = mdb_test_int(node_ref, (field_ref.is_null == 0) as i32);
         }
-        MDB_BYTE => {
-            ret = mdb_test_int(node_ref, *(field_ref.value as *const u8) as i32);
+        MDB_BYTE | MDB_INT | MDB_LONGINT => {
+            ret = mdb_test_int(node_ref, field_ref.value.as_i32());
         }
-        MDB_INT => {
-            ret = mdb_test_int(
-                node_ref,
-                mdb_get_int16(
-                    std::slice::from_raw_parts(field_ref.value as *const u8, field_ref.siz as usize),
-                    0,
-                ) as i32,
-            );
-        }
-        MDB_LONGINT => {
-            ret = mdb_test_int(
-                node_ref,
-                mdb_get_int32(
-                    std::slice::from_raw_parts(field_ref.value as *const u8, field_ref.siz as usize),
-                    0,
-                ) as i32,
-            );
-        }
-        MDB_FLOAT => {
-            ret = mdb_test_double(
-                node_ref.op,
-                if node_ref.val_type as i32 == MDB_INT {
-                    node_ref.value.i as c_double
-                } else {
-                    node_ref.value.d
-                },
-                mdb_get_single(
-                    std::slice::from_raw_parts(field_ref.value as *const u8, field_ref.siz as usize),
-                    0,
-                ) as c_double,
-            );
-        }
-        MDB_DOUBLE => {
-            ret = mdb_test_double(
-                node_ref.op,
-                if node_ref.val_type as i32 == MDB_INT {
-                    node_ref.value.i as c_double
-                } else {
-                    node_ref.value.d
-                },
-                mdb_get_double(
-                    std::slice::from_raw_parts(field_ref.value as *const u8, field_ref.siz as usize),
-                    0,
-                ),
-            );
+        MDB_FLOAT | MDB_DOUBLE => {
+            ret = mdb_test_double(node_ref.op, node_ref.value.as_f64(), field_ref.value.as_f64());
         }
         MDB_TEXT => {
+            let bytes = field_ref.value.as_bytes();
             mdb_unicode2ascii(
                 mdb,
-                field_ref.value as *const c_char,
-                field_ref.siz as usize,
+                bytes.as_ptr() as *const c_char,
+                bytes.len(),
                 tmpbuf.as_mut_ptr().cast::<c_char>(),
                 std::mem::size_of_val(&tmpbuf),
             );
@@ -244,21 +195,15 @@ pub unsafe fn mdb_test_sarg(
                 &page,
                 field_ref.start,
                 col_ref.col_type,
-                mdb_get_int32(
-                    std::slice::from_raw_parts(field_ref.value as *const u8, field_ref.siz as usize),
-                    0,
-                ) as i32,
+                mdb_get_int32(field_ref.value.as_bytes(), 0) as i32,
             );
             ret = mdb_test_string_bytes(node_ref, &val);
         }
         MDB_DATETIME => {
             ret = mdb_test_double(
                 node_ref.op,
-                poor_mans_trunc(node_ref.value.d),
-                poor_mans_trunc(mdb_get_double(
-                    std::slice::from_raw_parts(field_ref.value as *const u8, field_ref.siz as usize),
-                    0,
-                )),
+                poor_mans_trunc(node_ref.value.as_f64()),
+                poor_mans_trunc(field_ref.value.as_f64()),
             );
         }
         _ => {
@@ -292,7 +237,7 @@ pub unsafe fn mdb_test_sarg_node(
         let col = node_ref.col;
         /* for const = const expressions */
         if col.is_null() {
-            return node_ref.value.i;
+            return node_ref.value.as_i32();
         }
         let elem = mdb_find_field((*col).col_num, fields, num_fields);
         if mdb_test_sarg(mdb, &mut *col, node, &mut *fields.add(elem as usize)) == 0 {
@@ -345,9 +290,10 @@ pub unsafe fn mdb_test_sargs(
 
 /// int mdb_add_sarg(MdbColumn *col, MdbSarg *in_sarg)
 pub unsafe fn mdb_add_sarg(col: &mut MdbColumn, in_sarg: &MdbSarg) -> i32 {
-    // `MdbSarg` is flat POD (no owned heap); a bitwise copy of the borrowed
-    // source is the value-equivalent of the old `g_memdup`.
-    col.sargs.push(std::ptr::read(in_sarg as *const MdbSarg));
+    // Deep-copy the borrowed source (the value-equivalent of the old
+    // `g_memdup`); `MdbSarg` now owns heap data via `MdbValue`, so a bitwise
+    // `ptr::read` would double-own the buffer.
+    col.sargs.push(in_sarg.clone());
     col.num_sargs += 1;
 
     1

@@ -1569,7 +1569,18 @@ unsafe fn mdb_get_relationships(
     dbnamespace: *const c_char,
     tablename: *const c_char,
 ) -> Option<Vec<u8>> {
-    let bound = (*mdb).relationships_values.as_mut_ptr(); /* Bound values */
+    let bound = (*mdb).relationships_cols.as_mut_ptr(); /* Bound columns */
+    // NUL-terminated value of bound column `i` for the current row.
+    let colval = |i: usize| -> *const c_char {
+        unsafe {
+            let c = *bound.add(i);
+            if c.is_null() {
+                ptr::null()
+            } else {
+                mdb_col_bound_ptr(&*c)
+            }
+        }
+    };
     let mut backend: i32 = 0;
     let grbit: i64;
     let backend_name_bytes: &[u8] = &(*mdb).backend_name;
@@ -1601,49 +1612,28 @@ unsafe fn mdb_get_relationships(
             return None;
         }
         let bind_size = (*mdb).bind_size;
-        for i in 0..5 {
-            *bound.add(i) = g_malloc0(bind_size) as *mut c_char;
-        }
         let rt = (*mdb).relationships_table;
-        mdb_bind_column_by_name(
-            &mut *rt,
+        let names: [&[u8]; 5] = [
             b"szColumn",
-            *bound.add(0) as *mut c_void,
-            ptr::null_mut(),
-        );
-        mdb_bind_column_by_name(
-            &mut *rt,
             b"szObject",
-            *bound.add(1) as *mut c_void,
-            ptr::null_mut(),
-        );
-        mdb_bind_column_by_name(
-            &mut *rt,
             b"szReferencedColumn",
-            *bound.add(2) as *mut c_void,
-            ptr::null_mut(),
-        );
-        mdb_bind_column_by_name(
-            &mut *rt,
             b"szReferencedObject",
-            *bound.add(3) as *mut c_void,
-            ptr::null_mut(),
-        );
-        mdb_bind_column_by_name(
-            &mut *rt,
             b"grbit",
-            *bound.add(4) as *mut c_void,
-            ptr::null_mut(),
-        );
+        ];
+        for (i, name) in names.iter().enumerate() {
+            let n = mdb_bind_column_by_name(&mut *rt, name, bind_size);
+            *bound.add(i) = if n < 1 {
+                ptr::null_mut()
+            } else {
+                mdb_column(&(*rt).columns, (n - 1) as usize)
+            };
+        }
         mdb_rewind_table(&mut *rt);
     }
     {
         let rt = &*(*mdb).relationships_table;
         if rt.cur_row >= rt.num_rows {
             /* past the last row */
-            for i in 0..5 {
-                g_free(*bound.add(i) as *mut c_void);
-            }
             (*mdb).relationships_table = ptr::null_mut();
             return None;
         }
@@ -1651,13 +1641,10 @@ unsafe fn mdb_get_relationships(
 
     loop {
         if mdb_fetch_row(&mut *(*mdb).relationships_table) == 0 {
-            for i in 0..5 {
-                g_free(*bound.add(i) as *mut c_void);
-            }
             (*mdb).relationships_table = ptr::null_mut();
             return None;
         }
-        if tablename.is_null() || c_str_bytes(*bound.add(1)) == c_str_bytes(tablename) {
+        if tablename.is_null() || c_str_bytes(colval(1)) == c_str_bytes(tablename) {
             break;
         }
     }
@@ -1668,11 +1655,11 @@ unsafe fn mdb_get_relationships(
     } else {
         Some(c_str_bytes(dbnamespace))
     };
-    let quoted_table_1: Vec<u8> = quote_schema_name(ns, c_str_bytes(*bound.add(1)));
-    let quoted_table_2: Vec<u8> = quote_schema_name(ns, c_str_bytes(*bound.add(3)));
+    let quoted_table_1: Vec<u8> = quote_schema_name(ns, c_str_bytes(colval(1)));
+    let quoted_table_2: Vec<u8> = quote_schema_name(ns, c_str_bytes(colval(3)));
     grbit = {
         // Lenient atoi-like parse (matches libc::atoi semantics on garbage).
-        let mut p = *bound.add(4) as *const u8;
+        let mut p = colval(4) as *const u8;
         if p.is_null() {
             0
         } else {
@@ -1700,9 +1687,9 @@ unsafe fn mdb_get_relationships(
             }
         }
     };
-    let mut constraint_name: Vec<u8> = c_str_bytes(*bound.add(1)).to_vec();
+    let mut constraint_name: Vec<u8> = c_str_bytes(colval(1)).to_vec();
     constraint_name.extend_from_slice(b"_");
-    constraint_name.extend_from_slice(c_str_bytes(*bound.add(0)));
+    constraint_name.extend_from_slice(c_str_bytes(colval(0)));
     constraint_name.extend_from_slice(b"_fk");
 
     let (quoted_constraint_name, quoted_column_1, quoted_column_2): (Vec<u8>, Vec<u8>, Vec<u8>) =
@@ -1716,8 +1703,8 @@ unsafe fn mdb_get_relationships(
                  */
                 (
                     mdb_normalise_and_replace(mdb, quote_schema_name(None, &constraint_name)),
-                    mdb_normalise_and_replace(mdb, quote_schema_name(None, c_str_bytes(*bound.add(0)))),
-                    mdb_normalise_and_replace(mdb, quote_schema_name(None, c_str_bytes(*bound.add(2)))),
+                    mdb_normalise_and_replace(mdb, quote_schema_name(None, c_str_bytes(colval(0)))),
+                    mdb_normalise_and_replace(mdb, quote_schema_name(None, c_str_bytes(colval(2)))),
                 )
             }
             _ => {
@@ -1726,8 +1713,8 @@ unsafe fn mdb_get_relationships(
                  */
                 (
                     quote_schema_name(ns, &constraint_name),
-                    quote_schema_name(ns, c_str_bytes(*bound.add(0))),
-                    quote_schema_name(ns, c_str_bytes(*bound.add(2))),
+                    quote_schema_name(ns, c_str_bytes(colval(0))),
+                    quote_schema_name(ns, c_str_bytes(colval(2))),
                 )
             }
         };

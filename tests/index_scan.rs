@@ -11,7 +11,7 @@
 //! traversal setup and `src/libmdb/index.c` for the scan-init internals.
 
 use std::ffi::{CStr, CString};
-use std::os::raw::{c_char, c_int, c_void};
+use std::os::raw::{c_char, c_int};
 
 use mdbtools::libmdb::catalog::*;
 use mdbtools::libmdb::data::*;
@@ -257,30 +257,18 @@ fn test_index_walk_products_primarykey() {
 unsafe fn fetch_all(table: *mut MdbTableDef) -> Vec<Vec<String>> {
     let ncols = (*table).num_cols as usize;
     mdb_rewind_table(&mut *table);
-    let mut bufs: Vec<*mut c_char> = Vec::with_capacity(ncols);
-    let mut lens: Vec<c_int> = vec![0; ncols];
     for i in 0..ncols {
-        let buf = libc::malloc(MDB_BIND_SIZE) as *mut c_char;
-        *buf = 0;
-        bufs.push(buf);
-        mdb_bind_column(
-            &mut *table,
-            (i + 1) as c_int,
-            buf as *mut c_void,
-            &mut lens[i],
-        );
+        mdb_bind_column(&mut *table, (i + 1) as c_int, MDB_BIND_SIZE);
     }
     let mut rows = Vec::new();
     while mdb_fetch_row(&mut *table) != 0 {
         let mut r = Vec::with_capacity(ncols);
         for i in 0..ncols {
-            r.push(cstr(bufs[i]));
+            let col = mdb_column(&(*table).columns, i);
+            r.push(cstr(mdb_col_bound_ptr(&*col)));
         }
         rows.push(r);
         assert!(rows.len() < 100_000, "fetch did not terminate");
-    }
-    for b in bufs {
-        libc::free(b as *mut c_void);
     }
     rows
 }
@@ -334,22 +322,19 @@ fn test_index_scan_vs_table_scan_with_text_sarg() {
         let cust_idx = col_index(table_a, "CustomerID");
         let col_a = mdb_column(&(*table_a).columns, cust_idx);
 
-        let mut sarg: MdbSarg = std::mem::zeroed();
+        let mut sarg: MdbSarg = MdbSarg::default();
         sarg.op = MDB_EQUAL;
-        for (i, b) in target.bytes().enumerate() {
-            sarg.value.s[i] = b as u8;
-        }
-        sarg.value.s[target.len()] = 0;
+        sarg.value = MdbValue::Text(target.as_bytes().to_vec());
         assert_eq!(
             mdb_add_sarg_by_name_bytes(&mut *table_a, colname.to_bytes(), &mut sarg),
             1,
             "mdb_add_sarg_by_name failed"
         );
 
-        let mut node_a: MdbSargNode = std::mem::zeroed();
+        let mut node_a: MdbSargNode = MdbSargNode::default();
         node_a.op = MDB_EQUAL;
         node_a.col = col_a;
-        node_a.value = sarg.value;
+        node_a.value = sarg.value.clone();
         (*table_a).sarg_tree = &mut node_a;
 
         let scan_rows = fetch_all(table_a);
@@ -368,20 +353,17 @@ fn test_index_scan_vs_table_scan_with_text_sarg() {
         // --- (b) index scan over the PrimaryKey index (same sarg) ---
         let (mdb_b, table_b) = open_table("Customers");
         let col_b = mdb_column(&(*table_b).columns, cust_idx);
-        let mut sarg_b: MdbSarg = std::mem::zeroed();
+        let mut sarg_b: MdbSarg = MdbSarg::default();
         sarg_b.op = MDB_EQUAL;
-        for (i, b) in target.bytes().enumerate() {
-            sarg_b.value.s[i] = b as u8;
-        }
-        sarg_b.value.s[target.len()] = 0;
+        sarg_b.value = MdbValue::Text(target.as_bytes().to_vec());
         assert_eq!(
             mdb_add_sarg_by_name_bytes(&mut *table_b, colname.to_bytes(), &mut sarg_b),
             1
         );
-        let mut node_b: MdbSargNode = std::mem::zeroed();
+        let mut node_b: MdbSargNode = MdbSargNode::default();
         node_b.op = MDB_EQUAL;
         node_b.col = col_b;
-        node_b.value = sarg_b.value;
+        node_b.value = sarg_b.value.clone();
         (*table_b).sarg_tree = &mut node_b;
 
         // Manually configure the index scan, exactly as mdb_index_scan_init

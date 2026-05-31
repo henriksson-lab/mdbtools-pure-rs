@@ -53,8 +53,8 @@ unsafe fn print_table(table: &mut MdbTableDef, column_names: &[String]) {
     let mut sarg = MdbSarg::default();
 
     sarg.op = MDB_EQUAL;
-    // sarg.value.i = 11070;
-    cstr_copy(&mut sarg.value.s, b"Reggiani Caseifici");
+    // sarg.value = MdbValue::Int(11070);
+    sarg.value = MdbValue::Text(b"Reggiani Caseifici".to_vec());
     mdb_add_sarg_by_name_bytes(
         &mut *table,
         b"ShipName",

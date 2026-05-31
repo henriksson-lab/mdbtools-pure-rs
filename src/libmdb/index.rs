@@ -331,21 +331,28 @@ pub unsafe fn mdb_index_cache_sarg(
     // Bind-once: `col` is read-only; `idx_sarg` is the write target.
     let col: &MdbColumn = &*col;
     let idx_sarg: &mut MdbSarg = &mut *idx_sarg;
-    let c: *mut u8;
 
     match col.col_type {
         x if x == MDB_TEXT => {
+            // Translate the search text into its index-hash bytes.
+            let src = sarg.value.as_bytes();
+            let mut src_nul = src.to_vec();
+            src_nul.push(0);
+            let mut hashbuf = vec![0u8; src.len() + 1];
             mdb_index_hash_text(
                 &mut *(*col.table).mdbidx,
-                (*sarg).value.s.as_ptr().cast::<u8>(),
-                idx_sarg.value.s.as_mut_ptr().cast::<u8>(),
+                src_nul.as_ptr(),
+                hashbuf.as_mut_ptr(),
             );
+            hashbuf.truncate(src.len()); // drop the trailing NUL the hash wrote
+            idx_sarg.value = MdbValue::Text(hashbuf);
         }
 
         x if x == MDB_LONGINT => {
-            idx_sarg.value.i = ((*sarg).value.i as u32).swap_bytes() as i32;
-            c = std::ptr::addr_of_mut!(idx_sarg.value.i) as *mut u8;
-            *c.add(0) |= 0x80;
+            // Byte-swap the key and set the high bit of the low byte (the C
+            // code did `*(u8*)&value.i |= 0x80` on a little-endian int).
+            let swapped = (sarg.value.as_i32() as u32).swap_bytes();
+            idx_sarg.value = MdbValue::Int((swapped | 0x80) as i32);
         }
 
         x if x == MDB_INT => {}
@@ -394,9 +401,9 @@ pub unsafe fn mdb_index_test_sargs(
                     let sargs = &(*col).sargs;
                     &sargs[j as usize] as *const MdbSarg
                 };
-                // Bitwise copy of the source sarg (POD), then let cache_sarg
-                // populate it; push the owned value.
-                let mut idx_sarg_val: MdbSarg = std::ptr::read(sarg);
+                // Clone the source sarg (MdbValue is not POD), then let
+                // cache_sarg populate it; push the owned value.
+                let mut idx_sarg_val: MdbSarg = (*sarg).clone();
                 mdb_index_cache_sarg(&mut *col, &*sarg, &mut idx_sarg_val);
                 (*col).idx_sarg_cache.push(idx_sarg_val);
                 j += 1;
@@ -409,8 +416,13 @@ pub unsafe fn mdb_index_test_sargs(
             let sarg: &MdbSarg = &cache[j as usize];
             /* XXX - kludge */
             node.op = sarg.op;
-            node.value = sarg.value;
-            field.value = buf as *mut std::os::raw::c_void;
+            node.value = sarg.value.clone();
+            // Decode the index-key bytes into the field's typed value using the
+            // same logic as mdb_crack_row, so mdb_test_sarg reads it uniformly.
+            field.value = MdbValue::decode(
+                (*col).col_type,
+                std::slice::from_raw_parts(buf as *const u8, c_len.max(0) as usize),
+            );
             field.siz = c_len;
             field.is_null = FALSE as u8;
             /* In Jet 4 Index text hashes don't need to be converted from Unicode */
@@ -1012,7 +1024,7 @@ pub unsafe fn mdb_index_compute_cost(table: &MdbTableDef, idx: &MdbIndex) -> i32
 
     /*
      * a like with a wild card first is useless as a sarg */
-    if ((*sarg).op == MDB_LIKE || (*sarg).op == MDB_ILIKE) && (*sarg).value.s[0] == b'%' {
+    if ((*sarg).op == MDB_LIKE || (*sarg).op == MDB_ILIKE) && (*sarg).value.as_bytes().first() == Some(&b'%') {
         return 0;
     }
 

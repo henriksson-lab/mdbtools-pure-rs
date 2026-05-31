@@ -8,7 +8,7 @@
 //! and `MdbColumn.props` automatically.
 
 use std::ffi::{CStr, CString};
-use std::os::raw::{c_char, c_int, c_void};
+use std::os::raw::{c_char, c_void};
 
 use mdbtools::libmdb::catalog::*;
 use mdbtools::libmdb::data::*;
@@ -74,20 +74,10 @@ fn test_kkd_to_props_customers_lvprop() {
         mdb_read_columns(&mut *table);
         mdb_rewind_table(&mut *table);
 
-        let name = libc::malloc((*mdb).bind_size) as *mut c_char;
-        let buf = libc::malloc((*mdb).bind_size);
-        mdb_bind_column_by_name(
-            &mut *table,
-            b"Name",
-            name as *mut c_void,
-            std::ptr::null_mut(),
-        );
-        let col_num = mdb_bind_column_by_name(
-            &mut *table,
-            b"LvProp",
-            buf,
-            std::ptr::null_mut(),
-        );
+        let bind_size = (*mdb).bind_size;
+        let name_num = mdb_bind_column_by_name(&mut *table, b"Name", bind_size);
+        assert!(name_num >= 1, "Name column not found in MSysObjects");
+        let col_num = mdb_bind_column_by_name(&mut *table, b"LvProp", bind_size);
         assert!(col_num >= 1, "LvProp column not found in MSysObjects");
 
         // Find the "Customers" row that actually carries a property blob.
@@ -95,7 +85,8 @@ fn test_kkd_to_props_customers_lvprop() {
         let mut kkd: *mut c_void = std::ptr::null_mut();
         let mut size: usize = 0;
         while mdb_fetch_row(&mut *table) != 0 {
-            if libc::strcmp(name, wanted.as_ptr()) == 0 {
+            let name_col = mdb_column(&(*table).columns, (name_num - 1) as usize);
+            if libc::strcmp(mdb_col_bound_ptr(&*name_col), wanted.as_ptr()) == 0 {
                 let col = mdb_column(&(*table).columns, (col_num - 1) as usize);
                 let mut s: usize = 0;
                 let blob = mdb_ole_read_full(&mut *mdb, &mut *col, &mut s);
@@ -165,8 +156,6 @@ fn test_kkd_to_props_customers_lvprop() {
             mdb_free_props(props);
         }
 
-        libc::free(name as *mut c_void);
-        libc::free(buf);
         libc::free(kkd);
         mdb_free_tabledef(table);
         mdb_close(mdb);
@@ -289,26 +278,17 @@ fn test_concrete_description_property_value() {
         mdb_read_columns(&mut *table);
         mdb_rewind_table(&mut *table);
 
-        let name = libc::malloc((*mdb).bind_size) as *mut c_char;
-        let buf = libc::malloc((*mdb).bind_size);
-        mdb_bind_column_by_name(
-            &mut *table,
-            b"Name",
-            name as *mut c_void,
-            std::ptr::null_mut(),
-        );
-        let col_num = mdb_bind_column_by_name(
-            &mut *table,
-            b"LvProp",
-            buf,
-            std::ptr::null_mut(),
-        );
+        let bind_size = (*mdb).bind_size;
+        let name_num = mdb_bind_column_by_name(&mut *table, b"Name", bind_size);
+        assert!(name_num >= 1);
+        let col_num = mdb_bind_column_by_name(&mut *table, b"LvProp", bind_size);
         assert!(col_num >= 1);
 
         let wanted = CString::new("Customers").unwrap();
         let mut description: Option<String> = None;
         while mdb_fetch_row(&mut *table) != 0 {
-            if libc::strcmp(name, wanted.as_ptr()) != 0 {
+            let name_col = mdb_column(&(*table).columns, (name_num - 1) as usize);
+            if libc::strcmp(mdb_col_bound_ptr(&*name_col), wanted.as_ptr()) != 0 {
                 continue;
             }
             let col = mdb_column(&(*table).columns, (col_num - 1) as usize);
@@ -348,8 +328,6 @@ fn test_concrete_description_property_value() {
             "Description did not mention `customer`: {desc:?}"
         );
 
-        libc::free(name as *mut c_void);
-        libc::free(buf);
         mdb_free_tabledef(table);
         mdb_close(mdb);
     }

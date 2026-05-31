@@ -16,7 +16,8 @@ use mdbtools::mdbtools::*;
 
 use mdbtools::libmdb::catalog::mdb_read_catalog;
 use mdbtools::libmdb::data::{
-    mdb_bind_column, mdb_bind_column_by_name, mdb_fetch_row, mdb_find_row, mdb_rewind_table,
+    mdb_bind_column, mdb_bind_column_by_name, mdb_col_bound_ptr, mdb_col_bound_value_mut,
+    mdb_fetch_row, mdb_find_row, mdb_rewind_table,
 };
 use mdbtools::libmdb::file::{mdb_close, mdb_open};
 use mdbtools::libmdb::index::mdb_read_indices;
@@ -54,10 +55,10 @@ fn cstr(s: &str) -> CString {
     CString::new(s).unwrap()
 }
 
-/// Allocate `n` zeroed MdbFields. MdbField is `#[repr(C)]` with no Clone, so we
-/// can't use `vec![zeroed(); n]`; build the Vec element by element instead.
-unsafe fn zeroed_fields(n: usize) -> Vec<MdbField> {
-    (0..n).map(|_| std::mem::zeroed()).collect()
+/// Allocate `n` default (empty) MdbFields. `MdbField` owns heap (`MdbValue`),
+/// so it must be default-constructed, never `mem::zeroed`.
+fn zeroed_fields(n: usize) -> Vec<MdbField> {
+    (0..n).map(|_| MdbField::default()).collect()
 }
 
 unsafe fn to_string(p: *const c_char) -> String {
@@ -145,7 +146,7 @@ fn test_crack_row_roundtrip_real_rows() {
                 "CustomerID siz odd: {}",
                 cid.siz
             );
-            let raw = std::slice::from_raw_parts(cid.value as *const u8, cid.siz as usize);
+            let raw = cid.value.as_bytes();
             // text is plain ASCII in Jet3
             assert!(
                 raw.iter().all(|b| b.is_ascii()),
@@ -187,17 +188,12 @@ fn test_pack_then_crack_roundtrip() {
         let nf = mdb_crack_row(&mut *(table), masked_start, row_size, fields.as_mut_ptr());
         assert!(nf >= 0, "initial crack failed");
 
-        // Capture the original (value bytes, siz, is_null) for each non-null
-        // field by copying the bytes out of pg_buf before we repack (packing
-        // copies from fields[].value which points into pg_buf).
-        let mut original: Vec<(Vec<u8>, c_int, u8)> = Vec::with_capacity(ncols);
+        // Capture the original (typed value, siz, is_null) for each field.
+        // mdb_crack_row now decodes into an owned MdbValue, so cloning is enough
+        // (no need to copy bytes out of pg_buf before it is overwritten).
+        let mut original: Vec<(MdbValue, c_int, u8)> = Vec::with_capacity(ncols);
         for f in &fields {
-            let bytes = if f.is_null == 0 && !f.value.is_null() && f.siz > 0 {
-                std::slice::from_raw_parts(f.value as *const u8, f.siz as usize).to_vec()
-            } else {
-                Vec::new()
-            };
-            original.push((bytes, f.siz, f.is_null));
+            original.push((f.value.clone(), f.siz, f.is_null));
         }
 
         // Pack the fields into a fresh buffer.
@@ -228,7 +224,7 @@ fn test_pack_then_crack_roundtrip() {
         // Verify each non-null field's bytes survived the round trip.
         let mut checked = 0;
         for i in 0..ncols {
-            let (orig_bytes, orig_siz, orig_null) = &original[i];
+            let (orig_val, orig_siz, orig_null) = &original[i];
             let f2 = &fields2[i];
             assert_eq!(
                 f2.is_null, *orig_null,
@@ -240,11 +236,9 @@ fn test_pack_then_crack_roundtrip() {
                     "field {i} size changed across pack/crack ({} -> {})",
                     *orig_siz, f2.siz
                 );
-                let got = std::slice::from_raw_parts(f2.value as *const u8, f2.siz as usize);
                 assert_eq!(
-                    got,
-                    orig_bytes.as_slice(),
-                    "field {i} value bytes changed across pack/crack"
+                    &f2.value, orig_val,
+                    "field {i} value changed across pack/crack"
                 );
                 checked += 1;
             }
@@ -291,24 +285,12 @@ unsafe fn read_first_contactname(path: &PathBuf) -> String {
             ci_idx = i;
         }
     }
-    let mut bufs: Vec<*mut c_char> = Vec::with_capacity(ncols);
-    let mut lens: Vec<c_int> = vec![0; ncols];
     for i in 0..ncols {
-        let b = libc::malloc(MDB_BIND_SIZE) as *mut c_char;
-        bufs.push(b);
-        mdb_bind_column(
-            &mut *table,
-            (i + 1) as c_int,
-            b as *mut c_void,
-            &mut lens[i],
-        );
+        mdb_bind_column(&mut *table, (i + 1) as c_int, MDB_BIND_SIZE);
     }
     mdb_rewind_table(&mut *table);
     assert!(mdb_fetch_row(&mut *table) != 0, "no rows");
-    let v = to_string(bufs[ci_idx]);
-    for b in &bufs {
-        libc::free(*b as *mut c_void);
-    }
+    let v = to_string(mdb_col_bound_ptr(&*mdb_column(&(*table).columns, ci_idx)));
     mdb_close(mdb);
     v
 }
@@ -369,30 +351,11 @@ fn test_replace_row_persists() {
             let nf = mdb_crack_row(&mut *(table), masked_start, row_size, fields.as_mut_ptr());
             assert!(nf >= 0, "crack failed");
 
-            // The fields' `value` pointers reference the live pg_buf. Packing
-            // copies those bytes out, so we must keep backing buffers alive for
-            // any field whose value we want preserved. Snapshot every non-null
-            // field into its own owned buffer, then repoint value at it.
-            let mut backing: Vec<Vec<u8>> = Vec::with_capacity(ncols);
-            for i in 0..ncols {
-                let f = &fields[i];
-                if f.is_null == 0 && !f.value.is_null() && f.siz > 0 {
-                    backing.push(
-                        std::slice::from_raw_parts(f.value as *const u8, f.siz as usize).to_vec(),
-                    );
-                } else {
-                    backing.push(Vec::new());
-                }
-            }
-            // Replace the ContactName backing bytes with the new value.
-            backing[ci_idx] = new_value.as_bytes().to_vec();
-            // Repoint every field at its owned buffer.
-            for i in 0..ncols {
-                if !backing[i].is_empty() {
-                    fields[i].value = backing[i].as_mut_ptr() as *mut c_void;
-                    fields[i].siz = backing[i].len() as c_int;
-                }
-            }
+            // Each field now owns its decoded MdbValue, so the other columns
+            // round-trip through pack untouched. Just override ContactName (a
+            // text column) with the new value.
+            fields[ci_idx].value = MdbValue::Text(new_value.as_bytes().to_vec());
+            fields[ci_idx].siz = new_value.len() as c_int;
 
             let mut packed: Vec<u8> = vec![0u8; 4096];
             let packed_size =
@@ -438,31 +401,25 @@ fn test_update_row_guard_does_not_corrupt() {
 
         {
             let (mdb, table) = open_table(&copy, MdbFileFlags::MDB_WRITABLE, "Customers");
-            let mut data: Vec<c_char> = vec![0; 256];
-            let mut len: c_int = 0;
-            let colnum = mdb_bind_column_by_name(
-                &mut *table,
-                b"ContactName",
-                data.as_mut_ptr() as *mut c_void,
-                &mut len,
-            );
+            let colnum = mdb_bind_column_by_name(&mut *table, b"ContactName", 256);
             assert!(colnum > 0, "bind ContactName failed");
+            let col = mdb_column(&(*table).columns, (colnum - 1) as usize);
 
             mdb_rewind_table(&mut *table);
             assert!(mdb_fetch_row(&mut *table) != 0, "no row to update");
-            assert_eq!(to_string(data.as_ptr()), original_value);
+            assert_eq!(to_string(mdb_col_bound_ptr(&*col)), original_value);
 
             // attempt a same-length change
             let new_value: String = original_value.chars().map(|_| 'Z').collect();
             let nv = cstr(&new_value);
             let nv_bytes = nv.as_bytes_with_nul();
-            std::ptr::copy_nonoverlapping(
-                nv_bytes.as_ptr() as *const c_char,
-                data.as_mut_ptr(),
+            // write new value into the column's owned buffer + set its length
+            let buf = mdb_col_bound_value_mut(&mut *col);
+            buf[..nv_bytes.len()].copy_from_slice(std::slice::from_raw_parts(
+                nv_bytes.as_ptr() as *const u8,
                 nv_bytes.len(),
-            );
-            len = new_value.len() as c_int;
-            let _ = &len;
+            ));
+            (*col).bound_len = new_value.len() as i32;
 
             let rc = mdb_update_row(&mut *(table));
             eprintln!("mdb_update_row rc={rc} (guard abort expected)");

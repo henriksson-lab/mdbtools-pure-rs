@@ -12,6 +12,7 @@
 
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int, c_void};
+// c_int/c_void are still used (mdb_find_pg_row out-params, OLE blob frees, chunk pointers).
 
 use mdbtools::libmdb::catalog::*;
 use mdbtools::libmdb::data::*;
@@ -66,28 +67,12 @@ unsafe fn col_index(table: *mut MdbTableDef, name: &str) -> Option<usize> {
     None
 }
 
-/// Bind a fresh MDB_BIND_SIZE buffer to every column; returns (bufs, lens).
-unsafe fn bind_all(table: *mut MdbTableDef) -> (Vec<*mut c_char>, Box<Vec<c_int>>) {
+/// Bind every column with a fresh MDB_BIND_SIZE output buffer. Each column now
+/// owns its buffer, so values are read back via `mdb_col_bound_ptr`/the column.
+unsafe fn bind_all(table: *mut MdbTableDef) {
     let ncols = (*table).num_cols as usize;
-    let mut lens = Box::new(vec![0 as c_int; ncols]);
-    let mut bufs: Vec<*mut c_char> = Vec::with_capacity(ncols);
     for i in 0..ncols {
-        let buf = libc::malloc(MDB_BIND_SIZE) as *mut c_char;
-        assert!(!buf.is_null());
-        bufs.push(buf);
-        mdb_bind_column(
-            &mut *table,
-            (i + 1) as c_int,
-            buf as *mut c_void,
-            &mut lens[i],
-        );
-    }
-    (bufs, lens)
-}
-
-unsafe fn free_bufs(bufs: &[*mut c_char]) {
-    for &b in bufs {
-        libc::free(b as *mut c_void);
+        mdb_bind_column(&mut *table, (i + 1) as c_int, MDB_BIND_SIZE);
     }
 }
 
@@ -189,12 +174,12 @@ fn test_datetime_custom_format() {
         assert_eq!((*col_at(table, od)).col_type, MDB_DATETIME);
 
         mdb_rewind_table(&mut *table);
-        let (bufs, _lens) = bind_all(table);
+        bind_all(table);
         // first row that actually has an OrderDate
         let mut default_str = String::new();
         let mut steps = 0;
         while mdb_fetch_row(&mut *table) != 0 {
-            let s = cstr(bufs[od]);
+            let s = cstr(mdb_col_bound_ptr(&*col_at(table, od)));
             if !s.is_empty() {
                 default_str = s;
                 break;
@@ -204,7 +189,6 @@ fn test_datetime_custom_format() {
                 break;
             }
         }
-        free_bufs(&bufs);
         assert!(!default_str.is_empty(), "no non-empty OrderDate found");
         eprintln!("OrderDate default-format = {default_str:?}");
         mdb_close(mdb);
@@ -218,11 +202,11 @@ fn test_datetime_custom_format() {
         let table = open_table(mdb, "Orders");
         let od = col_index(table, "OrderDate").unwrap();
         mdb_rewind_table(&mut *table);
-        let (bufs, _lens) = bind_all(table);
+        bind_all(table);
         let mut custom_str = String::new();
         let mut steps = 0;
         while mdb_fetch_row(&mut *table) != 0 {
-            let s = cstr(bufs[od]);
+            let s = cstr(mdb_col_bound_ptr(&*col_at(table, od)));
             if !s.is_empty() {
                 custom_str = s;
                 break;
@@ -232,7 +216,6 @@ fn test_datetime_custom_format() {
                 break;
             }
         }
-        free_bufs(&bufs);
         mdb_close(mdb);
 
         eprintln!("OrderDate custom-format = {custom_str:?}");
@@ -283,15 +266,14 @@ fn test_boolean_format() {
             "Discontinued is BOOL"
         );
         mdb_rewind_table(&mut *table);
-        let (bufs, _lens) = bind_all(table);
+        bind_all(table);
         let mut words: Vec<String> = Vec::new();
         while mdb_fetch_row(&mut *table) != 0 {
-            words.push(cstr(bufs[di]));
+            words.push(cstr(mdb_col_bound_ptr(&*col_at(table, di))));
             if words.len() >= 25 {
                 break;
             }
         }
-        free_bufs(&bufs);
         mdb_close(mdb);
 
         assert!(!words.is_empty(), "no Products rows fetched");
@@ -315,15 +297,14 @@ fn test_boolean_format() {
         let table = open_table(mdb, "Products");
         let di = col_index(table, "Discontinued").unwrap();
         mdb_rewind_table(&mut *table);
-        let (bufs, _lens) = bind_all(table);
+        bind_all(table);
         let mut nums: Vec<String> = Vec::new();
         while mdb_fetch_row(&mut *table) != 0 {
-            nums.push(cstr(bufs[di]));
+            nums.push(cstr(mdb_col_bound_ptr(&*col_at(table, di))));
             if nums.len() >= 25 {
                 break;
             }
         }
-        free_bufs(&bufs);
         mdb_close(mdb);
 
         eprintln!(
@@ -369,7 +350,7 @@ fn test_ole_chunked_equals_full() {
         assert_eq!((*col_at(table, pi)).col_type, MDB_OLE, "Photo is OLE");
 
         mdb_rewind_table(&mut *table);
-        let (bufs, _lens) = bind_all(table);
+        bind_all(table);
         assert!(mdb_fetch_row(&mut *table) != 0, "no Employees rows");
         let photo_col = col_at(table, pi);
 
@@ -382,7 +363,6 @@ fn test_ole_chunked_equals_full() {
         );
         let full_bytes = std::slice::from_raw_parts(full_ptr as *const u8, full_size).to_vec();
         libc::free(full_ptr);
-        free_bufs(&bufs);
         eprintln!("Photo full read size = {full_size}");
         mdb_close(mdb);
 
@@ -394,17 +374,17 @@ fn test_ole_chunked_equals_full() {
         let table = open_table(mdb, "Employees");
         let pi = col_index(table, "Photo").unwrap();
         mdb_rewind_table(&mut *table);
-        let (bufs, _lens) = bind_all(table);
+        bind_all(table);
         assert!(mdb_fetch_row(&mut *table) != 0);
         let photo_col = col_at(table, pi);
 
-        // Preserve the original OLE descriptor (the bound buffer) so
+        // Preserve the original OLE descriptor (the column's bound buffer) so
         // mdb_ole_read_next can do its multi-page check, exactly as
         // mdb_ole_read_full does internally.
         let mut ole_ptr = [0u8; MDB_MEMO_OVERHEAD as usize];
         libc::memcpy(
             ole_ptr.as_mut_ptr() as *mut c_void,
-            (*photo_col).bind_ptr,
+            (*photo_col).bound_value.as_ptr() as *const c_void,
             MDB_MEMO_OVERHEAD as usize,
         );
 
@@ -413,7 +393,7 @@ fn test_ole_chunked_equals_full() {
 
         let mut len = mdb_ole_read(&mut *(mdb), &mut *(photo_col), ole_ptr.as_mut_ptr() as *mut c_void, CHUNK);
         chunked.extend_from_slice(std::slice::from_raw_parts(
-            (*photo_col).bind_ptr as *const u8,
+            (*photo_col).bound_value.as_ptr(),
             len,
         ));
         loop {
@@ -422,11 +402,10 @@ fn test_ole_chunked_equals_full() {
                 break;
             }
             chunked.extend_from_slice(std::slice::from_raw_parts(
-                (*photo_col).bind_ptr as *const u8,
+                (*photo_col).bound_value.as_ptr(),
                 len,
             ));
         }
-        free_bufs(&bufs);
         mdb_close(mdb);
 
         eprintln!("Photo chunked read size = {}", chunked.len());
@@ -457,7 +436,7 @@ fn test_find_pg_row_in_page() {
         let pi = col_index(table, "Photo").unwrap();
 
         mdb_rewind_table(&mut *table);
-        let (bufs, _lens) = bind_all(table);
+        bind_all(table);
         assert!(mdb_fetch_row(&mut *table) != 0);
         let photo_col = col_at(table, pi);
 
@@ -465,7 +444,7 @@ fn test_find_pg_row_in_page() {
 
         // The OLE descriptor: int32 at offset 0 = length+flags, int32 at offset 4
         // = pg_row (only meaningful for non-inline blobs).
-        let ole_ptr = (*photo_col).bind_ptr as *const u8;
+        let ole_ptr = (*photo_col).bound_value.as_ptr();
         let ole_desc = std::slice::from_raw_parts(ole_ptr, 8);
         let ole_len = mdb_get_int32(ole_desc, 0) as u32;
         let inline = (ole_len & 0x80000000) != 0;
@@ -497,7 +476,6 @@ fn test_find_pg_row_in_page() {
                 off as usize + len
             );
         }
-        free_bufs(&bufs);
         mdb_close(mdb);
     }
 }

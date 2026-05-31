@@ -112,13 +112,13 @@ pub fn mdb_set_boolean_fmt_words(mdb: &mut MdbHandle) {
     mdb.boolean_true_value = Some(boolean_true_word);
 }
 
+/// Bind column `col_num` (1-based) for output: the column allocates an owned
+/// `bind_size`-byte buffer that each fetched row's formatted value is written
+/// into (read back via [`mdb_col_bound_value`] / [`mdb_col_bound_len`]). This
+/// replaces the C API's `void *bind_ptr, int *len_ptr` raw user pointers.
+///
 /// int mdb_bind_column(MdbTableDef *table, int col_num, void *bind_ptr, int *len_ptr)
-pub unsafe fn mdb_bind_column(
-    table: &mut MdbTableDef,
-    mut col_num: i32,
-    bind_ptr: *mut c_void,
-    len_ptr: *mut i32,
-) -> i32 {
+pub unsafe fn mdb_bind_column(table: &mut MdbTableDef, mut col_num: i32, bind_size: usize) -> i32 {
     let col: *mut MdbColumn;
 
     if table.columns.is_empty() {
@@ -133,14 +133,7 @@ pub unsafe fn mdb_bind_column(
         col = mdb_column(&table.columns, col_num as usize);
 
         if !col.is_null() {
-            let c = &mut *col;
-            if !bind_ptr.is_null() {
-                c.bind_ptr = bind_ptr;
-            }
-            if !len_ptr.is_null() {
-                c.len_ptr = len_ptr;
-            }
-
+            mdb_col_bind(&mut *col, bind_size);
             return col_num + 1;
         }
     }
@@ -152,8 +145,7 @@ pub unsafe fn mdb_bind_column(
 pub unsafe fn mdb_bind_column_by_name(
     table: &mut MdbTableDef,
     col_name: &[u8],
-    bind_ptr: *mut c_void,
-    len_ptr: *mut i32,
+    bind_size: usize,
 ) -> i32 {
     let mut col_num: i32 = -1;
 
@@ -166,17 +158,55 @@ pub unsafe fn mdb_bind_column_by_name(
         let c = &mut *col;
         if ascii_str_eq_ignore_case(c.name().to_bytes(), col_name) {
             col_num = i as i32 + 1;
-            if !bind_ptr.is_null() {
-                c.bind_ptr = bind_ptr;
-            }
-            if !len_ptr.is_null() {
-                c.len_ptr = len_ptr;
-            }
+            mdb_col_bind(c, bind_size);
             break;
         }
     }
 
     col_num
+}
+
+/// Enable output binding on a column with an owned `bind_size`-byte buffer.
+pub fn mdb_col_bind(col: &mut MdbColumn, bind_size: usize) {
+    col.bound = true;
+    col.bound_value = vec![0u8; bind_size.max(1)];
+    col.bound_len = 0;
+}
+
+/// The current row's formatted value for a bound column, as the full owned
+/// buffer (NUL-terminated; use [`mdb_col_bound_len`] for the byte count, or
+/// treat it as a C string). Empty slice if the column is not bound.
+pub fn mdb_col_bound_value(col: &MdbColumn) -> &[u8] {
+    if col.bound {
+        &col.bound_value
+    } else {
+        &[]
+    }
+}
+
+/// Mutable view of a bound column's buffer (for in-place edits before an
+/// `mdb_update_row`). Empty slice if not bound.
+pub fn mdb_col_bound_value_mut(col: &mut MdbColumn) -> &mut [u8] {
+    if col.bound {
+        &mut col.bound_value
+    } else {
+        &mut []
+    }
+}
+
+/// Length (in bytes) written into a bound column's buffer for the current row.
+pub fn mdb_col_bound_len(col: &MdbColumn) -> i32 {
+    col.bound_len
+}
+
+/// Raw `*const c_char` view of a bound column's buffer (NUL-terminated),
+/// for callers that still format via C-string helpers. Null if not bound.
+pub fn mdb_col_bound_ptr(col: &MdbColumn) -> *const c_char {
+    if col.bound {
+        col.bound_value.as_ptr().cast::<c_char>()
+    } else {
+        std::ptr::null()
+    }
 }
 
 /**
@@ -272,18 +302,15 @@ pub unsafe fn mdb_is_null(null_mask: *mut u8, col_num: i32) -> i32 {
 /// static size_t mdb_xfer_bound_bool(MdbHandle *mdb, MdbColumn *col, int value)
 unsafe fn mdb_xfer_bound_bool(mdb: &MdbHandle, col: &mut MdbColumn, value: i32) -> usize {
     col.cur_value_len = value;
-    if !col.bind_ptr.is_null() {
+    if col.bound {
         let src: &[u8] = if value != 0 {
             mdb.boolean_false_value
         } else {
             mdb.boolean_true_value
         }
         .unwrap_or(b"");
-        let dst = std::slice::from_raw_parts_mut(col.bind_ptr as *mut u8, src.len() + 1);
-        cstrcpy_into(dst, src);
-    }
-    if !col.len_ptr.is_null() {
-        *col.len_ptr = c_str_bytes(col.bind_ptr as *const c_char).len() as i32;
+        cstrcpy_into(&mut col.bound_value, src);
+        col.bound_len = c_str_bytes(col.bound_value.as_ptr() as *const c_char).len() as i32;
     }
 
     1
@@ -300,17 +327,16 @@ unsafe fn mdb_xfer_bound_ole(mdb: &MdbHandle, start: i32, col: &mut MdbColumn, l
         col.cur_value_len = 0;
     }
     // #ifndef MDB_COPY_OLE
-    if !col.bind_ptr.is_null() {
+    let n = MDB_MEMO_OVERHEAD as usize;
+    if col.bound {
         std::ptr::copy_nonoverlapping(
             mdb.pg_buf.as_ptr().add(start as usize),
-            col.bind_ptr as *mut u8,
-            MDB_MEMO_OVERHEAD as usize,
+            col.bound_value.as_mut_ptr(),
+            n,
         );
+        col.bound_len = n as i32;
     }
-    ret = MDB_MEMO_OVERHEAD as usize;
-    if !col.len_ptr.is_null() {
-        *col.len_ptr = ret as i32;
-    }
+    ret = n;
     ret
 }
 
@@ -329,9 +355,9 @@ unsafe fn mdb_xfer_bound_data(
         col.cur_value_start = 0;
         col.cur_value_len = 0;
     }
-    if !col.bind_ptr.is_null() {
+    if col.bound {
         if len == 0 {
-            *(col.bind_ptr as *mut c_char) = 0;
+            col.bound_value[0] = 0;
         } else {
             let str_: Vec<u8>;
             let page = mdb.pg_buf;
@@ -347,13 +373,10 @@ unsafe fn mdb_xfer_bound_data(
             } else {
                 str_ = mdb_col_to_string(mdb, &page, start, col_type, len);
             }
-            let dst = std::slice::from_raw_parts_mut(col.bind_ptr as *mut u8, mdb.bind_size);
-            copy_cstr_into(dst, Some(&str_));
+            copy_cstr_into(&mut col.bound_value, Some(&str_));
         }
-        ret = c_str_bytes(col.bind_ptr as *const c_char).len() as i32;
-        if !col.len_ptr.is_null() {
-            *col.len_ptr = ret;
-        }
+        ret = c_str_bytes(col.bound_value.as_ptr() as *const c_char).len() as i32;
+        col.bound_len = ret;
         return ret as usize;
     }
     0
@@ -403,11 +426,15 @@ pub unsafe fn mdb_read_row(table: &mut MdbTableDef, row: u32) -> i32 {
         return 0;
     }
 
-    fields = g_new_array::<MdbField>(num_cols as usize);
+    // Owned, default-initialized array: `MdbField` now holds heap data
+    // (`MdbValue`), so it must not be raw-malloc'd uninitialized (assigning a
+    // value over garbage would drop garbage) nor raw-freed (the values must be
+    // dropped). The Vec handles both; `fields` is just a view into it.
+    let mut fields_owned: Vec<MdbField> = (0..num_cols as usize).map(|_| MdbField::default()).collect();
+    fields = fields_owned.as_mut_ptr();
 
     num_fields = mdb_crack_row(&mut *table_ptr, row_start, row_size, fields);
     if num_fields < 0 || mdb_test_sargs(&mut *table_ptr, fields, num_fields) == 0 {
-        g_free(fields as *mut c_void);
         return 0;
     }
 
@@ -419,8 +446,7 @@ pub unsafe fn mdb_read_row(table: &mut MdbTableDef, row: u32) -> i32 {
         _mdb_attempt_bind(&mut *mdb, &mut *col, f.is_null, f.start, f.siz);
     }
 
-    g_free(fields as *mut c_void);
-
+    drop(fields_owned);
     1
 }
 
@@ -601,26 +627,22 @@ pub unsafe fn mdb_fetch_row(table: &mut MdbTableDef) -> i32 {
 /// void mdb_data_dump(MdbTableDef *table)
 pub unsafe fn mdb_data_dump(table: &mut MdbTableDef) {
     let num_cols = table.num_cols;
-    let mut bound_values = vec![Some(vec![0u8; MDB_BIND_SIZE]); num_cols as usize];
+    let mut bound = vec![false; num_cols as usize];
 
     for i in 0..num_cols {
-        let bound_value = bound_values[i as usize].as_mut().unwrap();
-        let ret = mdb_bind_column(
-            table,
-            (i + 1) as i32,
-            bound_value.as_mut_ptr().cast::<c_void>(),
-            std::ptr::null_mut(),
-        );
+        let ret = mdb_bind_column(table, (i + 1) as i32, MDB_BIND_SIZE);
         if ret == -1 {
             eprintln!("error binding column {}", (i + 1) as i32);
-            bound_values[i as usize] = None;
+        } else {
+            bound[i as usize] = true;
         }
     }
     mdb_rewind_table(table);
     while mdb_fetch_row(table) != 0 {
         for i in 0..num_cols {
-            if let Some(bound_value) = &bound_values[i as usize] {
-                let s = String::from_utf8_lossy(nul_terminated_bytes(bound_value));
+            if bound[i as usize] {
+                let col = mdb_column(&table.columns, i as usize);
+                let s = String::from_utf8_lossy(nul_terminated_bytes(mdb_col_bound_value(&*col)));
                 println!("column {} is {}", (i + 1) as i32, s);
             }
         }
@@ -679,10 +701,10 @@ pub unsafe fn mdb_ole_read_next(
     mdb_debug!(MDB_DEBUG_OLE, "start {} len {}", row_start, len);
 
     let c = &mut *col;
-    if !c.bind_ptr.is_null() {
+    if c.bound {
         std::ptr::copy_nonoverlapping(
             mdb.alt_pg_buf.as_ptr().add(row_start as usize + 4),
-            c.bind_ptr as *mut u8,
+            c.bound_value.as_mut_ptr(),
             len - 4,
         );
     }
@@ -717,18 +739,18 @@ pub unsafe fn mdb_ole_read(
 
     if (ole_len & 0x80000000) != 0 {
         /* inline ole field, if we can satisfy it, then do it */
-        let c = &*col;
+        let c = &mut *col;
         len = (c.cur_value_len - MDB_MEMO_OVERHEAD) as usize;
         if chunk_size < len {
             return 0;
         }
-        if !c.bind_ptr.is_null() {
+        if c.bound {
             std::ptr::copy_nonoverlapping(
                 (*mdb)
                     .pg_buf
                     .as_ptr()
                     .add((c.cur_value_start + MDB_MEMO_OVERHEAD) as usize),
-                c.bind_ptr as *mut u8,
+                c.bound_value.as_mut_ptr(),
                 len,
             );
         }
@@ -751,16 +773,16 @@ pub unsafe fn mdb_ole_read(
         }
         mdb_debug!(MDB_DEBUG_OLE, "start {} len {}", row_start, len);
 
-        let c = &*col;
-        if !c.bind_ptr.is_null() {
+        let c = &mut *col;
+        if c.bound {
             std::ptr::copy_nonoverlapping(
                 mdb.alt_pg_buf.as_ptr().add(row_start as usize),
-                c.bind_ptr as *mut u8,
+                c.bound_value.as_mut_ptr(),
                 len,
             );
             if mdb_get_option(MDB_DEBUG_OLE as u64) != 0 {
                 mdb_buffer_dump(
-                    std::slice::from_raw_parts(c.bind_ptr as *const u8, 16),
+                    std::slice::from_raw_parts(c.bound_value.as_ptr(), 16),
                     0,
                     16,
                 );
@@ -788,10 +810,10 @@ pub unsafe fn mdb_ole_read(
         mdb_debug!(MDB_DEBUG_OLE, "start {} len {}", row_start, len);
 
         let c = &mut *col;
-        if !c.bind_ptr.is_null() {
+        if c.bound {
             std::ptr::copy_nonoverlapping(
                 mdb.alt_pg_buf.as_ptr().add(row_start as usize + 4),
-                c.bind_ptr as *mut u8,
+                c.bound_value.as_mut_ptr(),
                 len - 4,
             );
         }
@@ -824,12 +846,11 @@ pub unsafe fn mdb_ole_read_full(
     let mut len: usize;
     let mut pos: usize;
 
-    let bind_ptr = (*col).bind_ptr;
-    std::ptr::copy_nonoverlapping(
-        bind_ptr as *const u8,
-        ole_ptr.as_mut_ptr(),
-        MDB_MEMO_OVERHEAD as usize,
-    );
+    // The bound buffer holds the 12-byte OLE descriptor after fetch; copy it
+    // out (mdb_ole_read overwrites the buffer with blob chunks), then loop
+    // accumulating each chunk into `result`.
+    let buf_ptr = (*col).bound_value.as_ptr();
+    std::ptr::copy_nonoverlapping(buf_ptr, ole_ptr.as_mut_ptr(), MDB_MEMO_OVERHEAD as usize);
 
     len = mdb_ole_read(
         mdb,
@@ -837,7 +858,8 @@ pub unsafe fn mdb_ole_read_full(
         ole_ptr.as_mut_ptr().cast::<c_void>(),
         OLE_BUFFER_SIZE,
     );
-    std::ptr::copy_nonoverlapping(bind_ptr as *const u8, result as *mut u8, len);
+    let buf_ptr = (*col).bound_value.as_ptr();
+    std::ptr::copy_nonoverlapping(buf_ptr, result as *mut u8, len);
     pos = len;
     loop {
         len = mdb_ole_read_next(mdb, col, ole_ptr.as_mut_ptr().cast::<c_void>());
@@ -852,7 +874,8 @@ pub unsafe fn mdb_ole_read_full(
                 return std::ptr::null_mut();
             }
         }
-        std::ptr::copy_nonoverlapping(bind_ptr as *const u8, result.add(pos) as *mut u8, len);
+        let buf_ptr = (*col).bound_value.as_ptr();
+        std::ptr::copy_nonoverlapping(buf_ptr, result.add(pos) as *mut u8, len);
         pos += len;
     }
     if !size.is_null() {

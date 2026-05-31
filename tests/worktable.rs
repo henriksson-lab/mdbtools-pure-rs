@@ -208,7 +208,7 @@ fn test_temp_columns_end_fixed_offsets() {
 #[test]
 fn test_fill_temp_field() {
     unsafe {
-        let mut field: MdbField = std::mem::zeroed();
+        let mut field: MdbField = MdbField::default();
         let mut payload: [u8; 4] = [1, 2, 3, 4];
         let valptr = payload.as_mut_ptr() as *mut c_void;
 
@@ -217,7 +217,8 @@ fn test_fill_temp_field() {
             /*start*/ 7, /*colnum*/ 2,
         );
 
-        assert_eq!(field.value, valptr, "value ptr");
+        // The raw bytes are captured into an owned MdbValue.
+        assert_eq!(field.value.as_bytes(), &payload, "value bytes");
         assert_eq!(field.siz, 4, "siz");
         assert_eq!(field.is_fixed, 1, "is_fixed");
         assert_eq!(field.is_null, 0, "is_null");
@@ -226,7 +227,7 @@ fn test_fill_temp_field() {
 
         // A second fill with different (null) values overwrites cleanly.
         mdb_fill_temp_field(&mut field, std::ptr::null_mut(), 0, false, true, 0, 0);
-        assert!(field.value.is_null(), "value reset to null");
+        assert!(!field.value.is_set(), "value reset to null");
         assert_eq!(field.siz, 0);
         assert_eq!(field.is_fixed, 0);
         assert_eq!(field.is_null, 1);

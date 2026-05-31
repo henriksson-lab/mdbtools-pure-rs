@@ -148,14 +148,14 @@ pub unsafe fn check_row(mdb: &mut MdbHandle, idx: &mut MdbIndex, pg: u32, row: i
         // with NUL up to n. The original code then forcibly NUL-terminates at
         // position `siz`. Mirror that byte-for-byte.
         let siz = fields[elem].siz as usize;
-        let src = fields[elem].value as *const u8;
+        let src = fields[elem].value.to_disk_bytes(col_ref.col_type);
         let mut k = 0usize;
         let mut hit_nul = false;
         while k < siz {
             if hit_nul {
                 buf[k] = 0;
             } else {
-                let b = *src.add(k);
+                let b = src.get(k).copied().unwrap_or(0);
                 buf[k] = b;
                 if b == 0 {
                     hit_nul = true;

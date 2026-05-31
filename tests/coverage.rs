@@ -2,13 +2,15 @@
 //! the Access-2007 (`.accdb`, Jet4/ACE) on-disk format.
 
 use std::ffi::{CStr, CString};
-use std::os::raw::{c_char, c_int, c_void};
+use std::os::raw::{c_char, c_int};
 
 use mdbtools::libmdb::fakeglib::*;
 use mdbtools::mdbtools::*;
 
 use mdbtools::libmdb::catalog::{mdb_catalog_entry, mdb_read_catalog};
-use mdbtools::libmdb::data::{mdb_bind_column, mdb_fetch_row, mdb_rewind_table};
+use mdbtools::libmdb::data::{
+    mdb_bind_column, mdb_col_bound_ptr, mdb_fetch_row, mdb_rewind_table,
+};
 use mdbtools::libmdb::file::{mdb_close, mdb_open};
 use mdbtools::libmdb::index::mdb_read_indices;
 use mdbtools::libmdb::table::{
@@ -36,31 +38,20 @@ unsafe fn cstr(p: *const c_char) -> String {
 unsafe fn read_all_rows(table: *mut MdbTableDef, cap: usize) -> Vec<Vec<String>> {
     let ncols = (*table).num_cols as usize;
     mdb_rewind_table(&mut *table);
-    let mut bufs: Vec<*mut c_char> = Vec::with_capacity(ncols);
-    let mut lens: Vec<c_int> = vec![0; ncols];
     for i in 0..ncols {
-        let buf = libc::malloc(MDB_BIND_SIZE) as *mut c_char;
-        bufs.push(buf);
-        mdb_bind_column(
-            &mut *table,
-            (i + 1) as c_int,
-            buf as *mut c_void,
-            &mut lens[i],
-        );
+        mdb_bind_column(&mut *table, (i + 1) as c_int, MDB_BIND_SIZE);
     }
     let mut rows = Vec::new();
     while mdb_fetch_row(&mut *table) != 0 {
         let mut row = Vec::new();
         for i in 0..ncols {
-            row.push(cstr(bufs[i]));
+            let col = mdb_column(&(*table).columns, i);
+            row.push(cstr(mdb_col_bound_ptr(&*col)));
         }
         rows.push(row);
         if rows.len() >= cap {
             break;
         }
-    }
-    for b in bufs {
-        libc::free(b as *mut c_void);
     }
     rows
 }

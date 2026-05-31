@@ -508,22 +508,14 @@ fn test_real_products_unitprice() {
         let price_idx = price_idx.expect("UnitPrice column not found");
 
         mdb_rewind_table(&mut *table);
-        let mut bufs: Vec<*mut c_char> = Vec::with_capacity(ncols);
-        let mut lens: Vec<c_int> = vec![0; ncols];
         for i in 0..ncols {
-            let buf = libc::malloc(MDB_BIND_SIZE) as *mut c_char;
-            bufs.push(buf);
-            mdb_bind_column(
-                &mut *table,
-                (i + 1) as c_int,
-                buf as *mut c_void,
-                &mut lens[i],
-            );
+            mdb_bind_column(&mut *table, (i + 1) as c_int, MDB_BIND_SIZE);
         }
 
         let mut checked = 0;
         while mdb_fetch_row(&mut *table) != 0 && checked < 5 {
-            let s = CStr::from_ptr(bufs[price_idx])
+            let col = mdb_column(&(*table).columns, price_idx);
+            let s = CStr::from_ptr(mdb_col_bound_ptr(&*col))
                 .to_string_lossy()
                 .into_owned();
             eprintln!("UnitPrice = `{s}`");
@@ -535,9 +527,6 @@ fn test_real_products_unitprice() {
         }
         assert!(checked > 0, "no Products rows fetched");
 
-        for b in bufs {
-            libc::free(b as *mut c_void);
-        }
         mdb_close(mdb);
     }
 }

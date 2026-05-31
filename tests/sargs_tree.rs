@@ -14,13 +14,15 @@
 //! variants compute `node.value <op> field` in the same direction.
 
 use std::ffi::{CStr, CString};
-use std::os::raw::{c_char, c_int, c_void};
+use std::os::raw::{c_char, c_int};
 
 use mdbtools::libmdb::fakeglib::*;
 use mdbtools::mdbtools::*;
 
 use mdbtools::libmdb::catalog::mdb_read_catalog;
-use mdbtools::libmdb::data::{mdb_bind_column, mdb_fetch_row, mdb_rewind_table};
+use mdbtools::libmdb::data::{
+    mdb_bind_column, mdb_col_bound_ptr, mdb_fetch_row, mdb_rewind_table,
+};
 use mdbtools::libmdb::file::{mdb_close, mdb_open};
 use mdbtools::libmdb::iconv::mdb_ascii2unicode;
 use mdbtools::libmdb::sargs::{
@@ -61,13 +63,9 @@ unsafe fn find_col(table: *mut MdbTableDef, name: &str) -> *mut MdbColumn {
 // ---------------------------------------------------------------------------
 
 unsafe fn mk_str(op: c_int, val: &str) -> MdbSargNode {
-    let mut node: MdbSargNode = std::mem::zeroed();
+    let mut node: MdbSargNode = MdbSargNode::default();
     node.op = op;
-    let bytes = val.as_bytes();
-    for (i, b) in bytes.iter().enumerate() {
-        node.value.s[i] = *b as u8;
-    }
-    node.value.s[bytes.len()] = 0;
+    node.value = MdbValue::Text(val.as_bytes().to_vec());
     node
 }
 
@@ -125,10 +123,9 @@ fn test_string_leaf_all_ops() {
 }
 
 unsafe fn mk_int(op: c_int, val: c_int) -> MdbSargNode {
-    let mut node: MdbSargNode = std::mem::zeroed();
+    let mut node: MdbSargNode = MdbSargNode::default();
     node.op = op;
-    node.val_type = MDB_INT as u8;
-    node.value.i = val;
+    node.value = MdbValue::Int(val);
     node
 }
 
@@ -166,10 +163,9 @@ fn test_int_leaf_all_ops() {
         assert_eq!(mdb_test_int(&mut n, 11), 0, "11 !<= 10");
 
         // val_type DOUBLE path: node.value.d is truncated to gint32 for compare
-        let mut nd: MdbSargNode = std::mem::zeroed();
+        let mut nd: MdbSargNode = MdbSargNode::default();
         nd.op = MDB_EQUAL;
-        nd.val_type = MDB_DOUBLE as u8;
-        nd.value.d = 42.0;
+        nd.value = MdbValue::Double(42.0);
         assert_eq!(
             mdb_test_int(&mut nd, 42),
             1,
@@ -240,8 +236,8 @@ impl TextField {
 
     /// Build an MdbField for `col` pointing at our encoded bytes.
     unsafe fn field(&mut self, col: *mut MdbColumn) -> MdbField {
-        let mut f: MdbField = std::mem::zeroed();
-        f.value = self.bytes.as_mut_ptr() as *mut c_void;
+        let mut f: MdbField = MdbField::default();
+        f.value = MdbValue::Text(self.bytes.clone());
         f.siz = self.bytes.len() as c_int;
         f.colnum = (*col).col_num;
         f.is_null = 0;
@@ -289,7 +285,7 @@ fn test_sargs_and_or_not_trees() {
         };
 
         // --- AND tree: Country='Germany' AND City='Berlin' ---
-        let mut and_node: MdbSargNode = std::mem::zeroed();
+        let mut and_node: MdbSargNode = MdbSargNode::default();
         and_node.op = MDB_AND;
         and_node.left = &mut leaf_country;
         and_node.right = &mut leaf_city;
@@ -312,7 +308,7 @@ fn test_sargs_and_or_not_trees() {
         assert_eq!(eval(&mut and_node, "France", "Paris"), 0, "AND: neither");
 
         // --- OR tree: Country='Germany' OR City='Berlin' ---
-        let mut or_node: MdbSargNode = std::mem::zeroed();
+        let mut or_node: MdbSargNode = MdbSargNode::default();
         or_node.op = MDB_OR;
         or_node.left = &mut leaf_country;
         or_node.right = &mut leaf_city;
@@ -323,7 +319,7 @@ fn test_sargs_and_or_not_trees() {
         assert_eq!(eval(&mut or_node, "France", "Paris"), 0, "OR: neither");
 
         // --- NOT tree: NOT (Country='Germany') ---
-        let mut not_node: MdbSargNode = std::mem::zeroed();
+        let mut not_node: MdbSargNode = MdbSargNode::default();
         not_node.op = MDB_NOT;
         not_node.left = &mut leaf_country;
 
@@ -381,7 +377,7 @@ fn test_end_to_end_and_filter() {
         leaf_country.col = country;
         let mut leaf_city = mk_str(MDB_EQUAL, "Berlin");
         leaf_city.col = city;
-        let mut and_node: MdbSargNode = std::mem::zeroed();
+        let mut and_node: MdbSargNode = MdbSargNode::default();
         and_node.op = MDB_AND;
         and_node.left = &mut leaf_country;
         and_node.right = &mut leaf_city;
@@ -389,20 +385,10 @@ fn test_end_to_end_and_filter() {
         (*table).sarg_tree = &mut and_node;
         mdb_rewind_table(&mut *table);
 
-        let mut bufs: Vec<*mut c_char> = Vec::with_capacity(ncols);
-        let mut lens: Vec<c_int> = vec![0; ncols];
         let mut ci = usize::MAX;
         let mut ti = usize::MAX;
         for i in 0..ncols {
-            let buf = libc::malloc(MDB_BIND_SIZE) as *mut c_char;
-            *buf = 0;
-            bufs.push(buf);
-            mdb_bind_column(
-                &mut *table,
-                (i + 1) as c_int,
-                buf as *mut c_void,
-                &mut lens[i],
-            );
+            mdb_bind_column(&mut *table, (i + 1) as c_int, MDB_BIND_SIZE);
             let col = mdb_column(&(*table).columns, i);
             match (*col).name_str().as_ref() {
                 "Country" => ci = i,
@@ -414,8 +400,8 @@ fn test_end_to_end_and_filter() {
         let mut rows = 0;
         let mut guard = 0;
         while mdb_fetch_row(&mut *table) != 0 {
-            let c = cstr(bufs[ci]);
-            let t = cstr(bufs[ti]);
+            let c = cstr(mdb_col_bound_ptr(&*mdb_column(&(*table).columns, ci)));
+            let t = cstr(mdb_col_bound_ptr(&*mdb_column(&(*table).columns, ti)));
             assert_eq!(c, "Germany", "AND filter leaked non-German row: {c:?}");
             assert_eq!(t, "Berlin", "AND filter leaked non-Berlin row: {t:?}");
             rows += 1;
@@ -428,9 +414,6 @@ fn test_end_to_end_and_filter() {
         assert!(rows > 0, "expected at least one Berlin/Germany customer");
 
         (*table).sarg_tree = std::ptr::null_mut();
-        for b in bufs {
-            libc::free(b as *mut c_void);
-        }
         mdb_close(mdb);
     }
 }
@@ -481,26 +464,16 @@ fn test_end_to_end_or_filter_is_union() {
         leaf_g.col = country;
         let mut leaf_f = mk_str(MDB_EQUAL, "France");
         leaf_f.col = country;
-        let mut or_node: MdbSargNode = std::mem::zeroed();
+        let mut or_node: MdbSargNode = MdbSargNode::default();
         or_node.op = MDB_OR;
         or_node.left = &mut leaf_g;
         or_node.right = &mut leaf_f;
         (*table).sarg_tree = &mut or_node;
         mdb_rewind_table(&mut *table);
 
-        let mut bufs: Vec<*mut c_char> = Vec::with_capacity(ncols);
-        let mut lens: Vec<c_int> = vec![0; ncols];
         let mut ci = usize::MAX;
         for i in 0..ncols {
-            let buf = libc::malloc(MDB_BIND_SIZE) as *mut c_char;
-            *buf = 0;
-            bufs.push(buf);
-            mdb_bind_column(
-                &mut *table,
-                (i + 1) as c_int,
-                buf as *mut c_void,
-                &mut lens[i],
-            );
+            mdb_bind_column(&mut *table, (i + 1) as c_int, MDB_BIND_SIZE);
             let col = mdb_column(&(*table).columns, i);
             if (*col).name_str() == "Country" {
                 ci = i;
@@ -510,7 +483,7 @@ fn test_end_to_end_or_filter_is_union() {
         let mut or_count = 0;
         let mut guard = 0;
         while mdb_fetch_row(&mut *table) != 0 {
-            let c = cstr(bufs[ci]);
+            let c = cstr(mdb_col_bound_ptr(&*mdb_column(&(*table).columns, ci)));
             assert!(
                 c == "Germany" || c == "France",
                 "OR filter leaked country {c:?}"
@@ -529,9 +502,6 @@ fn test_end_to_end_or_filter_is_union() {
         );
 
         (*table).sarg_tree = std::ptr::null_mut();
-        for b in bufs {
-            libc::free(b as *mut c_void);
-        }
         mdb_close(mdb);
     }
 }
@@ -540,18 +510,8 @@ fn test_end_to_end_or_filter_is_union() {
 unsafe fn count_rows(table: *mut MdbTableDef) -> usize {
     let ncols = (*table).num_cols as usize;
     mdb_rewind_table(&mut *table);
-    let mut bufs: Vec<*mut c_char> = Vec::with_capacity(ncols);
-    let mut lens: Vec<c_int> = vec![0; ncols];
     for i in 0..ncols {
-        let buf = libc::malloc(MDB_BIND_SIZE) as *mut c_char;
-        *buf = 0;
-        bufs.push(buf);
-        mdb_bind_column(
-            &mut *table,
-            (i + 1) as c_int,
-            buf as *mut c_void,
-            &mut lens[i],
-        );
+        mdb_bind_column(&mut *table, (i + 1) as c_int, MDB_BIND_SIZE);
     }
     let mut n = 0;
     let mut guard = 0;
@@ -561,9 +521,6 @@ unsafe fn count_rows(table: *mut MdbTableDef) -> usize {
         if guard > 1000 {
             break;
         }
-    }
-    for b in bufs {
-        libc::free(b as *mut c_void);
     }
     n
 }
@@ -584,11 +541,11 @@ fn test_walk_tree_visits_all_nodes() {
         let mut leaf1 = mk_str(MDB_EQUAL, "a");
         let mut leaf2 = mk_str(MDB_EQUAL, "b");
         let mut leaf3 = mk_str(MDB_EQUAL, "c");
-        let mut or_node: MdbSargNode = std::mem::zeroed();
+        let mut or_node: MdbSargNode = MdbSargNode::default();
         or_node.op = MDB_OR;
         or_node.left = &mut leaf2;
         or_node.right = &mut leaf3;
-        let mut and_node: MdbSargNode = std::mem::zeroed();
+        let mut and_node: MdbSargNode = MdbSargNode::default();
         and_node.op = MDB_AND;
         and_node.left = &mut leaf1;
         and_node.right = &mut or_node;
@@ -658,7 +615,7 @@ fn test_find_indexable_sargs_adds_to_indexed_column() {
         leaf_l.col = other;
         let mut leaf_r = mk_str(MDB_EQUAL, "y");
         leaf_r.col = other;
-        let mut or_node: MdbSargNode = std::mem::zeroed();
+        let mut or_node: MdbSargNode = MdbSargNode::default();
         or_node.op = MDB_OR;
         or_node.left = &mut leaf_l;
         or_node.right = &mut leaf_r;

@@ -251,24 +251,20 @@ fn test_bind_out_of_range_column() {
         let ncols = (*table).num_cols as c_int;
         assert!(ncols > 0);
 
-        let mut dummy_len: c_int = 0;
-        let buf = libc::malloc(MDB_BIND_SIZE) as *mut c_void;
-        assert!(!buf.is_null());
-
         // col 0: invalid (mdb_bind_column is 1-based; 0 -> internal index -1).
-        let r0 = mdb_bind_column(&mut *table, 0, buf, &mut dummy_len);
+        let r0 = mdb_bind_column(&mut *table, 0, MDB_BIND_SIZE);
         assert_eq!(r0, -1, "bind col 0 should return -1");
 
         // col num_cols+1: past the end.
-        let r_over = mdb_bind_column(&mut *table, ncols + 1, buf, &mut dummy_len);
+        let r_over = mdb_bind_column(&mut *table, ncols + 1, MDB_BIND_SIZE);
         assert_eq!(r_over, -1, "bind col num_cols+1 should return -1");
 
         // a wildly large column number.
-        let r_huge = mdb_bind_column(&mut *table, 100_000, buf, &mut dummy_len);
+        let r_huge = mdb_bind_column(&mut *table, 100_000, MDB_BIND_SIZE);
         assert_eq!(r_huge, -1, "bind huge col should return -1");
 
         // negative column number.
-        let r_neg = mdb_bind_column(&mut *table, -5, buf, &mut dummy_len);
+        let r_neg = mdb_bind_column(&mut *table, -5, MDB_BIND_SIZE);
         assert_eq!(r_neg, -1, "bind negative col should return -1");
 
         // The table is uncorrupted: a fetch still works without crashing.
@@ -283,7 +279,6 @@ fn test_bind_out_of_range_column() {
         assert!(rows > 0, "fetch after bad binds should still read rows");
         eprintln!("test_bind_out_of_range: fetched {rows} rows after bad binds");
 
-        libc::free(buf);
         mdb_close(mdb);
     }
 }
@@ -369,25 +364,24 @@ fn test_rewind_idempotent() {
         let (mdb, table) = open_customers();
         let ncols = (*table).num_cols as usize;
 
-        // Bind a buffer per column so we can capture row contents.
-        let mut bufs: Vec<*mut c_char> = Vec::with_capacity(ncols);
-        let mut lens: Vec<c_int> = vec![0; ncols];
+        // Bind each column so we can capture row contents from the columns.
         for i in 0..ncols {
-            let b = libc::malloc(MDB_BIND_SIZE) as *mut c_char;
-            assert!(!b.is_null());
-            bufs.push(b);
-            mdb_bind_column(
-                &mut *table,
-                (i + 1) as c_int,
-                b as *mut c_void,
-                &mut lens[i],
-            );
+            mdb_bind_column(&mut *table, (i + 1) as c_int, MDB_BIND_SIZE);
         }
+
+        // Helper to read the current row across all columns via the column
+        // accessors. `move` captures the raw `table` pointer by copy so the
+        // closure holds no borrow of the `table` binding.
+        let read_row = move || -> Vec<String> {
+            (0..ncols)
+                .map(|i| cstr(mdb_col_bound_ptr(&*mdb_column(&(*table).columns, i))))
+                .collect()
+        };
 
         // First scan: capture row 1.
         mdb_rewind_table(&mut *table);
         assert_ne!(mdb_fetch_row(&mut *table), 0, "expected at least one row");
-        let first_pass: Vec<String> = bufs.iter().map(|&b| cstr(b)).collect();
+        let first_pass: Vec<String> = read_row();
 
         // Advance a couple more rows to move the cursor.
         let _ = mdb_fetch_row(&mut *table);
@@ -400,7 +394,7 @@ fn test_rewind_idempotent() {
             0,
             "expected first row again after rewind"
         );
-        let second_pass: Vec<String> = bufs.iter().map(|&b| cstr(b)).collect();
+        let second_pass: Vec<String> = read_row();
 
         eprintln!("rewind first row pass1={first_pass:?}");
         eprintln!("rewind first row pass2={second_pass:?}");
@@ -409,9 +403,6 @@ fn test_rewind_idempotent() {
             "rewind should yield the identical first row"
         );
 
-        for b in bufs {
-            libc::free(b as *mut c_void);
-        }
         mdb_close(mdb);
     }
 }

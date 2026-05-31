@@ -197,27 +197,10 @@ unsafe fn col_index(table: *mut MdbTableDef, name: &str) -> Option<usize> {
     None
 }
 
-unsafe fn bind_all(table: *mut MdbTableDef) -> (Vec<*mut c_char>, Box<Vec<c_int>>) {
+unsafe fn bind_all(table: *mut MdbTableDef) {
     let ncols = (*table).num_cols as usize;
-    let mut lens = Box::new(vec![0 as c_int; ncols]);
-    let mut bufs: Vec<*mut c_char> = Vec::with_capacity(ncols);
     for i in 0..ncols {
-        let buf = libc::malloc(MDB_BIND_SIZE) as *mut c_char;
-        assert!(!buf.is_null());
-        bufs.push(buf);
-        mdb_bind_column(
-            &mut *table,
-            (i + 1) as c_int,
-            buf as *mut c_void,
-            &mut lens[i],
-        );
-    }
-    (bufs, lens)
-}
-
-unsafe fn free_bufs(bufs: &[*mut c_char]) {
-    for &b in bufs {
-        libc::free(b as *mut c_void);
+        mdb_bind_column(&mut *table, (i + 1) as c_int, MDB_BIND_SIZE);
     }
 }
 
@@ -241,14 +224,14 @@ unsafe fn check_money_column(
     );
 
     mdb_rewind_table(&mut *table);
-    let (bufs, _lens) = bind_all(table);
+    bind_all(table);
 
     // Collect the bound strings first. We must NOT write into pg_buf while the
     // fetch loop is live, since mdb_fetch_row reads/cracks rows straight out of
     // pg_buf and corrupting it derails the row parser.
     let mut values: Vec<String> = Vec::new();
     while mdb_fetch_row(&mut *table) != 0 {
-        let s = cstr(bufs[ci]);
+        let s = cstr(mdb_col_bound_ptr(&*col_at(table, ci)));
         if s.is_empty() {
             continue;
         }
@@ -257,7 +240,6 @@ unsafe fn check_money_column(
             break;
         }
     }
-    free_bufs(&bufs);
 
     assert!(
         !values.is_empty(),

@@ -217,7 +217,9 @@ pub unsafe fn yyparse(sql: &mut MdbSQL, lexer: crate::sql::lexer::Lexer) -> i32 
 
 /// static MdbSargNode * mdb_sql_alloc_node(void)
 unsafe fn mdb_sql_alloc_node() -> *mut MdbSargNode {
-    g_new0::<MdbSargNode>()
+    // Box (not `g_new0`): the node owns an `MdbValue` which can carry a `Vec`,
+    // so it must be properly constructed and dropped (see `mdb_sql_free_tree`).
+    Box::into_raw(Box::new(MdbSargNode::default()))
 }
 
 /// Copy a Rust string into a fixed-size NUL-terminated C buffer (passed as
@@ -371,9 +373,6 @@ unsafe fn mdb_sql_free(sql: &mut MdbSQL) {
 
     /* Free bindings  */
     mdb_sql_unbind_all(sql);
-    for value in (*sql).bound_values.drain(..) {
-        g_free(value as *mut c_void);
-    }
 }
 
 /// void mdb_sql_close(MdbSQL *sql)
@@ -422,7 +421,9 @@ pub unsafe fn mdb_sql_free_tree(tree: *mut MdbSargNode) {
     if !parent.is_null() {
         drop(Box::from_raw(parent as *mut Vec<u8>));
     }
-    g_free(tree as *mut c_void);
+    // Reconstitute the `Box` from `mdb_sql_alloc_node` and drop it (frees the
+    // node and any `Vec` inside its `MdbValue`).
+    drop(Box::from_raw(tree));
 }
 
 /// void mdb_sql_push_node(MdbSQL *sql, MdbSargNode *node)
@@ -529,19 +530,19 @@ pub unsafe fn mdb_sql_dump_node(node: &mut MdbSargNode, level: i32) {
             println!(" not");
         }
         MDB_LT => {
-            println!(" < {}", n.value.i);
+            println!(" < {}", n.value.as_i32());
         }
         MDB_GT => {
-            println!(" > {}", n.value.i);
+            println!(" > {}", n.value.as_i32());
         }
         MDB_LIKE => {
-            println!(" like {}", cstr_lossy(n.value.s.as_ptr() as *const c_char));
+            println!(" like {}", String::from_utf8_lossy(n.value.as_bytes()));
         }
         MDB_ILIKE => {
-            println!(" ilike {}", cstr_lossy(n.value.s.as_ptr() as *const c_char));
+            println!(" ilike {}", String::from_utf8_lossy(n.value.as_bytes()));
         }
         MDB_EQUAL => {
-            println!(" = {}", n.value.i);
+            println!(" = {}", n.value.as_i32());
         }
         _ => {}
     }
@@ -861,7 +862,7 @@ pub unsafe fn mdb_sql_eval_expr_bytes(
         let n: &mut MdbSargNode = &mut *node;
         n.op = MDB_EQUAL;
         n.col = std::ptr::null_mut();
-        n.value.i = if compar != 0 { 1 } else { 0 };
+        n.value = MdbValue::Int(if compar != 0 { 1 } else { 0 });
     }
     mdb_sql_push_node(sql, node);
     0
@@ -883,28 +884,19 @@ pub unsafe fn mdb_sql_add_sarg_bytes(
 
         if let Some(constant) = constant {
             if constant.first() == Some(&b'\'') {
-                // Copy the contents between the surrounding quotes into the
-                // fixed C-compatible sarg value buffer.
-                let buf_size = std::mem::size_of_val(&n.value.s);
-                let body_len = constant.len().saturating_sub(2);
-                let max = buf_size.saturating_sub(1).min(body_len);
-                let body = constant.get(1..1 + max).unwrap_or_default();
-                for (k, &b) in body.iter().enumerate() {
-                    n.value.s[k] = b;
-                }
-                n.value.s[max] = 0;
-                n.val_type = MDB_TEXT as u8;
+                // The contents between the surrounding quotes are the text value
+                // (raw codepage bytes; no UTF-8 assumption, no fixed-size cap).
+                let body = constant
+                    .get(1..constant.len().saturating_sub(1))
+                    .unwrap_or_default();
+                n.value = MdbValue::Text(body.to_vec());
+            } else if constant.iter().any(|&b| b == b'.') {
+                // C code rewrote the dot to the locale's decimal point before
+                // calling strtod; here our strtod expects '.' so the byte stays
+                // as is.
+                n.value = MdbValue::Double(r_strtod_bytes(constant));
             } else {
-                if constant.iter().any(|&b| b == b'.') {
-                    // C code rewrote the dot to the locale's decimal point before
-                    // calling strtod; here our strtod expects '.' so the byte stays
-                    // as is.
-                    n.value.d = r_strtod_bytes(constant);
-                    n.val_type = MDB_DOUBLE as u8;
-                } else {
-                    n.value.i = r_atol_bytes(constant) as i32;
-                    n.val_type = MDB_INT as u8;
-                }
+                n.value = MdbValue::Int(r_atol_bytes(constant) as i32);
             }
         } else {
             /* XXX - do we need to check operator? */
@@ -1312,15 +1304,16 @@ pub unsafe fn mdb_sql_find_sargcol(node: &mut MdbSargNode, table: &mut MdbTableD
         /* Do conversion to required target value type.
          * Plain integers are UNIX timestamps for backwards compatibility of parser
          */
-        if (*col).col_type == MDB_DATETIME && n.val_type as i32 == MDB_INT {
+        if (*col).col_type == MDB_DATETIME && n.value.is_int() {
             // Hand-rolled gmtime: convert UNIX timestamp seconds into
             // a `Tm`, populating only the fields `mdb_tm_to_date`
             // reads (tm_year, tm_mon, tm_mday, tm_hour, tm_min, tm_sec).
             let mut tm: Tm = Tm::default();
-            let t = n.value.i as i64;
+            let t = n.value.as_i32() as i64;
             unix_to_tm(t, &mut tm);
-            mdb_tm_to_date(&mut tm, &mut n.value.d);
-            n.val_type = MDB_DOUBLE as u8;
+            let mut d = 0.0f64;
+            mdb_tm_to_date(&mut tm, &mut d);
+            n.value = MdbValue::DateTime(d);
         }
     }
     0
@@ -1487,13 +1480,12 @@ pub unsafe fn mdb_sql_select(sql: &mut MdbSQL) {
     let _ = found;
 }
 
+/// Bind SQL output column `colnum` (1-based): the underlying table column
+/// allocates an owned `bind_size`-byte buffer. Returns the table column number
+/// (1-based) or -1. (Was `void *varaddr, int *len_ptr`.)
+///
 /// int mdb_sql_bind_column(MdbSQL *sql, int colnum, void *varaddr, int *len_ptr)
-pub unsafe fn mdb_sql_bind_column(
-    sql: &mut MdbSQL,
-    colnum: i32,
-    varaddr: *mut c_void,
-    len_ptr: *mut i32,
-) -> i32 {
+pub unsafe fn mdb_sql_bind_column(sql: &mut MdbSQL, colnum: i32, bind_size: usize) -> i32 {
     let s: &MdbSQL = &*sql;
     if colnum <= 0 || colnum > s.num_columns as i32 {
         return -1;
@@ -1504,12 +1496,7 @@ pub unsafe fn mdb_sql_bind_column(
     let Some(cur_table) = s.cur_table else {
         return -1;
     };
-    mdb_bind_column_by_name(
-        &mut *cur_table.as_ptr(),
-        sqlcol.name_bytes(),
-        varaddr,
-        len_ptr,
-    )
+    mdb_bind_column_by_name(&mut *cur_table.as_ptr(), sqlcol.name_bytes(), bind_size)
 }
 
 /// int mdb_sql_bind_all(MdbSQL *sql)
@@ -1517,22 +1504,31 @@ pub unsafe fn mdb_sql_bind_all(sql: &mut MdbSQL) -> i32 {
     let Some(mdb) = (*sql).mdb else {
         return -1;
     };
+    let bind_size = (*mdb.as_ptr()).bind_size;
+    let Some(cur_table) = (*sql).cur_table else {
+        return -1;
+    };
+    let cur_table = cur_table.as_ptr();
     for i in 0..(*sql).num_columns {
-        let bound_value = g_malloc0((*mdb.as_ptr()).bind_size);
-        (*sql).bound_values.push(bound_value as *mut c_char);
-        if mdb_sql_bind_column(sql, (i + 1) as i32, bound_value, std::ptr::null_mut()) == -1 {
+        let n = mdb_sql_bind_column(sql, (i + 1) as i32, bind_size);
+        if n == -1 {
             mdb_sql_unbind_all(sql);
             return -1;
         }
+        // Alias into the column's owned buffer (stable; never reallocated until
+        // the next bind, and unbind_all clears these first).
+        let col = mdb_column(&(*cur_table).columns, (n - 1) as usize);
+        (*sql)
+            .bound_values
+            .push(mdb_col_bound_ptr(&*col) as *mut c_char);
     }
     (*sql).num_columns as i32
 }
 
 /// void mdb_sql_unbind_all(MdbSQL *sql)
 pub unsafe fn mdb_sql_unbind_all(sql: &mut MdbSQL) {
-    for value in (*sql).bound_values.drain(..) {
-        g_free(value as *mut c_void);
-    }
+    // The buffers are owned by the columns now; just drop the alias pointers.
+    (*sql).bound_values.clear();
 }
 
 /*

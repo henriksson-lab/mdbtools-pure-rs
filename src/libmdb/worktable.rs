@@ -55,7 +55,17 @@ pub unsafe fn mdb_fill_temp_field(
     start: i32,
     colnum: i32,
 ) {
-    field.value = value;
+    // Callers pass already-encoded bytes (or a null pointer for "no value");
+    // wrap them as raw bytes so the packer's Binary passthrough writes them
+    // verbatim. A non-null pointer with siz 0 stays non-null (empty), which the
+    // temp-table pack path reads as "present, not null".
+    field.value = if value.is_null() {
+        MdbValue::Null
+    } else if siz <= 0 {
+        MdbValue::Binary(Vec::new())
+    } else {
+        MdbValue::Binary(std::slice::from_raw_parts(value as *const u8, siz as usize).to_vec())
+    };
     field.siz = siz;
     field.is_fixed = is_fixed as u8;
     field.is_null = is_null as u8;

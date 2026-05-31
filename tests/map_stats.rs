@@ -6,7 +6,7 @@
 //! tool via `mdb_map_find_next` / `mdb_map_find_next_freepage`.
 
 use std::ffi::CString;
-use std::os::raw::{c_char, c_int, c_uint, c_void};
+use std::os::raw::{c_int, c_uint};
 
 use mdbtools::libmdb::catalog::*;
 use mdbtools::libmdb::fakeglib::*;
@@ -90,18 +90,8 @@ unsafe fn open_table(name: &str) -> (*mut MdbHandle, *mut MdbTableDef) {
 unsafe fn scan_all_rows(table: *mut MdbTableDef, cap: usize) -> usize {
     let ncols = (*table).num_cols as usize;
     mdb_rewind_table(&mut *table);
-    let mut bufs: Vec<*mut c_char> = Vec::with_capacity(ncols);
-    let mut lens: Vec<c_int> = vec![0; ncols];
     for i in 0..ncols {
-        let buf = libc::malloc(MDB_BIND_SIZE) as *mut c_char;
-        assert!(!buf.is_null());
-        bufs.push(buf);
-        mdb_bind_column(
-            &mut *table,
-            (i + 1) as c_int,
-            buf as *mut c_void,
-            &mut lens[i],
-        );
+        mdb_bind_column(&mut *table, (i + 1) as c_int, MDB_BIND_SIZE);
     }
     let mut rows = 0usize;
     while mdb_fetch_row(&mut *table) != 0 {
@@ -109,9 +99,6 @@ unsafe fn scan_all_rows(table: *mut MdbTableDef, cap: usize) -> usize {
         if rows >= cap {
             break;
         }
-    }
-    for b in bufs {
-        libc::free(b as *mut c_void);
     }
     rows
 }

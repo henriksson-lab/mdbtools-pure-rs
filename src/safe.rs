@@ -27,7 +27,9 @@ use std::path::Path;
 use std::ptr::NonNull;
 
 use crate::libmdb::catalog::{mdb_catalog_entry, mdb_read_catalog};
-use crate::libmdb::data::{mdb_bind_column, mdb_fetch_row, mdb_rewind_table};
+use crate::libmdb::data::{
+    mdb_bind_column, mdb_col_bound_len, mdb_col_bound_value, mdb_fetch_row, mdb_rewind_table,
+};
 use crate::libmdb::fakeglib::c_str_bytes;
 use crate::libmdb::file::{mdb_close, mdb_open, mdb_read_pg};
 use crate::libmdb::table::{
@@ -627,26 +629,15 @@ impl<'a> Table<'a> {
     /// (the same behaviour you get from the C `mdb-export` tool).
     pub fn rows(&mut self) -> Rows<'_> {
         let ncols = self.num_cols() as usize;
-        let mut bufs: Vec<Box<[u8]>> = Vec::with_capacity(ncols);
-        let mut lens: Vec<i32> = vec![0; ncols];
-        for _ in 0..ncols {
-            bufs.push(vec![0u8; MDB_BIND_SIZE].into_boxed_slice());
-        }
         unsafe {
-            for (i, (buf, len)) in bufs.iter_mut().zip(lens.iter_mut()).enumerate() {
-                mdb_bind_column(
-                    &mut *self.raw_ptr(),
-                    (i + 1) as i32,
-                    buf.as_mut_ptr().cast::<c_void>(),
-                    std::ptr::from_mut(len),
-                );
+            for i in 0..ncols {
+                mdb_bind_column(&mut *self.raw_ptr(), (i + 1) as i32, MDB_BIND_SIZE);
             }
             mdb_rewind_table(&mut *self.raw_ptr());
         }
         Rows {
             raw: self.raw,
-            bufs,
-            lens,
+            ncols,
             exhausted: false,
             _t: PhantomData,
         }
@@ -776,8 +767,7 @@ impl<'a> Column<'a> {
 #[derive(Debug)]
 pub struct Rows<'a> {
     raw: NonNull<MdbTableDef>,
-    bufs: Vec<Box<[u8]>>,
-    lens: Vec<i32>,
+    ncols: usize,
     exhausted: bool,
     _t: PhantomData<&'a mut Table<'a>>,
 }
@@ -796,8 +786,9 @@ impl<'a> Rows<'a> {
             None
         } else {
             Some(Row {
-                bufs: &self.bufs,
-                lens: &self.lens,
+                raw: self.raw,
+                ncols: self.ncols,
+                _t: PhantomData,
             })
         }
     }
@@ -828,35 +819,42 @@ impl FusedIterator for Rows<'_> {}
 /// iterator, so the view is invalidated by the next fetch.
 #[derive(Debug)]
 pub struct Row<'a> {
-    bufs: &'a [Box<[u8]>],
-    lens: &'a [i32],
+    raw: NonNull<MdbTableDef>,
+    ncols: usize,
+    _t: PhantomData<&'a ()>,
 }
 
 impl<'a> Row<'a> {
     /// Number of columns in the row.
     pub fn len(&self) -> usize {
-        self.bufs.len()
+        self.ncols
     }
 
     /// True if the row has no columns (only possible on degenerate tables).
     pub fn is_empty(&self) -> bool {
-        self.bufs.is_empty()
+        self.ncols == 0
     }
 
     /// Borrowed value of column `idx`, or `None` if `idx` is out of range.
     ///
-    /// The bound buffer contains a NUL-terminated, formatted string (the
-    /// `mdb_*` C API formats values into the buffer per the column type).
-    /// We slice it to `lens[idx]` bytes and interpret as UTF-8; non-UTF-8
-    /// bytes are returned as `""`.
+    /// Each column owns a NUL-terminated, formatted-string buffer (the `mdb_*`
+    /// C API formats values into it per the column type). We slice it to the
+    /// column's bound length and interpret as UTF-8; non-UTF-8 bytes are
+    /// returned as `""`.
     pub fn get(&self, idx: usize) -> Option<&str> {
-        let buf = self.bufs.get(idx)?;
-        let len = *self.lens.get(idx)? as usize;
-        // Some columns NUL-terminate within `len`; trim to the first NUL.
-        let upper = std::cmp::min(len, buf.len());
-        let slice = &buf[..upper];
-        let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
-        Some(std::str::from_utf8(&slice[..end]).unwrap_or(""))
+        if idx >= self.ncols {
+            return None;
+        }
+        unsafe {
+            let col = mdb_column(&(*self.raw.as_ptr()).columns, idx);
+            let len = mdb_col_bound_len(&*col) as usize;
+            let buf = mdb_col_bound_value(&*col);
+            // Some columns NUL-terminate within `len`; trim to the first NUL.
+            let upper = std::cmp::min(len, buf.len());
+            let slice = &buf[..upper];
+            let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
+            Some(std::str::from_utf8(&slice[..end]).unwrap_or(""))
+        }
     }
 
     /// Iterate column values.

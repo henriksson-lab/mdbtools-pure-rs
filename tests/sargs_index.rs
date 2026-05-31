@@ -5,13 +5,13 @@
 //! open -> read_table_by_name -> read_columns -> add sarg -> bind -> fetch path.
 
 use std::ffi::{CStr, CString};
-use std::os::raw::{c_char, c_int, c_void};
+use std::os::raw::{c_char, c_int};
 
 use mdbtools::libmdb::fakeglib::*;
 use mdbtools::mdbtools::*;
 
 use mdbtools::libmdb::catalog::mdb_read_catalog;
-use mdbtools::libmdb::data::{mdb_bind_column, mdb_fetch_row, mdb_rewind_table};
+use mdbtools::libmdb::data::{mdb_bind_column, mdb_col_bound_ptr, mdb_fetch_row, mdb_rewind_table};
 use mdbtools::libmdb::file::{mdb_close, mdb_open};
 use mdbtools::libmdb::like::{mdb_ilike_cmp_bytes, mdb_like_cmp_bytes};
 use mdbtools::libmdb::sargs::{mdb_add_sarg_by_name_bytes, mdb_test_int, mdb_test_string_bytes};
@@ -103,13 +103,9 @@ fn test_ilike_cmp_case_insensitive() {
 fn test_sarg_string_ops() {
     unsafe {
         let mk = |op: c_int, val: &str| -> MdbSargNode {
-            let mut node: MdbSargNode = std::mem::zeroed();
+            let mut node: MdbSargNode = MdbSargNode::default();
             node.op = op;
-            let bytes = val.as_bytes();
-            for (i, b) in bytes.iter().enumerate() {
-                node.value.s[i] = *b as u8;
-            }
-            node.value.s[bytes.len()] = 0;
+            node.value = MdbValue::Text(val.as_bytes().to_vec());
             node
         };
 
@@ -146,10 +142,9 @@ fn test_sarg_string_ops() {
 fn test_sarg_int_ops() {
     unsafe {
         let mk = |op: c_int, val: c_int| -> MdbSargNode {
-            let mut node: MdbSargNode = std::mem::zeroed();
+            let mut node: MdbSargNode = MdbSargNode::default();
             node.op = op;
-            node.val_type = MDB_INT as u8;
-            node.value.i = val;
+            node.value = MdbValue::Int(val);
             node
         };
 
@@ -219,13 +214,10 @@ fn test_sarg_filter_country_germany() {
         assert_eq!((*country).col_type, MDB_TEXT, "Country should be text");
 
         // --- exercise mdb_add_sarg_by_name (mirrors prole.c / sargtest.c) ---
-        let mut sarg: MdbSarg = std::mem::zeroed();
+        let mut sarg: MdbSarg = MdbSarg::default();
         sarg.op = MDB_EQUAL;
         let germany = b"Germany";
-        for (i, b) in germany.iter().enumerate() {
-            sarg.value.s[i] = *b as u8;
-        }
-        sarg.value.s[germany.len()] = 0;
+        sarg.value = MdbValue::Text(germany.to_vec());
         let colname = CString::new("Country").unwrap();
         let added = mdb_add_sarg_by_name_bytes(&mut *table, colname.to_bytes(), &mut sarg);
         assert_eq!(added, 1, "mdb_add_sarg_by_name should find the column");
@@ -238,31 +230,18 @@ fn test_sarg_filter_country_germany() {
         assert_eq!((&(*country).sargs).len(), 1);
 
         // --- build a one-node sarg tree so row-level fetch filtering applies ---
-        let mut node: MdbSargNode = std::mem::zeroed();
+        let mut node: MdbSargNode = MdbSargNode::default();
         node.op = MDB_EQUAL;
         node.col = country;
-        for (i, b) in germany.iter().enumerate() {
-            node.value.s[i] = *b as u8;
-        }
-        node.value.s[germany.len()] = 0;
+        node.value = MdbValue::Text(germany.to_vec());
         (*table).sarg_tree = &mut node;
 
         mdb_rewind_table(&mut *table);
 
         // bind every column
-        let mut bufs: Vec<*mut c_char> = Vec::with_capacity(ncols);
-        let mut lens: Vec<c_int> = vec![0; ncols];
         let mut country_idx = usize::MAX;
         for i in 0..ncols {
-            let buf = libc::malloc(MDB_BIND_SIZE) as *mut c_char;
-            *buf = 0;
-            bufs.push(buf);
-            mdb_bind_column(
-                &mut *table,
-                (i + 1) as c_int,
-                buf as *mut c_void,
-                &mut lens[i],
-            );
+            mdb_bind_column(&mut *table, (i + 1) as c_int, MDB_BIND_SIZE);
             let col = mdb_column(&(*table).columns, i);
             if (*col).name_str() == "Country" {
                 country_idx = i;
@@ -274,7 +253,8 @@ fn test_sarg_filter_country_germany() {
         let mut total = 0;
         while mdb_fetch_row(&mut *table) != 0 {
             total += 1;
-            let c = cstr(bufs[country_idx]);
+            let col = mdb_column(&(*table).columns, country_idx);
+            let c = cstr(mdb_col_bound_ptr(&*col));
             assert_eq!(c, "Germany", "fetched row whose Country != Germany: {c:?}");
             matched += 1;
             if total > 1000 {
@@ -292,9 +272,6 @@ fn test_sarg_filter_country_germany() {
         // sanity: clear sarg_tree before closing (node is stack-local)
         (*table).sarg_tree = std::ptr::null_mut();
 
-        for b in bufs {
-            libc::free(b as *mut c_void);
-        }
         mdb_close(mdb);
     }
 }
@@ -335,23 +312,14 @@ fn test_money_unitprice_stringifies() {
         assert_ne!(price_idx, usize::MAX, "UnitPrice column not found");
 
         mdb_rewind_table(&mut *table);
-        let mut bufs: Vec<*mut c_char> = Vec::with_capacity(ncols);
-        let mut lens: Vec<c_int> = vec![0; ncols];
         for i in 0..ncols {
-            let buf = libc::malloc(MDB_BIND_SIZE) as *mut c_char;
-            *buf = 0;
-            bufs.push(buf);
-            mdb_bind_column(
-                &mut *table,
-                (i + 1) as c_int,
-                buf as *mut c_void,
-                &mut lens[i],
-            );
+            mdb_bind_column(&mut *table, (i + 1) as c_int, MDB_BIND_SIZE);
         }
 
         let mut checked = 0;
         while mdb_fetch_row(&mut *table) != 0 {
-            let s = cstr(bufs[price_idx]);
+            let col = mdb_column(&(*table).columns, price_idx);
+            let s = cstr(mdb_col_bound_ptr(&*col));
             if s.is_empty() {
                 continue; // null price; skip
             }
@@ -371,9 +339,6 @@ fn test_money_unitprice_stringifies() {
         }
         assert!(checked > 0, "no non-null UnitPrice values fetched");
 
-        for b in bufs {
-            libc::free(b as *mut c_void);
-        }
         mdb_close(mdb);
     }
 }
