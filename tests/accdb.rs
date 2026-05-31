@@ -341,8 +341,8 @@ fn test_accdb_version_and_unicode() {
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null());
-        assert!(!(*mdb).f.is_null(), "MdbFile is NULL");
-        let ver = (*(*mdb).f).jet_version;
+        assert!((*mdb).f.is_some(), "MdbFile is NULL");
+        let ver = (*mdb).f.as_ref().unwrap().borrow().jet_version;
         eprintln!("accdb jet_version = {ver}");
         // This fixture reports MDB_VER_ACCDB_2007 specifically.
         assert_eq!(

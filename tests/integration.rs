@@ -35,8 +35,8 @@ fn test_open_close() {
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null(), "mdb_open returned NULL");
-        assert!(!(*mdb).f.is_null(), "MdbFile is NULL");
-        let ver = (*(*mdb).f).jet_version;
+        assert!((*mdb).f.is_some(), "MdbFile is NULL");
+        let ver = (*mdb).f.as_ref().unwrap().borrow().jet_version;
         // nwind.mdb is a Jet 3 (Access 97) database.
         assert_eq!(ver, MDB_VER_JET3 as guint32, "unexpected jet version {ver}");
         mdb_close(mdb);

@@ -10,10 +10,12 @@ use crate::libmdb::fakeglib::*;
 use crate::libmdb::iconv::{mdb_iconv_close, mdb_iconv_init};
 use crate::libmdb::rc4::mdbi_rc4;
 use crate::mdbtools::*;
+use std::cell::RefCell;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::raw::{c_char, c_void};
 use std::ptr;
 use std::ptr::NonNull;
+use std::rc::Rc;
 
 /* ------------------------------------------------------------------ */
 /* local glib-ish helpers not present in fakeglib                      */
@@ -128,7 +130,7 @@ fn mdb_find_file(file_name: &[u8]) -> Option<Vec<u8>> {
 
 /// Build an MDB handle from an already-open stream.
 unsafe fn mdb_handle_from_stream(
-    stream: *mut MdbStream,
+    stream: MdbStream,
     flags: MdbFileFlags,
 ) -> Option<NonNull<MdbHandle>> {
     let mdb = Box::into_raw(Box::new(MdbHandle::default()));
@@ -145,12 +147,19 @@ unsafe fn mdb_handle_from_stream(
 
     /* need something to bootstrap with, reassign after page 0 is read */
     (*mdb).fmt = &MdbJet3Constants;
-    (*mdb).f = g_new0::<MdbFile>();
-    (*(*mdb).f).refs = 1;
-    (*(*mdb).f).stream = stream;
-    if (flags as i32) & (MdbFileFlags::MDB_WRITABLE as i32) != 0 {
-        (*(*mdb).f).writable = TRUE;
-    }
+    (*mdb).f = Some(Rc::new(RefCell::new(MdbFile {
+        stream,
+        writable: if (flags as i32) & (MdbFileFlags::MDB_WRITABLE as i32) != 0 {
+            TRUE
+        } else {
+            0
+        },
+        jet_version: 0,
+        db_key: 0,
+        db_passwd: [0; 14],
+        code_page: 0,
+        lang_id: 0,
+    })));
 
     if mdb_read_pg(&mut *mdb, 0) == 0 {
         // fprintf(stderr,"Couldn't read first page.\n");
@@ -161,8 +170,8 @@ unsafe fn mdb_handle_from_stream(
         mdb_close(mdb);
         return None;
     }
-    (*(*mdb).f).jet_version = mdb_get_byte(&(*mdb).pg_buf, 0x14) as u32;
-    match (*(*mdb).f).jet_version as i32 {
+    let jet_version = mdb_get_byte(&(*mdb).pg_buf, 0x14) as u32;
+    match jet_version as i32 {
         MDB_VER_JET3 => {
             (*mdb).fmt = &MdbJet3Constants;
         }
@@ -171,7 +180,7 @@ unsafe fn mdb_handle_from_stream(
             (*mdb).fmt = &MdbJet4Constants;
         }
         _ => {
-            eprintln!("Unknown Jet version: {:x}", (*(*mdb).f).jet_version);
+            eprintln!("Unknown Jet version: {:x}", jet_version);
             mdb_close(mdb);
             return None;
         }
@@ -182,28 +191,35 @@ unsafe fn mdb_handle_from_stream(
         tmp_key.as_mut_ptr(),
         tmp_key.len() as u32,
         (*mdb).pg_buf.as_mut_ptr().add(0x18),
-        if (*(*mdb).f).jet_version == MDB_VER_JET3 as u32 {
+        if jet_version == MDB_VER_JET3 as u32 {
             126
         } else {
             128
         },
     );
 
-    if (*(*mdb).f).jet_version == MDB_VER_JET3 as u32 {
-        (*(*mdb).f).lang_id = mdb_get_int16(&(*mdb).pg_buf, 0x3a) as u16;
+    let lang_id = if jet_version == MDB_VER_JET3 as u32 {
+        mdb_get_int16(&(*mdb).pg_buf, 0x3a) as u16
     } else {
-        (*(*mdb).f).lang_id = mdb_get_int16(&(*mdb).pg_buf, 0x6e) as u16;
-    }
-    (*(*mdb).f).code_page = mdb_get_int16(&(*mdb).pg_buf, 0x3c) as u16;
-    (*(*mdb).f).db_key = mdb_get_int32(&(*mdb).pg_buf, 0x3e) as u32;
-    if (*(*mdb).f).jet_version == MDB_VER_JET3 as u32 {
+        mdb_get_int16(&(*mdb).pg_buf, 0x6e) as u16
+    };
+    let code_page = mdb_get_int16(&(*mdb).pg_buf, 0x3c) as u16;
+    let db_key = mdb_get_int32(&(*mdb).pg_buf, 0x3e) as u32;
+    let mut db_passwd = [0u8; 14];
+    if jet_version == MDB_VER_JET3 as u32 {
         /* JET4 needs additional masking with the DB creation date, currently unsupported */
         /* Bug - JET3 supports 20 byte passwords, this is currently just 14 bytes */
-        std::ptr::copy_nonoverlapping(
-            (*mdb).pg_buf.as_ptr().add(0x42),
-            (*(*mdb).f).db_passwd.as_mut_ptr(),
-            std::mem::size_of_val(&(*(*mdb).f).db_passwd),
-        );
+        let pg = &(*mdb).pg_buf;
+        db_passwd.copy_from_slice(&pg[0x42..0x42 + 14]);
+    }
+    {
+        let f_rc = (*mdb).f.clone().unwrap();
+        let mut fb = f_rc.borrow_mut();
+        fb.jet_version = jet_version;
+        fb.lang_id = lang_id;
+        fb.code_page = code_page;
+        fb.db_key = db_key;
+        fb.db_passwd = db_passwd;
     }
 
     mdb_iconv_init(&mut *mdb);
@@ -228,8 +244,7 @@ pub unsafe fn mdb_open_buffer(
     }
     let slice = std::slice::from_raw_parts(buffer as *const u8, len);
     let owned: Box<[u8]> = slice.to_vec().into_boxed_slice();
-    let stream = Box::new(MdbStream::Mem(std::io::Cursor::new(owned)));
-    mdb_handle_from_stream(Box::into_raw(stream), flags)
+    mdb_handle_from_stream(MdbStream::Mem(std::io::Cursor::new(owned)), flags)
 }
 
 /// Open an MDB file from disk.
@@ -256,8 +271,7 @@ pub unsafe fn mdb_open(filename: &[u8], flags: MdbFileFlags) -> Option<NonNull<M
         }
     };
 
-    let stream = Box::new(MdbStream::File(file));
-    mdb_handle_from_stream(Box::into_raw(stream), flags)
+    mdb_handle_from_stream(MdbStream::File(file), flags)
 }
 
 /// void mdb_close(MdbHandle *mdb)
@@ -269,20 +283,10 @@ pub unsafe fn mdb_close(mdb: *mut MdbHandle) {
     // `stats` is an `Option<MdbStatistics>`; it drops with the handle below.
     // `backend_name` is an owned `Vec<u8>`; it drops with the handle below.
 
-    if !(*mdb).f.is_null() {
-        if (*(*mdb).f).refs > 1 {
-            (*(*mdb).f).refs -= 1;
-        } else {
-            if !(*(*mdb).f).stream.is_null() {
-                // Reconstitute the Box we created in `mdb_open` /
-                // `mdb_open_buffer` and drop it. This closes the underlying
-                // `std::fs::File` or releases the in-memory cursor buffer.
-                drop(Box::from_raw((*(*mdb).f).stream));
-                (*(*mdb).f).stream = ptr::null_mut();
-            }
-            g_free((*mdb).f as *mut c_void);
-        }
-    }
+    // Dropping the handle's `Rc<RefCell<MdbFile>>` decrements the shared
+    // refcount; the `MdbFile` (and its owned `MdbStream`) is freed when the
+    // last cloned handle releases it. Replaces the manual `refs`/`g_free`.
+    (*mdb).f = None;
 
     mdb_iconv_close(&mut *mdb);
     mdb_remove_backends(&mut *mdb);
@@ -297,7 +301,7 @@ pub unsafe fn mdb_clone_handle(mdb: &MdbHandle) -> *mut MdbHandle {
     // re-initialised below. (Replaces the old whole-struct `g_memdup2` +
     // `write_bytes`, which is UB now that `catalog` owns a `Vec`.)
     let newmdb = Box::into_raw(Box::new(MdbHandle::default()));
-    (*newmdb).f = (*mdb).f;
+    (*newmdb).f = (*mdb).f.clone(); // share the same MdbFile (Rc refcount++)
     (*newmdb).cur_pg = (*mdb).cur_pg;
     (*newmdb).row_num = (*mdb).row_num;
     (*newmdb).cur_pos = (*mdb).cur_pos;
@@ -327,9 +331,8 @@ pub unsafe fn mdb_clone_handle(mdb: &MdbHandle) -> *mut MdbHandle {
     mdb_set_shortdate_fmt(&mut *newmdb, (*mdb).shortdate_fmt().to_bytes());
     mdb_set_repid_fmt(&mut *newmdb, (*mdb).repid_fmt);
 
-    if !(*mdb).f.is_null() {
-        (*(*mdb).f).refs += 1;
-    }
+    // (The shared `MdbFile` refcount was already bumped by the `Rc::clone`
+    // of `(*mdb).f` above.)
 
     newmdb
 }
@@ -361,14 +364,18 @@ pub unsafe fn mdb_read_alt_pg(mdb: &mut MdbHandle, pg: u64) -> isize {
 
 /// static ssize_t _mdb_read_pg(MdbHandle *mdb, void *pg_buf, unsigned long pg)
 unsafe fn _mdb_read_pg(mdb: &mut MdbHandle, alt: bool, pg: u64) -> isize {
-    // `fmt`/`f`/`stats` are reached through raw-pointer fields of `mdb`, so
-    // binding them does NOT borrow `mdb` itself — leaving us free to take a
-    // `&mut` to the destination page buffer (`mdb.pg_buf`/`alt_pg_buf`) below.
-    let fmt: &MdbFormatConstants = &*mdb.fmt;
-    let pg_size = fmt.pg_size as u64;
+    // `fmt` is a `&'static` (copied out) and `fb` borrows a *cloned* `Rc` (not
+    // `mdb`), so the stream borrow is independent of `mdb`'s field borrows —
+    // leaving us free to take a `&mut` to the destination page buffer below.
+    let pg_size_isize = (*mdb.fmt).pg_size;
+    let pg_size = pg_size_isize as u64;
     let offset: u64 = pg * pg_size;
-    let db_key = (*mdb.f).db_key;
-    let stream: &mut MdbStream = &mut *(*mdb.f).stream;
+    let Some(f_rc) = mdb.f.clone() else {
+        return 0;
+    };
+    let db_key = f_rc.borrow().db_key;
+    let mut fb = f_rc.borrow_mut();
+    let stream: &mut MdbStream = &mut fb.stream;
 
     let end_pos = match stream.seek(SeekFrom::End(0)) {
         Ok(p) => p,
@@ -434,7 +441,7 @@ unsafe fn _mdb_read_pg(mdb: &mut MdbHandle, alt: bool, pg: u64) -> isize {
         );
     }
 
-    fmt.pg_size
+    pg_size_isize
 }
 
 /// void mdb_swap_pgbuf(MdbHandle *mdb)

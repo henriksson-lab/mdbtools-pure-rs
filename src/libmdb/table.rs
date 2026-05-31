@@ -52,7 +52,7 @@ fn copy_cstr_into(dst: &mut [u8], src: Option<&[u8]>) {
 /// IS_JET3(mdb) macro
 #[inline]
 unsafe fn is_jet3(mdb: &mut MdbHandle) -> bool {
-    (*(*mdb).f).jet_version == MDB_VER_JET3 as u32
+    (*mdb).f.as_ref().unwrap().borrow().jet_version == MDB_VER_JET3 as u32
 }
 
 // (removed dead `mdb_col_comparer` qsort comparator — column sorting now uses

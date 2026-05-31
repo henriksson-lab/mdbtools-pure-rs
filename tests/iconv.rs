@@ -42,7 +42,7 @@ unsafe fn open(path: &CString) -> *mut MdbHandle {
 }
 
 unsafe fn jet_version(mdb: *mut MdbHandle) -> guint32 {
-    (*(*mdb).f).jet_version
+    (*mdb).f.as_ref().unwrap().borrow().jet_version
 }
 
 /// Helper: ascii2unicode then unicode2ascii, returning the recovered UTF-8

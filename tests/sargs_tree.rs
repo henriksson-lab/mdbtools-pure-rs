@@ -640,7 +640,7 @@ fn test_find_indexable_sargs_adds_to_indexed_column() {
         leaf.col = pk;
 
         // Walk the (single-node) tree with mdb_find_indexable_sargs as the visitor.
-        mdb_sql_walk_tree(&mut leaf, &mut |n| unsafe { mdb_find_indexable_sargs(n) });
+        mdb_sql_walk_tree(&mut leaf, &mut |n| mdb_find_indexable_sargs(n));
         assert_eq!(
             (*pk).num_sargs,
             1,

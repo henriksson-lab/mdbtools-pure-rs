@@ -2231,7 +2231,7 @@ pub unsafe fn mdb_print_col(
 /// IS_JET3(mdb) macro: (mdb->f->jet_version==MDB_VER_JET3)
 #[inline]
 unsafe fn is_jet3(mdb: &MdbHandle) -> i32 {
-    ((*(*mdb).f).jet_version as i32 == MDB_VER_JET3) as i32
+    ((*mdb).f.as_ref().unwrap().borrow().jet_version as i32 == MDB_VER_JET3) as i32
 }
 
 // (The former `stderr_file()` helper is no longer needed; error messages now

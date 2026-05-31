@@ -21,7 +21,7 @@ use std::ptr::NonNull;
 #[inline]
 #[allow(non_snake_case)]
 fn IS_JET3(mdb: &MdbHandle) -> bool {
-    unsafe { (*mdb.f).jet_version == MDB_VER_JET3 as u32 }
+    mdb.f.as_ref().unwrap().borrow().jet_version == MDB_VER_JET3 as u32
 }
 
 /// Index text translation table.

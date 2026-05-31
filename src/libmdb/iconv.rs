@@ -38,7 +38,7 @@ unsafe fn cstr_len(p: *const c_char) -> usize {
 /// `IS_JET3(mdb)` macro: `mdb->f->jet_version == MDB_VER_JET3`.
 #[inline]
 unsafe fn IS_JET3(mdb: &MdbHandle) -> bool {
-    (*mdb.f).jet_version == MDB_VER_JET3 as u32
+    mdb.f.as_ref().unwrap().borrow().jet_version == MDB_VER_JET3 as u32
 }
 
 /// Direction + on-disk encoding for one iconv descriptor.
@@ -646,7 +646,7 @@ pub unsafe fn mdb_iconv_init(mdb: &mut MdbHandle) {
         if let Ok(name) = std::env::var("MDB_JET3_CHARSET") {
             encoding_from_iconv_name(&name)
         } else {
-            encoding_for_code_page((*mdb_ref.f).code_page as i32)
+            encoding_for_code_page(mdb_ref.f.as_ref().unwrap().borrow().code_page as i32)
         }
     };
 

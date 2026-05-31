@@ -254,7 +254,7 @@ impl Db {
     ///
     /// `MDB_VER_JET3 = 0`, `MDB_VER_JET4 = 1`, etc.
     pub fn jet_version(&self) -> u32 {
-        unsafe { (*self.handle().f).jet_version }
+        self.handle().f.as_ref().unwrap().borrow().jet_version
     }
 
     /// Read `page` into the database handle's page buffer and return it.

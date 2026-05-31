@@ -4,7 +4,9 @@
 
 use std::os::raw::{c_char, c_void};
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 /* ------------------------------------------------------------------ */
 /* simple constants                                                    */
@@ -205,13 +207,13 @@ pub struct MdbStatistics {
 }
 
 pub struct MdbFile {
-    pub stream: *mut MdbStream,
+    /// The underlying file/buffer stream, owned. Shared between cloned handles
+    /// via the enclosing `Rc<RefCell<MdbFile>>` (see `MdbHandle.f`).
+    pub stream: MdbStream,
     pub writable: i32,
     pub jet_version: u32,
     pub db_key: u32,
     pub db_passwd: [u8; 14],
-    /* reference count */
-    pub refs: i32,
     pub code_page: u16,
     pub lang_id: u16,
 }
@@ -241,7 +243,10 @@ pub struct MdbFormatConstants {
 }
 
 pub struct MdbHandle {
-    pub f: *mut MdbFile,
+    /// The (possibly shared) file handle. Cloned handles (`mdb_clone_handle`,
+    /// used for index scans) share the same `MdbFile` via `Rc`; `RefCell`
+    /// gives the interior mutability the stream/init writes need.
+    pub f: Option<Rc<RefCell<MdbFile>>>,
     pub cur_pg: u32,
     pub row_num: u16,
     pub cur_pos: u32,
@@ -280,7 +285,7 @@ pub struct MdbHandle {
 impl Default for MdbHandle {
     fn default() -> Self {
         Self {
-            f: std::ptr::null_mut(),
+            f: None,
             cur_pg: 0,
             row_num: 0,
             cur_pos: 0,

@@ -159,7 +159,7 @@ fn test_open_buffer_garbage() {
             let mdb_e = mdb_e.as_ptr();
             eprintln!("zero-len buffer -> non-NULL handle (all-zero page == empty Jet3)");
             assert_eq!(
-                (*(*mdb_e).f).jet_version,
+                (*mdb_e).f.as_ref().unwrap().borrow().jet_version,
                 MDB_VER_JET3 as guint32,
                 "zero buffer should be interpreted as Jet3"
             );
@@ -426,7 +426,7 @@ fn test_single_open_close_clean() {
             .expect("mdb_open failed")
             .as_ptr();
         assert!(!mdb.is_null(), "fresh open should succeed");
-        assert!(!(*mdb).f.is_null(), "MdbFile should be allocated");
+        assert!((*mdb).f.is_some(), "MdbFile should be allocated");
         mdb_close(mdb);
         // No assertion after close: the point is simply that this returns
         // without a crash / leak-trip under a single open/close cycle.

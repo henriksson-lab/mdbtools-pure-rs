@@ -42,7 +42,7 @@ unsafe fn catalog_table_names(mdb: *mut MdbHandle) -> Vec<String> {
 
 #[test]
 fn test_get_byte() {
-    unsafe {
+    {
         let mut buf: [u8; 4] = [0x00, 0x7f, 0x80, 0xff];
         let p = buf.as_mut_ptr() as *mut c_void;
         assert_eq!(mdb_get_byte(&buf, 0), 0x00);
@@ -55,7 +55,7 @@ fn test_get_byte() {
 
 #[test]
 fn test_get_int16_little_endian() {
-    unsafe {
+    {
         // 0x3412 stored little-endian = [0x12, 0x34]
         let mut buf: [u8; 6] = [0x12, 0x34, 0x00, 0x00, 0xff, 0xff];
         let p = buf.as_mut_ptr() as *mut c_void;
@@ -70,7 +70,7 @@ fn test_get_int16_little_endian() {
 
 #[test]
 fn test_get_int32_little_endian() {
-    unsafe {
+    {
         // 0x78563412 little-endian = [0x12,0x34,0x56,0x78]
         let mut buf: [u8; 8] = [0x12, 0x34, 0x56, 0x78, 0xff, 0xff, 0xff, 0xff];
         let p = buf.as_mut_ptr() as *mut c_void;
@@ -83,7 +83,7 @@ fn test_get_int32_little_endian() {
 
 #[test]
 fn test_get_int32_msb_big_endian() {
-    unsafe {
+    {
         // 0x12345678 big-endian = [0x12,0x34,0x56,0x78]
         let mut buf: [u8; 4] = [0x12, 0x34, 0x56, 0x78];
         let p = buf.as_mut_ptr() as *mut c_void;
@@ -93,7 +93,7 @@ fn test_get_int32_msb_big_endian() {
 
 #[test]
 fn test_le_vs_be_same_bytes_differ() {
-    unsafe {
+    {
         // Same four bytes read both ways must give the byte-reversed value.
         let mut buf: [u8; 4] = [0x01, 0x02, 0x03, 0x04];
         let p = buf.as_mut_ptr() as *mut c_void;
@@ -104,7 +104,7 @@ fn test_le_vs_be_same_bytes_differ() {
 
 #[test]
 fn test_get_single_known_ieee754() {
-    unsafe {
+    {
         // 1.0f32 = 0x3F800000, stored little-endian.
         let mut buf = 1.0f32.to_le_bytes().to_vec();
         let p = buf.as_mut_ptr() as *mut c_void;
@@ -119,7 +119,7 @@ fn test_get_single_known_ieee754() {
 
 #[test]
 fn test_get_double_known_ieee754() {
-    unsafe {
+    {
         // 1.0f64 = 0x3FF0000000000000, stored little-endian.
         let mut buf = 1.0f64.to_le_bytes().to_vec();
         let p = buf.as_mut_ptr() as *mut c_void;
@@ -138,7 +138,7 @@ fn test_get_double_known_ieee754() {
 
 #[test]
 fn test_accessors_respect_offset() {
-    unsafe {
+    {
         // Place a known int32 at a non-zero offset and read it there.
         let mut buf: [u8; 16] = [0; 16];
         buf[5] = 0x12;
@@ -158,7 +158,7 @@ fn test_accessors_respect_offset() {
 
 #[test]
 fn test_put_int16_layout_and_roundtrip() {
-    unsafe {
+    {
         let mut buf: [u8; 4] = [0xAA; 4];
         mdb_put_int16(&mut buf, 0, 0x3412);
         // Little-endian: low byte first.
@@ -174,7 +174,7 @@ fn test_put_int16_layout_and_roundtrip() {
 
 #[test]
 fn test_put_int32_layout_and_roundtrip() {
-    unsafe {
+    {
         let mut buf: [u8; 8] = [0xAA; 8];
         mdb_put_int32(&mut buf, 0, 0x78563412);
         // Little-endian byte order.
@@ -187,7 +187,7 @@ fn test_put_int32_layout_and_roundtrip() {
 
 #[test]
 fn test_put_int32_msb_layout_and_roundtrip() {
-    unsafe {
+    {
         let mut buf: [u8; 4] = [0; 4];
         mdb_put_int32_msb(&mut buf, 0, 0x12345678);
         // Big-endian byte order: high byte first.
@@ -202,7 +202,7 @@ fn test_put_int32_msb_layout_and_roundtrip() {
 
 #[test]
 fn test_put_get_at_offset() {
-    unsafe {
+    {
         let mut buf: [u8; 16] = [0; 16];
         mdb_put_int32(&mut buf, 6, 0xDEADBEEF);
         assert_eq!(&buf[6..10], &[0xEF, 0xBE, 0xAD, 0xDE]);
@@ -230,8 +230,8 @@ fn test_open_buffer_reads_catalog() {
         )
         .expect("mdb_open_buffer returned NULL")
         .as_ptr();
-        assert!(!(*mdb).f.is_null());
-        assert_eq!((*(*mdb).f).jet_version, MDB_VER_JET3 as guint32);
+        assert!((*mdb).f.is_some());
+        assert_eq!((*mdb).f.as_ref().unwrap().borrow().jet_version, MDB_VER_JET3 as guint32);
 
         let names = catalog_table_names(mdb);
         eprintln!("buffer-open catalog ({}): {:?}", names.len(), names);
@@ -261,7 +261,7 @@ fn test_clone_handle_independent_and_shared_state() {
         let names_orig = catalog_table_names(mdb);
         assert!(names_orig.iter().any(|n| n == "Customers"));
 
-        let refs_before = (*(*mdb).f).refs;
+        let refs_before = std::rc::Rc::strong_count((*mdb).f.as_ref().unwrap());
 
         let clone = mdb_clone_handle(&*(mdb));
         assert!(!clone.is_null(), "mdb_clone_handle returned NULL");
@@ -269,14 +269,17 @@ fn test_clone_handle_independent_and_shared_state() {
 
         // Cloneable state copied: same jet_version, same fmt pointer (shared
         // static), same file pointer (shared fd), bumped refcount.
-        assert_eq!((*(*clone).f).jet_version, (*(*mdb).f).jet_version);
+        assert_eq!((*clone).f.as_ref().unwrap().borrow().jet_version, (*mdb).f.as_ref().unwrap().borrow().jet_version);
         assert!(
             std::ptr::eq((*clone).fmt, (*mdb).fmt),
             "fmt should be the shared static"
         );
-        assert_eq!((*clone).f, (*mdb).f, "clone shares the MdbFile");
+        assert!(
+            std::rc::Rc::ptr_eq((*clone).f.as_ref().unwrap(), (*mdb).f.as_ref().unwrap()),
+            "clone shares the MdbFile"
+        );
         assert_eq!(
-            (*(*mdb).f).refs,
+            std::rc::Rc::strong_count((*mdb).f.as_ref().unwrap()),
             refs_before + 1,
             "refcount bumped on clone"
         );
@@ -315,7 +318,7 @@ fn test_clone_handle_independent_and_shared_state() {
         // Closing the clone must drop the shared refcount back, not free the fd.
         mdb_close(clone);
         assert_eq!(
-            (*(*mdb).f).refs,
+            std::rc::Rc::strong_count((*mdb).f.as_ref().unwrap()),
             refs_before,
             "refcount restored after closing clone"
         );

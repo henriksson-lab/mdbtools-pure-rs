@@ -200,7 +200,7 @@ fn test_accdb_format() {
         .expect("mdb_open failed")
         .as_ptr();
         assert!(!mdb.is_null(), "failed to open .accdb");
-        let ver = (*(*mdb).f).jet_version;
+        let ver = (*mdb).f.as_ref().unwrap().borrow().jet_version;
         eprintln!("accdb jet_version = {ver}");
         assert!(
             ver >= MDB_VER_ACCDB_2007 as guint32,

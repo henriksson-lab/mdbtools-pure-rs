@@ -23,7 +23,7 @@ use std::os::raw::{c_char, c_void};
 /// `is_jet3(&*mdb)` from an `unsafe` context where `mdb` is known valid.
 #[inline]
 unsafe fn is_jet3(mdb: &MdbHandle) -> bool {
-    (*mdb.f).jet_version == MDB_VER_JET3 as u32
+    mdb.f.as_ref().unwrap().borrow().jet_version == MDB_VER_JET3 as u32
 }
 
 /// void mdb_put_int16(void *buf, guint32 offset, guint32 value)
@@ -76,10 +76,13 @@ pub unsafe fn mdb_write_pg(mdb: &mut MdbHandle, pg: u64) -> isize {
     let pg_size = (*(*mdb).fmt).pg_size;
     let offset: u64 = (pg as u64) * (pg_size as u64);
     let mut buf: *mut u8 = (*mdb).pg_buf.as_mut_ptr();
-    let db_key: u32 = (*(*mdb).f).db_key;
     let pg_buf_const: *const c_void = (*mdb).pg_buf.as_ptr() as *const c_void;
     let pg_buf_ptr: *mut u8 = (*mdb).pg_buf.as_mut_ptr();
-    let stream: &mut MdbStream = &mut *(*(*mdb).f).stream;
+    // Clone the Rc so the stream borrow is independent of `mdb`'s field borrows.
+    let f_rc = (*mdb).f.clone().unwrap();
+    let db_key: u32 = f_rc.borrow().db_key;
+    let mut fb = f_rc.borrow_mut();
+    let stream: &mut MdbStream = &mut fb.stream;
 
     /* is page beyond current size + 1 ? */
     let end_pos = match stream.seek(SeekFrom::End(0)) {
@@ -724,7 +727,7 @@ pub unsafe fn mdb_insert_row(
     let pgnum: i32;
     let rownum: u16;
 
-    if (*(*mdb).f).writable == 0 {
+    if (*mdb).f.as_ref().unwrap().borrow().writable == 0 {
         eprintln!("File is not open for writing");
         return 0;
     }
@@ -879,7 +882,7 @@ pub unsafe fn mdb_update_row(table: &mut MdbTableDef) -> i32 {
     let new_row_size: usize;
     let num_fields: i32;
 
-    if (*(*mdb).f).writable == 0 {
+    if (*mdb).f.as_ref().unwrap().borrow().writable == 0 {
         eprintln!("File is not open for writing");
         return 0;
     }
