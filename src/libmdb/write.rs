@@ -101,13 +101,9 @@ pub unsafe fn mdb_write_pg(mdb: &mut MdbHandle, pg: u64) -> isize {
     let mut enc_buf: Vec<u8> = Vec::new();
     let buf: *const u8 = if pg != 0 && db_key != 0 {
         enc_buf = std::slice::from_raw_parts(pg_buf_const as *const u8, pg_size as usize).to_vec();
-        let mut tmp_key: u32 = db_key ^ (pg as u32);
-        mdbi_rc4(
-            &mut tmp_key as *mut u32 as *mut u8,
-            4,
-            enc_buf.as_mut_ptr(),
-            pg_size as u32,
-        );
+        // The C code passes the 4 raw bytes of the u32 key in native byte order.
+        let tmp_key: [u8; 4] = (db_key ^ (pg as u32)).to_ne_bytes();
+        mdbi_rc4(&tmp_key, &mut enc_buf[..pg_size as usize]);
         enc_buf.as_ptr()
     } else {
         pg_buf_ptr as *const u8
@@ -1149,9 +1145,9 @@ unsafe fn mdb_add_row_to_leaf_pg(
 
         /* turn the key hash back into a value */
         mdb_index_swap_n(
-            (*mdb).pg_buf.as_mut_ptr().add(((*ipg).offset + 1) as usize),
+            &(*mdb).pg_buf[((*ipg).offset + 1) as usize..],
             (*col).col_size,
-            key_hash.as_mut_ptr(),
+            &mut key_hash,
         );
         key_hash[((*col).col_size - 1) as usize] &= 0x7f;
 
@@ -1197,7 +1193,7 @@ unsafe fn mdb_add_row_to_leaf_pg(
     // (mdb_index_swap_n reads col_size bytes from the source).
     let mut key_bytes = (*idx_fields.add(0)).value.to_disk_bytes((*col).col_type);
     key_bytes.resize((*col).col_size as usize, 0);
-    mdb_index_swap_n(key_bytes.as_mut_ptr(), (*col).col_size, key_hash.as_mut_ptr());
+    mdb_index_swap_n(&key_bytes, (*col).col_size, &mut key_hash);
     key_hash[0] |= 0x080;
     if mdb_get_option(MDB_DEBUG_WRITE as u64) != 0 {
         println!("key_hash");

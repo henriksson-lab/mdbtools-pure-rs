@@ -135,7 +135,7 @@ pub unsafe fn check_row(
         };
         let col_ref: &MdbColumn = &*col;
         if col_ref.col_type == MDB_TEXT {
-            mdb_index_hash_text(&mut *mdb, buf.as_mut_ptr(), key.as_mut_ptr());
+            mdb_index_hash_text(&mut *mdb, &buf, &mut key);
         }
         let elem = (0..num_fields).find(|&j| fields[j as usize].colnum + 1 == key_col as i32);
         let elem = match elem {

@@ -389,13 +389,11 @@ fn test_ole_chunked_equals_full() {
         const CHUNK: usize = 2048;
         let mut chunked: Vec<u8> = Vec::with_capacity(full_size);
 
-        let mut len = mdb_ole_read(&mut *(mdb), &mut *(photo_col), ole_ptr.as_mut_ptr() as *mut c_void, CHUNK);
-        chunked.extend_from_slice(std::slice::from_raw_parts(
-            (*photo_col).bound_value.as_ptr(),
-            len,
-        ));
+        let mut len = mdb_ole_read(&mut *(mdb), &mut *(photo_col), &ole_ptr, CHUNK);
+        let bound = &(*photo_col).bound_value;
+        chunked.extend_from_slice(&bound[..len]);
         loop {
-            len = mdb_ole_read_next(&mut *(mdb), &mut *(photo_col), ole_ptr.as_mut_ptr() as *mut c_void);
+            len = mdb_ole_read_next(&mut *(mdb), &mut *(photo_col), &ole_ptr);
             if len == 0 {
                 break;
             }

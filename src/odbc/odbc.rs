@@ -62,6 +62,15 @@ unsafe fn cstr_len(p: *const c_char) -> usize {
     c_str_bytes(p).len()
 }
 
+/// Bytes of `s` up to (not including) the first NUL — the logical C-string
+/// content. Used at `mdb_ascii2unicode` call sites that historically passed
+/// `slen = 0` (meaning "use strlen of a NUL-terminated source").
+#[inline]
+fn cstr_prefix(s: &[u8]) -> &[u8] {
+    let n = s.iter().position(|&b| b == 0).unwrap_or(s.len());
+    &s[..n]
+}
+
 /// snprintf for the trivial `"%s"` case — copy `src` into `dst` truncating to
 /// `dst.len() - 1` bytes, NUL-terminating. Returns the would-be full length
 /// per libc snprintf semantics.
@@ -474,9 +483,10 @@ unsafe fn log_statement_error(stmt: *mut _hstmt, msg: &str) {
 fn write_last_error(buf: &mut [c_char; 256], msg: &str) {
     let bytes = msg.as_bytes();
     let n = bytes.len().min(buf.len() - 1);
-    // SAFETY: copying bytes from a &str slice into a fixed-size c_char array.
-    unsafe {
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf.as_mut_ptr() as *mut u8, n);
+    // Both sides are owned; copy byte-by-byte into the c_char destination
+    // (element types differ: c_char vs u8), then NUL-terminate.
+    for (d, &s) in buf[..n].iter_mut().zip(bytes) {
+        *d = s as c_char;
     }
     buf[n] = 0;
     let trimmed = msg.trim_end_matches('\n');
@@ -1817,30 +1827,16 @@ pub unsafe fn SQLColumns(
         }
         let num_cols = (*table).num_cols;
         let table_columns = &(*table).columns;
-        let table_name_ptr = (*table).name().as_ptr();
+        let table_name_bytes = (*table).name_bytes().to_vec();
         for j in 0..num_cols {
             col = mdb_column(table_columns, j as usize);
 
-            ts2 = mdb_ascii2unicode(
-                &mut *mdb,
-                table_name_ptr,
-                0,
-                t2.as_mut_ptr() as *mut c_char,
-                std::mem::size_of_val(&t2),
-            ) as u32;
-            ts3 = mdb_ascii2unicode(
-                &mut *mdb,
-                (*col).name().as_ptr(),
-                0,
-                t3.as_mut_ptr() as *mut c_char,
-                std::mem::size_of_val(&t3),
-            ) as u32;
+            ts2 = mdb_ascii2unicode(&mut *mdb, &table_name_bytes, &mut t2) as u32;
+            ts3 = mdb_ascii2unicode(&mut *mdb, (*col).name_bytes(), &mut t3) as u32;
             ts5 = mdb_ascii2unicode(
                 &mut *mdb,
-                _odbc_get_client_type_name(&*col),
-                0,
-                t5.as_mut_ptr() as *mut c_char,
-                std::mem::size_of_val(&t5),
+                c_str_bytes(_odbc_get_client_type_name(&*col)),
+                &mut t5,
             ) as u32;
 
             nullable = SQL_NO_NULLS;
@@ -2859,40 +2855,26 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
             continue;
         }
 
-        ts0 = mdb_ascii2unicode(
-            &mut *mdb,
-            ti.type_name.as_ptr() as *mut c_char,
-            0,
-            t0.as_mut_ptr() as *mut c_char,
-            std::mem::size_of_val(&t0),
-        ) as u32;
+        ts0 = mdb_ascii2unicode(&mut *mdb, cstr_prefix(ti.type_name), &mut t0) as u32;
         ts3 = mdb_ascii2unicode(
             &mut *mdb,
-            ti.literal_prefix.map_or(std::ptr::null(), |b| b.as_ptr()) as *mut c_char,
-            0,
-            t3.as_mut_ptr() as *mut c_char,
-            std::mem::size_of_val(&t3),
+            ti.literal_prefix.map_or(&[][..], cstr_prefix),
+            &mut t3,
         ) as u32;
         ts4 = mdb_ascii2unicode(
             &mut *mdb,
-            ti.literal_suffix.map_or(std::ptr::null(), |b| b.as_ptr()) as *mut c_char,
-            0,
-            t4.as_mut_ptr() as *mut c_char,
-            std::mem::size_of_val(&t4),
+            ti.literal_suffix.map_or(&[][..], cstr_prefix),
+            &mut t4,
         ) as u32;
         ts5 = mdb_ascii2unicode(
             &mut *mdb,
-            ti.create_params.map_or(std::ptr::null(), |b| b.as_ptr()) as *mut c_char,
-            0,
-            t5.as_mut_ptr() as *mut c_char,
-            std::mem::size_of_val(&t5),
+            ti.create_params.map_or(&[][..], cstr_prefix),
+            &mut t5,
         ) as u32;
         ts12 = mdb_ascii2unicode(
             &mut *mdb,
-            ti.local_type_name.map_or(std::ptr::null(), |b| b.as_ptr()) as *mut c_char,
-            0,
-            t12.as_mut_ptr() as *mut c_char,
-            std::mem::size_of_val(&t12),
+            ti.local_type_name.map_or(&[][..], cstr_prefix),
+            &mut t12,
         ) as u32;
 
         FILL_FIELD(&mut fields[0], t0.as_mut_ptr() as *mut c_void, ts0 as i32);
@@ -3081,11 +3063,7 @@ pub unsafe fn SQLTables(
     let mut fields: [MdbField; 5] = std::array::from_fn(|_| MdbField::default());
     let mut entry: *mut MdbCatalogEntry;
     let mut row_buffer: [u8; MDB_PGSIZE] = [0; MDB_PGSIZE];
-    let table_types: [*const c_char; 3] = [
-        c"TABLE".as_ptr(),
-        c"SYSTEM TABLE".as_ptr(),
-        c"VIEW".as_ptr(),
-    ];
+    let table_types: [&[u8]; 3] = [b"TABLE", b"SYSTEM TABLE", b"VIEW"];
     let mut row_size: u32;
     let mut ttype: u32;
     let mut ts2: u32;
@@ -3167,20 +3145,8 @@ pub unsafe fn SQLTables(
             FILL_FIELD(&mut fields[j as usize], std::ptr::null_mut(), 0);
         }
 
-        ts2 = mdb_ascii2unicode(
-            &mut *mdb,
-            entry_ref.name().as_ptr(),
-            0,
-            t2.as_mut_ptr() as *mut c_char,
-            std::mem::size_of_val(&t2),
-        ) as u32;
-        ts3 = mdb_ascii2unicode(
-            &mut *mdb,
-            table_types[ttype as usize],
-            0,
-            t3.as_mut_ptr() as *mut c_char,
-            std::mem::size_of_val(&t3),
-        ) as u32;
+        ts2 = mdb_ascii2unicode(&mut *mdb, entry_ref.name_bytes(), &mut t2) as u32;
+        ts3 = mdb_ascii2unicode(&mut *mdb, table_types[ttype as usize], &mut t3) as u32;
 
         FILL_FIELD(&mut fields[2], t2.as_mut_ptr() as *mut c_void, ts2 as i32);
         FILL_FIELD(&mut fields[3], t3.as_mut_ptr() as *mut c_void, ts3 as i32);

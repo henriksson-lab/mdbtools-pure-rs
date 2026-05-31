@@ -8,7 +8,7 @@ use crate::libmdb::like::*;
 use crate::libmdb::table::mdb_column;
 use crate::mdbtools::*;
 use std::cmp::Ordering;
-use std::os::raw::{c_char, c_double, c_void};
+use std::os::raw::c_double;
 
 /// `#define mdb_is_relational_op(x)` from mdbtools.h
 #[inline]
@@ -190,13 +190,7 @@ pub unsafe fn mdb_test_sarg(
         }
         MDB_TEXT => {
             let bytes = field_ref.value.as_bytes();
-            mdb_unicode2ascii(
-                mdb,
-                bytes.as_ptr() as *const c_char,
-                bytes.len(),
-                tmpbuf.as_mut_ptr().cast::<c_char>(),
-                std::mem::size_of_val(&tmpbuf),
-            );
+            mdb_unicode2ascii(mdb, bytes, &mut tmpbuf);
             let len = tmpbuf.iter().position(|&b| b == 0).unwrap_or(tmpbuf.len());
             ret = mdb_test_string_bytes(node_ref, &tmpbuf[..len]);
         }

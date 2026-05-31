@@ -55,12 +55,14 @@ impl BindBuffers {
         self.len(idx) == 0
     }
 
-    pub(super) fn value_as_c_char_mut(&mut self, idx: usize) -> *mut c_char {
-        unsafe { (*self.cols[idx]).bound_value.as_mut_ptr().cast::<c_char>() }
-    }
-
     pub(super) fn value_as_c_char(&self, idx: usize) -> *const c_char {
         unsafe { mdb_col_bound_ptr(&*self.cols[idx]) }
+    }
+
+    /// The bound column's full owned output buffer (NUL-terminated, filled on
+    /// each fetch). Safe-slice equivalent of `value_as_c_char`.
+    pub(super) fn value_bytes(&self, idx: usize) -> &[u8] {
+        unsafe { &(*self.cols[idx]).bound_value }
     }
 }
 
@@ -86,8 +88,9 @@ impl OutputColumn {
         self.raw
     }
 
-    pub(super) fn name_ptr(&self) -> *mut c_char {
-        self.name.as_ptr().cast::<c_char>().cast_mut()
+    /// The owned, NUL-terminated column name as a byte slice.
+    pub(super) fn name_bytes(&self) -> &[u8] {
+        &self.name
     }
 
     pub(super) fn col_type(&self) -> i32 {
@@ -289,4 +292,11 @@ pub(super) unsafe fn write_cstr(w: &mut dyn Write, p: *const c_char) {
         return;
     }
     let _ = w.write_all(c_str_bytes(p));
+}
+
+/// Write an owned, NUL-terminated byte buffer up to (but excluding) the first
+/// NUL — the safe-slice equivalent of `write_cstr(w, buf.as_ptr())`.
+pub(super) fn write_cstr_bytes(w: &mut dyn Write, buf: &[u8]) {
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    let _ = w.write_all(&buf[..end]);
 }

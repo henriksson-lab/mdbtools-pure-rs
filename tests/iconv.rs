@@ -53,29 +53,16 @@ unsafe fn round_trip(mdb: *mut MdbHandle, input: &str) -> (String, c_int, c_int)
 
     // Encode to on-disk form. Give a generously sized buffer.
     let mut enc = vec![0u8; 4096];
-    let enc_len = mdb_ascii2unicode(
-        &mut *mdb,
-        src.as_ptr(),
-        src_bytes.len(),
-        enc.as_mut_ptr() as *mut c_char,
-        enc.len(),
-    );
+    let enc_len = mdb_ascii2unicode(&mut *mdb, src_bytes, &mut enc);
     assert!(enc_len >= 0, "ascii2unicode returned negative");
 
     // Decode back to UTF-8.
     let mut dec = vec![0u8; 4096];
-    let dec_len = mdb_unicode2ascii(
-        &mut *mdb,
-        enc.as_ptr() as *const c_char,
-        enc_len as usize,
-        dec.as_mut_ptr() as *mut c_char,
-        dec.len(),
-    );
+    let dec_len = mdb_unicode2ascii(&mut *mdb, &enc[..enc_len as usize], &mut dec);
     assert!(dec_len >= 0, "unicode2ascii returned negative");
 
-    let recovered = CStr::from_ptr(dec.as_ptr() as *const c_char)
-        .to_string_lossy()
-        .into_owned();
+    let end = dec.iter().position(|&b| b == 0).unwrap_or(dec.len());
+    let recovered = String::from_utf8_lossy(&dec[..end]).into_owned();
     // The reported length should match the NUL-terminated string length.
     assert_eq!(
         dec_len as usize,
@@ -213,23 +200,11 @@ fn test_empty_string() {
             // slen=0 with a NUL-terminated empty string: strlen() -> 0.
             let src = CString::new("").unwrap();
             let mut enc = vec![0u8; 64];
-            let enc_len = mdb_ascii2unicode(
-                &mut *mdb,
-                src.as_ptr(),
-                0,
-                enc.as_mut_ptr() as *mut c_char,
-                enc.len(),
-            );
+            let enc_len = mdb_ascii2unicode(&mut *mdb, src.as_bytes(), &mut enc);
             assert_eq!(enc_len, 0, "empty ascii2unicode should write 0 bytes");
 
             let mut dec = vec![0u8; 64];
-            let dec_len = mdb_unicode2ascii(
-                &mut *mdb,
-                enc.as_ptr() as *const c_char,
-                enc_len as usize,
-                dec.as_mut_ptr() as *mut c_char,
-                dec.len(),
-            );
+            let dec_len = mdb_unicode2ascii(&mut *mdb, &enc[..enc_len as usize], &mut dec);
             assert_eq!(dec_len, 0, "empty unicode2ascii should write 0 bytes");
             assert_eq!(dec[0], 0, "result must be NUL-terminated");
             mdb_close(mdb);
@@ -245,31 +220,12 @@ fn test_null_and_zero_guards() {
         let src = CString::new("abc").unwrap();
         let mut buf = vec![0u8; 16];
 
-        // dlen == 0 -> early return 0.
-        assert_eq!(
-            mdb_ascii2unicode(&mut *mdb, src.as_ptr(), 3, buf.as_mut_ptr() as *mut c_char, 0),
-            0
-        );
-        assert_eq!(
-            mdb_unicode2ascii(&mut *mdb, src.as_ptr(), 3, buf.as_mut_ptr() as *mut c_char, 0),
-            0
-        );
-        // NULL src -> 0.
-        assert_eq!(
-            mdb_ascii2unicode(
-                &mut *mdb,
-                std::ptr::null(),
-                3,
-                buf.as_mut_ptr() as *mut c_char,
-                buf.len()
-            ),
-            0
-        );
-        // NULL dest -> 0.
-        assert_eq!(
-            mdb_unicode2ascii(&mut *mdb, src.as_ptr(), 3, std::ptr::null_mut(), 16),
-            0
-        );
+        // empty dest -> early return 0.
+        assert_eq!(mdb_ascii2unicode(&mut *mdb, &src.as_bytes()[..3], &mut []), 0);
+        assert_eq!(mdb_unicode2ascii(&mut *mdb, &src.as_bytes()[..3], &mut []), 0);
+        // empty src -> 0 (the slice API makes NULL impossible by construction).
+        assert_eq!(mdb_ascii2unicode(&mut *mdb, &[], &mut buf), 0);
+        assert_eq!(mdb_unicode2ascii(&mut *mdb, &[], &mut buf), 0);
         mdb_close(mdb);
     }
 }
@@ -285,25 +241,13 @@ fn test_exact_sized_dest() {
         // Encode.
         let src = CString::new(input).unwrap();
         let mut enc = vec![0u8; 16];
-        let enc_len = mdb_ascii2unicode(
-            &mut *mdb,
-            src.as_ptr(),
-            input.len(),
-            enc.as_mut_ptr() as *mut c_char,
-            enc.len(),
-        );
+        let enc_len = mdb_ascii2unicode(&mut *mdb, src.as_bytes(), &mut enc);
         assert_eq!(enc_len, 4);
 
         // Decode into a buffer sized to hold exactly the 4 chars + NUL, with a
         // guard byte after it to detect overflow.
         let mut dec = [0xAAu8; 6]; // [0..5] usable as dlen=5, [5] is the guard
-        let dec_len = mdb_unicode2ascii(
-            &mut *mdb,
-            enc.as_ptr() as *const c_char,
-            enc_len as usize,
-            dec.as_mut_ptr() as *mut c_char,
-            5, // exactly len + 1 (for the NUL)
-        );
+        let dec_len = mdb_unicode2ascii(&mut *mdb, &enc[..enc_len as usize], &mut dec[..5]);
         assert_eq!(dec_len, 4, "exact-sized decode length wrong");
         assert_eq!(&dec[0..4], b"ABCD");
         assert_eq!(dec[4], 0, "missing NUL terminator at dlen-1");

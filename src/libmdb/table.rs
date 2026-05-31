@@ -13,7 +13,6 @@ use crate::libmdb::props::mdb_dump_props;
 use crate::mdb_debug;
 use crate::mdbtools::*;
 use std::io::Write;
-use std::os::raw::{c_char, c_void};
 use std::ptr;
 use std::ptr::NonNull;
 
@@ -109,7 +108,6 @@ pub unsafe fn mdb_read_table(
     let fmt: *const MdbFormatConstants = (*mdb).fmt;
     let mut row_start: i32 = 0;
     let mut pg_row: i32;
-    let pg_buf: *mut c_void = (*mdb).pg_buf.as_mut_ptr() as *mut c_void;
 
     if mdb_read_pg(&mut *mdb, entry_ref.table_pg) == 0 {
         eprintln!("mdb_read_table: Unable to read page {}", entry_ref.table_pg);
@@ -240,7 +238,7 @@ pub unsafe fn mdb_read_table_by_name(
 }
 
 /// u32 read_pg_if_32(MdbHandle *mdb, int *cur_pos)
-pub unsafe fn read_pg_if_32(mdb: &mut MdbHandle, cur_pos: &mut i32) -> u32 {
+pub fn read_pg_if_32(mdb: &mut MdbHandle, cur_pos: &mut i32) -> u32 {
     let mut c: [u8; 4] = [0; 4];
 
     read_pg_if_n(mdb, Some(&mut c), cur_pos, 4);
@@ -248,7 +246,7 @@ pub unsafe fn read_pg_if_32(mdb: &mut MdbHandle, cur_pos: &mut i32) -> u32 {
 }
 
 /// u16 read_pg_if_16(MdbHandle *mdb, int *cur_pos)
-pub unsafe fn read_pg_if_16(mdb: &mut MdbHandle, cur_pos: &mut i32) -> u16 {
+pub fn read_pg_if_16(mdb: &mut MdbHandle, cur_pos: &mut i32) -> u16 {
     let mut c: [u8; 2] = [0; 2];
 
     read_pg_if_n(mdb, Some(&mut c), cur_pos, 2);
@@ -256,7 +254,7 @@ pub unsafe fn read_pg_if_16(mdb: &mut MdbHandle, cur_pos: &mut i32) -> u16 {
 }
 
 /// u8 read_pg_if_8(MdbHandle *mdb, int *cur_pos)
-pub unsafe fn read_pg_if_8(mdb: &mut MdbHandle, cur_pos: &mut i32) -> u8 {
+pub fn read_pg_if_8(mdb: &mut MdbHandle, cur_pos: &mut i32) -> u8 {
     let mut c: u8 = 0;
 
     read_pg_if_n(mdb, Some(std::slice::from_mut(&mut c)), cur_pos, 1);
@@ -269,7 +267,7 @@ pub unsafe fn read_pg_if_8(mdb: &mut MdbHandle, cur_pos: &mut i32) -> u8 {
  * are still advanced and the page cursor is still updated.
  */
 /// Read data into `buf`, advancing through chained pages as needed.
-pub unsafe fn read_pg_if_n(
+pub fn read_pg_if_n(
     mdb: &mut MdbHandle,
     mut buf: Option<&mut [u8]>,
     cur_pos: &mut i32,
@@ -442,13 +440,7 @@ pub unsafe fn mdb_read_columns(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> 
         let mut tmp_buf: Vec<u8> = vec![0u8; name_sz];
         if read_pg_if_n(&mut *mdb, Some(&mut tmp_buf), &mut cur_pos, name_sz) {
             let pc = &mut *pcol;
-            mdb_unicode2ascii(
-                &mut *mdb,
-                tmp_buf.as_ptr() as *const c_char,
-                name_sz,
-                pc.name.as_mut_ptr() as *mut c_char,
-                std::mem::size_of_val(&pc.name),
-            );
+            mdb_unicode2ascii(&mut *mdb, &tmp_buf, &mut pc.name);
         }
     }
 

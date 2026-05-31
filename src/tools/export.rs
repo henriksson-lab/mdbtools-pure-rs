@@ -18,18 +18,21 @@ use crate::libmdb::data::*;
 use crate::libmdb::fakeglib::*;
 use crate::mdbtools::*;
 use crate::safe::Db;
-use crate::tools::util::{cstr_bytes, vec_ptr_or_null, write_cstr, BindBuffers, OutputColumn};
+use crate::tools::util::{
+    cstr_bytes, vec_ptr_or_null, write_cstr, write_cstr_bytes, BindBuffers, OutputColumn,
+};
 
 const EXPORT_BIND_SIZE: usize = 200000;
 
 unsafe fn quoted_backend_name(
     mdb: *mut MdbHandle,
     namespace: Option<&[u8]>,
-    name: *const c_char,
+    // NUL-terminated name bytes; only the bytes up to the first NUL are used.
+    name: &[u8],
 ) -> Vec<u8> {
+    let name = &name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())];
     let quote_schema_name = (*(*mdb).default_backend_ptr()).quote_schema_name.unwrap();
-    let quoted =
-        mdb_normalise_and_replace(&mut *mdb, quote_schema_name(namespace, c_str_bytes(name)));
+    let quoted = mdb_normalise_and_replace(&mut *mdb, quote_schema_name(namespace, name));
     // Own the bytes NUL-terminated for the downstream `write_cstr`.
     let mut buf = quoted;
     buf.push(0);
@@ -166,7 +169,8 @@ fn vec_content(v: &[u8]) -> &[u8] {
 /// static void format_value(...)
 unsafe fn format_value(
     outfile: &mut dyn Write,
-    value: *mut c_char,
+    // The value bytes; `length` (passed below) bounds how many are consumed.
+    value: &[u8],
     length: usize,
     quote_text: i32,
     col_type: i32,
@@ -176,6 +180,8 @@ unsafe fn format_value(
     export_flags: i32,
     backend_name: &[u8],
 ) {
+    // Single FFI boundary: `mdb_print_col` still consumes a raw pointer.
+    let value = value.as_ptr() as *mut c_char;
     if backend_name == b"sqlite"
         && is_binary_type(col_type)
         && bin_mode == MDB_BINEXPORT_HEXADECIMAL
@@ -295,7 +301,7 @@ pub fn run(args: Args) -> i32 {
         let mut table_arg = args.table.as_bytes().to_vec();
         table_arg.push(0);
         // We standardize on UTF-8 (no setlocale calls).
-        let table_name = table_arg.as_ptr().cast::<c_char>().cast_mut();
+        let table_name: &[u8] = &table_arg;
 
         if !insert_dialect.is_null() {
             header_row = 0;
@@ -377,7 +383,7 @@ pub fn run(args: Args) -> i32 {
                     if _i != 0 {
                         write_cstr(&mut outfile, delimiter);
                     }
-                    write_cstr(&mut outfile, col.name_ptr());
+                    write_cstr_bytes(&mut outfile, col.name_bytes());
                 }
                 write_cstr(&mut outfile, row_delimiter);
             }
@@ -389,15 +395,15 @@ pub fn run(args: Args) -> i32 {
                         counter = 0;
                         let quoted_name = quoted_backend_name(mdb, namespace, table_name);
                         outfile.write_all(b"INSERT INTO ").ok();
-                        write_cstr(&mut outfile, quoted_name.as_ptr().cast::<c_char>());
+                        write_cstr_bytes(&mut outfile, &quoted_name);
                         outfile.write_all(b" (").ok();
                         for (_i, col) in columns.iter().enumerate() {
                             if _i > 0 {
                                 outfile.write_all(b", ").ok();
                             }
                             let quoted_name =
-                                quoted_backend_name(mdb, None, col.name_ptr());
-                            write_cstr(&mut outfile, quoted_name.as_ptr().cast::<c_char>());
+                                quoted_backend_name(mdb, None, col.name_bytes());
+                            write_cstr_bytes(&mut outfile, &quoted_name);
                         }
                         outfile.write_all(b") VALUES ").ok();
                     } else {
@@ -420,7 +426,7 @@ pub fn run(args: Args) -> i32 {
                                 let length = value.len();
                                 format_value(
                                     &mut outfile,
-                                    value.as_ptr() as *mut c_char,
+                                    &value,
                                     length,
                                     quote_text,
                                     col.col_type(),
@@ -433,7 +439,7 @@ pub fn run(args: Args) -> i32 {
                             } else {
                                 format_value(
                                     &mut outfile,
-                                    bound.value_as_c_char_mut(_i),
+                                    bound.value_bytes(_i),
                                     bound.len(_i) as usize,
                                     quote_text,
                                     col.col_type(),
@@ -462,15 +468,15 @@ pub fn run(args: Args) -> i32 {
                     if !insert_dialect.is_null() {
                         let quoted_name = quoted_backend_name(mdb, namespace, table_name);
                         outfile.write_all(b"INSERT INTO ").ok();
-                        write_cstr(&mut outfile, quoted_name.as_ptr().cast::<c_char>());
+                        write_cstr_bytes(&mut outfile, &quoted_name);
                         outfile.write_all(b" (").ok();
                         for (_i, col) in columns.iter().enumerate() {
                             if _i > 0 {
                                 outfile.write_all(b", ").ok();
                             }
                             let quoted_name =
-                                quoted_backend_name(mdb, None, col.name_ptr());
-                            write_cstr(&mut outfile, quoted_name.as_ptr().cast::<c_char>());
+                                quoted_backend_name(mdb, None, col.name_bytes());
+                            write_cstr_bytes(&mut outfile, &quoted_name);
                         }
                         outfile.write_all(b") VALUES (").ok();
                     }
@@ -491,7 +497,7 @@ pub fn run(args: Args) -> i32 {
                                 let length = value.len();
                                 format_value(
                                     &mut outfile,
-                                    value.as_ptr() as *mut c_char,
+                                    &value,
                                     length,
                                     quote_text,
                                     col.col_type(),
@@ -504,7 +510,7 @@ pub fn run(args: Args) -> i32 {
                             } else {
                                 format_value(
                                     &mut outfile,
-                                    bound.value_as_c_char_mut(_i),
+                                    bound.value_bytes(_i),
                                     bound.len(_i) as usize,
                                     quote_text,
                                     col.col_type(),

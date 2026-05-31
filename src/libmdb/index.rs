@@ -9,7 +9,6 @@ use crate::libmdb::options::mdb_get_option;
 use crate::libmdb::sargs::{mdb_test_sarg, mdb_test_string_bytes};
 use crate::libmdb::table::{mdb_column, read_pg_if_16, read_pg_if_32, read_pg_if_8, read_pg_if_n};
 use crate::mdbtools::*;
-use std::os::raw::c_char;
 use std::ptr::NonNull;
 
 /// `IS_JET3(mdb)` macro: `mdb->f->jet_version==MDB_VER_JET3`
@@ -174,13 +173,7 @@ pub unsafe fn mdb_read_indices(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> 
         }
         let mut namebuf: Vec<u8> = vec![0u8; name_sz as usize];
         if read_pg_if_n(&mut *mdb, Some(&mut namebuf), &mut cur_pos, name_sz as usize) {
-            mdb_unicode2ascii(
-                &mut *mdb,
-                namebuf.as_ptr() as *const c_char,
-                name_sz as usize,
-                (*pidx).name.as_mut_ptr() as *mut c_char,
-                std::mem::size_of_val(&(*pidx).name),
-            );
+            mdb_unicode2ascii(&mut *mdb, &namebuf, &mut (*pidx).name);
         }
         i += 1;
     }
@@ -279,46 +272,48 @@ pub unsafe fn mdb_read_indices(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> 
 }
 
 /// Hash NUL-terminated text bytes for index comparisons.
-pub unsafe fn mdb_index_hash_text(mdb: &mut MdbHandle, text: *const u8, hash: *mut u8) {
-    let len = c_str_bytes(text.cast::<c_char>()).len();
-    let transtbl: *const u8;
+///
+/// `text` is the NUL-terminated source buffer (the hash covers the bytes up to
+/// the first NUL, matching the original `strlen`-based length); `hash` receives
+/// the translated bytes followed by a NUL terminator.
+pub fn mdb_index_hash_text(mdb: &mut MdbHandle, text: &[u8], hash: &mut [u8]) {
+    let len = text.iter().position(|&b| b == 0).unwrap_or(text.len());
 
-    if !IS_JET3(&*mdb) {
-        /* MSWSTR path is not available; fall back to the linguistic table */
-        transtbl = idx_to_text_ling.as_ptr();
+    // MSWSTR path is not available; fall back to the linguistic table for
+    // Jet4/ACCDB, the plain table for Jet3.
+    let transtbl: &[u8] = if !IS_JET3(mdb) {
+        &idx_to_text_ling
     } else {
-        transtbl = idx_to_text.as_ptr();
-    }
-    if !transtbl.is_null() {
-        let mut k = 0usize;
-        while k < len {
-            let c = *text.add(k);
-            *hash.add(k) = *transtbl.add(c as usize);
-            if *hash.add(k) == 0 {
-                eprintln!("No translation available for {:02x} {}", c, c);
-            }
-            k += 1;
+        &idx_to_text
+    };
+    for k in 0..len {
+        let c = text[k];
+        hash[k] = transtbl[c as usize];
+        if hash[k] == 0 {
+            eprintln!("No translation available for {:02x} {}", c, c);
         }
-        *hash.add(len) = b'\0';
     }
+    hash[len] = b'\0';
 }
 
 /*
  * reverse the order of the column for hashing
  */
 /// void mdb_index_swap_n(unsigned char *src, int sz, unsigned char *dest)
-pub unsafe fn mdb_index_swap_n(src: *mut u8, sz: i32, dest: *mut u8) {
-    let mut j: i32 = 0;
+///
+/// Reverses the first `sz` bytes of `src` into `dest`.
+pub fn mdb_index_swap_n(src: &[u8], sz: i32, dest: &mut [u8]) {
+    let mut j: usize = 0;
     let mut i: i32 = sz - 1;
     while i >= 0 {
-        *dest.add(j as usize) = *src.add(i as usize);
+        dest[j] = src[i as usize];
         j += 1;
         i -= 1;
     }
 }
 
 /// void mdb_index_cache_sarg(MdbColumn *col, MdbSarg *sarg, MdbSarg *idx_sarg)
-pub unsafe fn mdb_index_cache_sarg(
+pub fn mdb_index_cache_sarg(
     mdb: &mut MdbHandle,
     col: &mut MdbColumn,
     sarg: &MdbSarg,
@@ -336,7 +331,7 @@ pub unsafe fn mdb_index_cache_sarg(
             let mut src_nul = src.to_vec();
             src_nul.push(0);
             let mut hashbuf = vec![0u8; src.len() + 1];
-            mdb_index_hash_text(mdb, src_nul.as_ptr(), hashbuf.as_mut_ptr());
+            mdb_index_hash_text(mdb, &src_nul, &mut hashbuf);
             hashbuf.truncate(src.len()); // drop the trailing NUL the hash wrote
             idx_sarg.value = MdbValue::Text(hashbuf);
         }
@@ -355,13 +350,17 @@ pub unsafe fn mdb_index_cache_sarg(
 }
 
 /// int mdb_index_test_sargs(MdbHandle *mdb, MdbIndex *idx, char *buf, int len)
+///
+/// `buf` is the (NUL-terminated, for TEXT keys) index-key buffer; the original
+/// `len` argument was unused.
 pub unsafe fn mdb_index_test_sargs(
     mdb: &mut MdbHandle,
     idx: &mut MdbIndex,
     columns: &[Box<MdbColumn>],
-    buf: *mut c_char,
-    _len: i32,
+    buf: &[u8],
 ) -> i32 {
+    // strlen() over the NUL-terminated key buffer (TEXT comparison length).
+    let buf_cstr = |b: &[u8]| -> usize { b.iter().position(|&x| x == 0).unwrap_or(b.len()) };
     let mut col: *mut MdbColumn;
     let mut field = MdbField::default();
     let mut node = MdbSargNode::default();
@@ -377,7 +376,7 @@ pub unsafe fn mdb_index_test_sargs(
          * This will go away eventually
          */
         if (*col).col_type == MDB_TEXT {
-            c_len = c_str_bytes(buf).len() as i32;
+            c_len = buf_cstr(buf) as i32;
         } else {
             c_len = (*col).col_size;
         }
@@ -412,15 +411,12 @@ pub unsafe fn mdb_index_test_sargs(
             node.value = sarg.value.clone();
             // Decode the index-key bytes into the field's typed value using the
             // same logic as mdb_crack_row, so mdb_test_sarg reads it uniformly.
-            field.value = MdbValue::decode(
-                (*col).col_type,
-                std::slice::from_raw_parts(buf as *const u8, c_len.max(0) as usize),
-            );
+            field.value = MdbValue::decode((*col).col_type, &buf[..c_len.max(0) as usize]);
             field.siz = c_len;
             field.is_null = FALSE as u8;
             /* In Jet 4 Index text hashes don't need to be converted from Unicode */
             if !IS_JET3(&*mdb) && (*col).col_type == MDB_TEXT {
-                if mdb_test_string_bytes(&mut node, c_str_bytes(buf)) == 0 {
+                if mdb_test_string_bytes(&mut node, &buf[..buf_cstr(buf)]) == 0 {
                     return 0;
                 }
             } else if mdb_test_sarg(mdb, &*col, &mut node, &mut field) == 0 {
@@ -803,28 +799,22 @@ pub unsafe fn mdb_index_find_next(
             if IS_JET3(&*mdb) { 0x14 } else { 0x18 },
         ) as std::os::raw::c_ushort;
         if (*idx).num_keys == 1 && idx_sz > 0 && compress_bytes > 1 && (*ipg).start_pos > 1 {
-            std::ptr::copy_nonoverlapping(
-                std::ptr::addr_of!((*mdb).pg_buf[(*ipg).offset as usize]) as *const u8,
-                std::ptr::addr_of_mut!((*ipg).cache_value[(compress_bytes - 1) as usize])
-                    as *mut u8,
-                (*ipg).len as usize,
-            );
+            let off = (*ipg).offset as usize;
+            let n = (*ipg).len as usize;
+            let dst = (compress_bytes - 1) as usize;
+            let cache = &mut (*ipg).cache_value;
+            let pg = &(*mdb).pg_buf;
+            cache[dst..dst + n].copy_from_slice(&pg[off..off + n]);
         } else {
             idx_start = (*ipg).offset + ((*ipg).len - 4 - idx_sz);
-            std::ptr::copy_nonoverlapping(
-                std::ptr::addr_of!((*mdb).pg_buf[idx_start as usize]) as *const u8,
-                (*ipg).cache_value.as_mut_ptr() as *mut u8,
-                idx_sz as usize,
-            );
+            let off = idx_start as usize;
+            let n = idx_sz as usize;
+            let cache = &mut (*ipg).cache_value;
+            let pg = &(*mdb).pg_buf;
+            cache[..n].copy_from_slice(&pg[off..off + n]);
         }
 
-        passed = mdb_index_test_sargs(
-            mdb,
-            idx,
-            columns,
-            (*ipg).cache_value.as_mut_ptr() as *mut c_char,
-            idx_sz,
-        );
+        passed = mdb_index_test_sargs(mdb, idx, columns, &(*ipg).cache_value);
         if passed != 0 {
             (*ipg).rc = 1;
         } else if (*ipg).rc != 0 {

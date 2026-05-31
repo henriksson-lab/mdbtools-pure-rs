@@ -101,7 +101,7 @@ fn test_kkd_to_props_customers_lvprop() {
         );
         eprintln!("Customers LvProp blob: {size} bytes");
 
-        let aprops = mdb_kkd_to_props(&mut *mdb, kkd.as_mut_ptr() as *mut c_void, size);
+        let aprops = mdb_kkd_to_props(&mut *mdb, &kkd[..size.min(kkd.len())]);
         assert!(!aprops.is_empty(), "mdb_kkd_to_props returned empty");
         assert!(
             aprops.len() >= 1,
@@ -291,7 +291,7 @@ fn test_concrete_description_property_value() {
             if kkd.is_empty() {
                 continue;
             }
-            let aprops = mdb_kkd_to_props(&mut *mdb, kkd.as_mut_ptr() as *mut c_void, s);
+            let aprops = mdb_kkd_to_props(&mut *mdb, &kkd[..s.min(kkd.len())]);
             if !aprops.is_empty() {
                 let key = c"Description";
                 for props in &aprops {

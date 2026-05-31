@@ -69,6 +69,13 @@ fn bytes_lossy(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
+/// Bytes of `s` up to (not including) the first NUL — logical C-string content.
+#[inline]
+fn cstr_prefix(s: &[u8]) -> &[u8] {
+    let n = s.iter().position(|&b| b == 0).unwrap_or(s.len());
+    &s[..n]
+}
+
 /// Lenient strtod over a byte slice: optional sign, digits, optional
 /// fractional part, optional exponent. Matches `libc::strtod` on success for
 /// these forms; returns 0.0 on no parseable digits.
@@ -1059,13 +1066,7 @@ pub unsafe fn mdb_sql_listtables(sql: &mut MdbSQL) {
     for i in 0..num_catalog {
         let entry = mdb_catalog_entry(catalog, i as usize);
         if mdb_is_user_table(&*entry) != 0 {
-            let tmpsiz = mdb_ascii2unicode(
-                &mut *mdb,
-                (*entry).name().as_ptr(),
-                0,
-                tmpstr.as_mut_ptr().cast::<c_char>(),
-                std::mem::size_of_val(&tmpstr),
-            );
+            let tmpsiz = mdb_ascii2unicode(&mut *mdb, (*entry).name_bytes(), &mut tmpstr);
             mdb_fill_temp_field(
                 &mut fields[0],
                 tmpstr.as_mut_ptr() as *mut c_void,
@@ -1181,13 +1182,7 @@ pub unsafe fn mdb_sql_describe_table(sql: &mut MdbSQL) {
     let columns_arr = &(*table).columns;
     for i in 0..num_cols {
         let col: *mut MdbColumn = mdb_column(columns_arr, i as usize);
-        let mut tmpsiz: i32 = mdb_ascii2unicode(
-            &mut *mdb,
-            (*col).name().as_ptr(),
-            0,
-            col_name.as_mut_ptr().cast::<c_char>(),
-            std::mem::size_of_val(&col_name),
-        );
+        let mut tmpsiz: i32 = mdb_ascii2unicode(&mut *mdb, (*col).name_bytes(), &mut col_name);
         mdb_fill_temp_field(
             &mut fields[0],
             col_name.as_mut_ptr() as *mut c_void,
@@ -1203,13 +1198,7 @@ pub unsafe fn mdb_sql_describe_table(sql: &mut MdbSQL) {
             let src = mdb_get_colbacktype_string(&*mdb, &*col);
             write_into_cbuf_bytes(&mut tmpstr, &String::from_utf8_lossy(&src));
         }
-        tmpsiz = mdb_ascii2unicode(
-            &mut *mdb,
-            tmpstr.as_ptr().cast::<c_char>(),
-            0,
-            col_type.as_mut_ptr().cast::<c_char>(),
-            std::mem::size_of_val(&col_type),
-        );
+        tmpsiz = mdb_ascii2unicode(&mut *mdb, cstr_prefix(&tmpstr), &mut col_type);
         mdb_fill_temp_field(
             &mut fields[1],
             col_type.as_mut_ptr() as *mut c_void,
@@ -1222,13 +1211,7 @@ pub unsafe fn mdb_sql_describe_table(sql: &mut MdbSQL) {
 
         // C: snprintf(tmpstr, sizeof, "%d", col->col_size)
         write_into_cbuf_bytes(&mut tmpstr, &(*col).col_size.to_string());
-        tmpsiz = mdb_ascii2unicode(
-            &mut *mdb,
-            tmpstr.as_ptr().cast::<c_char>(),
-            0,
-            col_size.as_mut_ptr().cast::<c_char>(),
-            std::mem::size_of_val(&col_size),
-        );
+        tmpsiz = mdb_ascii2unicode(&mut *mdb, cstr_prefix(&tmpstr), &mut col_size);
         mdb_fill_temp_field(
             &mut fields[2],
             col_size.as_mut_ptr() as *mut c_void,
@@ -1371,13 +1354,7 @@ pub unsafe fn mdb_sql_select(sql: &mut MdbSQL) {
         );
         // C: snprintf(tmpstr, sizeof, "%d", table->num_rows)
         write_into_cbuf_bytes(&mut tmpstr, &(*table).num_rows.to_string());
-        tmpsiz = mdb_ascii2unicode(
-            &mut *mdb,
-            tmpstr.as_ptr().cast::<c_char>(),
-            0,
-            row_cnt.as_mut_ptr().cast::<c_char>(),
-            std::mem::size_of_val(&row_cnt),
-        );
+        tmpsiz = mdb_ascii2unicode(&mut *mdb, cstr_prefix(&tmpstr), &mut row_cnt);
         mdb_fill_temp_field(
             &mut fields[0],
             row_cnt.as_mut_ptr() as *mut c_void,
@@ -1401,7 +1378,7 @@ pub unsafe fn mdb_sql_select(sql: &mut MdbSQL) {
     if (*sql).all_columns != 0 {
         for i in 0..(*table).num_cols {
             col = mdb_column(&(*table).columns, i as usize);
-            mdb_sql_add_column_bytes(&mut *sql, cstr_bytes((*col).name.as_ptr() as *const c_char));
+            mdb_sql_add_column_bytes(&mut *sql, (*col).name_bytes());
         }
     }
     /* verify all specified columns exist in this table */

@@ -30,7 +30,7 @@ fn mdb_map_find_next0(_mdb: &mut MdbHandle, map: &[u8], map_sz: u32, start_pg: u
 }
 
 /// static gint32 mdb_map_find_next1(MdbHandle *mdb, unsigned char *map, unsigned int map_sz, guint32 start_pg)
-unsafe fn mdb_map_find_next1(mdb: &mut MdbHandle, map: &[u8], map_sz: u32, start_pg: u32) -> i32 {
+fn mdb_map_find_next1(mdb: &mut MdbHandle, map: &[u8], map_sz: u32, start_pg: u32) -> i32 {
     /*
      * start_pg will tell us where to (re)start the scan
      * for the next data page.  each usage_map entry points to a
@@ -56,9 +56,9 @@ unsafe fn mdb_map_find_next1(mdb: &mut MdbHandle, map: &[u8], map_sz: u32, start
             return -1;
         }
 
-        let usage_bitmap: *mut u8 = (*mdb).alt_pg_buf.as_mut_ptr().add(4);
+        let usage_bitmap: &[u8] = &(*mdb).alt_pg_buf[4..];
         for i in offset..usage_bitlen {
-            if *usage_bitmap.add((i / 8) as usize) & (1 << (i % 8)) != 0 {
+            if usage_bitmap[(i / 8) as usize] & (1 << (i % 8)) != 0 {
                 return (map_ind * usage_bitlen + i) as i32;
             }
         }
@@ -73,7 +73,7 @@ unsafe fn mdb_map_find_next1(mdb: &mut MdbHandle, map: &[u8], map_sz: u32, start
 /* returns 0 on EOF */
 /* returns -1 on error (unsupported map type) */
 /// gint32 mdb_map_find_next(MdbHandle *mdb, unsigned char *map, unsigned int map_sz, guint32 start_pg)
-pub unsafe fn mdb_map_find_next(mdb: &mut MdbHandle, map: &[u8], map_sz: u32, start_pg: u32) -> i32 {
+pub fn mdb_map_find_next(mdb: &mut MdbHandle, map: &[u8], map_sz: u32, start_pg: u32) -> i32 {
     if map.is_empty() {
         return 0;
     }
@@ -94,7 +94,7 @@ pub fn mdb_alloc_page(_table: &mut MdbTableDef) -> i32 {
 }
 
 /// gint32 mdb_map_find_next_freepage(MdbTableDef *table, int row_size)
-pub unsafe fn mdb_map_find_next_freepage(
+pub fn mdb_map_find_next_freepage(
     mdb: &mut MdbHandle,
     table: &mut MdbTableDef,
     row_size: i32,

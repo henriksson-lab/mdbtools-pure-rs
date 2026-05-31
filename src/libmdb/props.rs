@@ -2,7 +2,6 @@
 
 use crate::libmdb::data::mdb_col_to_string;
 use crate::libmdb::dump::mdb_buffer_dump;
-use crate::libmdb::fakeglib::c_str_bytes;
 use crate::libmdb::file::{mdb_get_int16, mdb_get_int32};
 use crate::libmdb::iconv::mdb_unicode2ascii;
 use crate::libmdb::options::mdb_get_option;
@@ -10,48 +9,40 @@ use crate::mdb_debug;
 use crate::mdbtools::*;
 use std::collections::HashMap;
 use std::io::Write;
-use std::os::raw::{c_char, c_void};
 
 /// `strcmp(a, b)` — byte-wise NUL-terminated C string compare.
 fn cstr_eq(a: &[u8], b: &[u8]) -> bool {
     a == b
 }
 
+/// The bytes of `buf` up to (not including) the first NUL, or all of `buf`.
+fn nul_terminated_bytes(buf: &[u8]) -> &[u8] {
+    let end = buf.iter().position(|&byte| byte == 0).unwrap_or(buf.len());
+    &buf[..end]
+}
+
 /// Read the property-name list from a KKD/MR2 block.
-unsafe fn mdb_read_props_list(
-    mdb: &mut MdbHandle,
-    kkd: *mut c_char,
-    len: usize,
-) -> Vec<Vec<u8>> {
+fn mdb_read_props_list(mdb: &mut MdbHandle, kkd: &[u8]) -> Vec<Vec<u8>> {
     let mut i: usize = 0;
+    let len = kkd.len();
 
     let mut names = Vec::new();
     // #if MDB_DEBUG: mdb_buffer_dump(kkd, 0, len);
     let mut pos: usize = 0;
     while pos < len {
-        let record_len = mdb_get_int16(std::slice::from_raw_parts(kkd as *const u8, len as usize), pos as i32) as usize;
+        let record_len = mdb_get_int16(kkd, pos as i32) as usize;
         pos += 2;
         if mdb_get_option(MDB_DEBUG_PROPS as u64) != 0 {
             eprint!("{:02} ", i);
             i += 1;
             let stdout = std::io::stdout();
             let mut lock = stdout.lock();
-            mdb_buffer_dump(
-                &mut lock,
-                std::slice::from_raw_parts(kkd as *const u8, len as usize),
-                (pos - 2) as usize,
-                (record_len + 2) as usize,
-            );
+            mdb_buffer_dump(&mut lock, kkd, pos - 2, record_len + 2);
         }
         /* worst case scenario is 3 bytes out per byte in */
         let mut name = vec![0u8; 3 * record_len + 1];
-        let n = mdb_unicode2ascii(
-            mdb,
-            kkd.add(pos) as *const c_char,
-            record_len,
-            name.as_mut_ptr() as *mut c_char,
-            name.len(),
-        );
+        let src = &kkd[pos..pos + record_len];
+        let n = mdb_unicode2ascii(mdb, src, &mut name);
         // Keep the decoded name bytes only (drop the scratch buffer's trailing
         // NUL padding); these are codepage-encoded raw bytes, not UTF-8.
         name.truncate(n as usize);
@@ -92,30 +83,21 @@ fn props_hash_insert_bytes(
 }
 
 /// Read one property block using the previously decoded property-name list.
-unsafe fn mdb_read_props(
-    mdb: &mut MdbHandle,
-    names: &[Vec<u8>],
-    kkd: *mut c_char,
-    len: usize,
-) -> *mut MdbProperties {
+unsafe fn mdb_read_props(mdb: &mut MdbHandle, names: &[Vec<u8>], kkd: &[u8]) -> *mut MdbProperties {
     let mut i: usize = 0;
+    let len = kkd.len();
 
     // #if MDB_DEBUG: mdb_buffer_dump(kkd, 0, len);
     let mut pos: usize = 0;
 
     pos += 4;
-    let name_len = mdb_get_int16(std::slice::from_raw_parts(kkd as *const u8, len as usize), pos as i32) as usize;
+    let name_len = mdb_get_int16(kkd, pos as i32) as usize;
     pos += 2;
     let props: *mut MdbProperties = mdb_alloc_props();
     if name_len != 0 {
         let mut buf = vec![0u8; 3 * name_len + 1];
-        let n = mdb_unicode2ascii(
-            mdb,
-            kkd.add(pos) as *const c_char,
-            name_len,
-            buf.as_mut_ptr() as *mut c_char,
-            buf.len(),
-        );
+        let src = &kkd[pos..pos + name_len];
+        let n = mdb_unicode2ascii(mdb, src, &mut buf);
         buf.truncate(n as usize);
         mdb_debug!(
             MDB_DEBUG_PROPS,
@@ -129,20 +111,20 @@ unsafe fn mdb_read_props(
     // `(*props).hash` defaults to an empty `HashMap` (see `MdbProperties::default`).
 
     while pos < len {
-        let record_len = mdb_get_int16(std::slice::from_raw_parts(kkd as *const u8, len as usize), pos as i32) as usize;
-        let mut dtype = *kkd.add(pos + 3) as i32;
-        let elem = mdb_get_int16(std::slice::from_raw_parts(kkd as *const u8, len as usize), (pos + 4) as i32) as usize;
+        let record_len = mdb_get_int16(kkd, pos as i32) as usize;
+        let mut dtype = kkd[pos + 3] as i32;
+        let elem = mdb_get_int16(kkd, (pos + 4) as i32) as usize;
         if elem >= names.len() {
             break;
         }
-        let dsize_i32 = mdb_get_int16(std::slice::from_raw_parts(kkd as *const u8, len as usize), (pos + 6) as i32);
+        let dsize_i32 = mdb_get_int16(kkd, (pos + 6) as i32);
         let Ok(dsize) = usize::try_from(dsize_i32) else {
             break;
         };
         if pos + 8 + dsize > len {
             break;
         }
-        let raw_value = std::slice::from_raw_parts(kkd.add(pos + 8) as *const u8, dsize);
+        let raw_value = &kkd[pos + 8..pos + 8 + dsize];
         let name: &[u8] = &names[elem];
         if mdb_get_option(MDB_DEBUG_PROPS as u64) != 0 {
             eprint!("{:02} ", i);
@@ -175,13 +157,7 @@ unsafe fn mdb_read_props(
             let v = format!("(binary data of length {})", dsize_i32);
             props_hash_insert_bytes(&mut (*props).hash, name, v.as_bytes());
         } else {
-            let mut v = mdb_col_to_string(
-                mdb,
-                std::slice::from_raw_parts(kkd as *const u8, len),
-                (pos + 8) as i32,
-                dtype,
-                dsize_i32,
-            );
+            let mut v = mdb_col_to_string(mdb, kkd, (pos + 8) as i32, dtype, dsize_i32);
             v.push(0); // store NUL-terminated, matching props_hash_insert's value contract
             (&mut (*props).hash).insert(name.to_vec(), v);
         }
@@ -218,27 +194,25 @@ pub fn mdb_dump_props(props: &MdbProperties, outfile: &mut dyn Write, show_name:
 
 /// That function takes a raw KKD/MR2 binary buffer, typically read from LvProp
 /// in table MSysObjects and returns property blocks.
-pub unsafe fn mdb_kkd_to_props(
-    mdb: &mut MdbHandle,
-    buffer: *mut c_void,
-    len: usize,
-) -> Vec<MdbProperties> {
+pub fn mdb_kkd_to_props(mdb: &mut MdbHandle, buffer: &[u8]) -> Vec<MdbProperties> {
     let mut names: Vec<Vec<u8>> = Vec::new();
+    let len = buffer.len();
+
+    // The leading tag is a NUL-terminated 3-byte signature ("KKD"/"MR2").
+    let tag = nul_terminated_bytes(buffer);
 
     // #if MDB_DEBUG: mdb_buffer_dump(buffer, 0, len);
     mdb_debug!(
         MDB_DEBUG_PROPS,
         "starting prop parsing of type {}",
-        String::from_utf8_lossy(c_str_bytes(buffer as *const c_char))
+        String::from_utf8_lossy(tag)
     );
 
-    if !cstr_eq(b"KKD", c_str_bytes(buffer as *const c_char))
-        && !cstr_eq(b"MR2", c_str_bytes(buffer as *const c_char))
-    {
+    if !cstr_eq(b"KKD", tag) && !cstr_eq(b"MR2", tag) {
         eprintln!("Unrecognized format.");
         let stdout = std::io::stdout();
         let mut lock = stdout.lock();
-        mdb_buffer_dump(&mut lock, std::slice::from_raw_parts(buffer as *const u8, len as usize), 0, len);
+        mdb_buffer_dump(&mut lock, buffer, 0, len);
         return Vec::new();
     }
 
@@ -246,8 +220,8 @@ pub unsafe fn mdb_kkd_to_props(
 
     let mut pos: usize = 4;
     while pos < len {
-        let record_len = mdb_get_int32(std::slice::from_raw_parts(buffer as *const u8, len as usize), pos as i32) as usize;
-        let record_type: u16 = mdb_get_int16(std::slice::from_raw_parts(buffer as *const u8, len as usize), (pos + 4) as i32) as u16;
+        let record_len = mdb_get_int32(buffer, pos as i32) as usize;
+        let record_type: u16 = mdb_get_int16(buffer, (pos + 4) as i32) as u16;
         mdb_debug!(
             MDB_DEBUG_PROPS,
             "prop chunk type:0x{:04x} len:{}",
@@ -258,25 +232,20 @@ pub unsafe fn mdb_kkd_to_props(
         match record_type {
             0x80 => {
                 names.clear();
-                names = mdb_read_props_list(
-                    mdb,
-                    (buffer as *mut c_char).add(pos + 6) as *mut c_char,
-                    record_len - 6,
-                );
+                names = mdb_read_props_list(mdb, &buffer[pos + 6..pos + 6 + (record_len - 6)]);
             }
             0x00 | 0x01 | 0x02 => {
                 if names.is_empty() {
                     eprintln!("sequence error!");
                 } else {
-                    let props = mdb_read_props(
-                        mdb,
-                        &names,
-                        (buffer as *mut c_char).add(pos + 6) as *mut c_char,
-                        record_len - 6,
-                    );
-                    // `props` is a `Box::into_raw`'d `mdb_alloc_props`; move the
-                    // value out and free the box allocation.
-                    result.push(*Box::from_raw(props));
+                    // SAFETY: `mdb_read_props` returns a `Box::into_raw`'d
+                    // `mdb_alloc_props` pointer; reclaim it to move the value out
+                    // and free the box allocation.
+                    let props = unsafe {
+                        let p = mdb_read_props(mdb, &names, &buffer[pos + 6..pos + 6 + (record_len - 6)]);
+                        *Box::from_raw(p)
+                    };
+                    result.push(props);
                     //mdb_dump_props(props, stderr, 1);
                 }
             }

@@ -173,17 +173,14 @@ unsafe fn mdb_handle_from_stream(
         }
     }
 
-    let mut tmp_key: [u8; 4] = [0xC7, 0xDA, 0x39, 0x6B];
-    mdbi_rc4(
-        tmp_key.as_mut_ptr(),
-        tmp_key.len() as u32,
-        (*mdb).pg_buf.as_mut_ptr().add(0x18),
-        if jet_version == MDB_VER_JET3 as u32 {
-            126
-        } else {
-            128
-        },
-    );
+    let tmp_key: [u8; 4] = [0xC7, 0xDA, 0x39, 0x6B];
+    let n = if jet_version == MDB_VER_JET3 as u32 {
+        126
+    } else {
+        128
+    };
+    let pg_buf = &mut (*mdb).pg_buf;
+    mdbi_rc4(&tmp_key, &mut pg_buf[0x18..0x18 + n]);
 
     let lang_id = if jet_version == MDB_VER_JET3 as u32 {
         mdb_get_int16(&(*mdb).pg_buf, 0x3a) as u16
@@ -327,7 +324,7 @@ pub unsafe fn mdb_clone_handle(mdb: &MdbHandle) -> *mut MdbHandle {
 ** mdb_read a wrapper for read that bails if anything is wrong
 */
 /// ssize_t mdb_read_pg(MdbHandle *mdb, unsigned long pg)
-pub unsafe fn mdb_read_pg(mdb: &mut MdbHandle, pg: u64) -> isize {
+pub fn mdb_read_pg(mdb: &mut MdbHandle, pg: u64) -> isize {
     // Fast-path early-out reads. Can't hold a &mut across the
     // `_mdb_read_pg(mdb, ...)` call because it also takes the raw pointer.
     if pg != 0 && (*mdb).cur_pg as u64 == pg {
@@ -344,12 +341,12 @@ pub unsafe fn mdb_read_pg(mdb: &mut MdbHandle, pg: u64) -> isize {
 }
 
 /// ssize_t mdb_read_alt_pg(MdbHandle *mdb, unsigned long pg)
-pub unsafe fn mdb_read_alt_pg(mdb: &mut MdbHandle, pg: u64) -> isize {
+pub fn mdb_read_alt_pg(mdb: &mut MdbHandle, pg: u64) -> isize {
     _mdb_read_pg(mdb, true, pg)
 }
 
 /// static ssize_t _mdb_read_pg(MdbHandle *mdb, void *pg_buf, unsigned long pg)
-unsafe fn _mdb_read_pg(mdb: &mut MdbHandle, alt: bool, pg: u64) -> isize {
+fn _mdb_read_pg(mdb: &mut MdbHandle, alt: bool, pg: u64) -> isize {
     // `fmt` is a `&'static` (copied out) and `fb` borrows a *cloned* `Rc` (not
     // `mdb`), so the stream borrow is independent of `mdb`'s field borrows —
     // leaving us free to take a `&mut` to the destination page buffer below.
@@ -413,18 +410,13 @@ unsafe fn _mdb_read_pg(mdb: &mut MdbHandle, alt: bool, pg: u64) -> isize {
      */
     if pg != 0 && db_key != 0 {
         let tmp_key_i: u32 = db_key ^ (pg as u32);
-        let mut tmp_key: [u8; 4] = [
+        let tmp_key: [u8; 4] = [
             (tmp_key_i & 0xFF) as u8,
             ((tmp_key_i >> 8) & 0xFF) as u8,
             ((tmp_key_i >> 16) & 0xFF) as u8,
             ((tmp_key_i >> 24) & 0xFF) as u8,
         ];
-        mdbi_rc4(
-            tmp_key.as_mut_ptr(),
-            tmp_key.len() as u32,
-            buf_slice.as_mut_ptr(),
-            pg_size as u32,
-        );
+        mdbi_rc4(&tmp_key, &mut buf_slice[..pg_size as usize]);
     }
 
     pg_size_isize

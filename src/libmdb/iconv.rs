@@ -25,14 +25,7 @@
 //! mirrors what `mdb_open` writes before `mdb_iconv_init` runs and what the C
 //! code checked for in `mdb_iconv_close`.
 
-use crate::libmdb::fakeglib::*;
 use crate::mdbtools::*;
-use std::os::raw::{c_char, c_void};
-
-#[inline]
-unsafe fn cstr_len(p: *const c_char) -> usize {
-    c_str_bytes(p).len()
-}
 
 /// `IS_JET3(mdb)` macro: `mdb->f->jet_version == MDB_VER_JET3`.
 #[inline]
@@ -232,32 +225,30 @@ fn decode_utf8(bytes: &[u8]) -> (u32, usize) {
 /// If an odd trailing byte is encountered we stop (matching the
 /// "invalid number of UCS-2 bytes" guard in the C source). Lone surrogates
 /// emit a `?` for parity with iconv's "//IGNORE"-less default.
-unsafe fn ucs2le_to_utf8(
-    mut in_ptr: *const u8,
-    mut len_in: usize,
-    dest: *mut u8,
-    dlen: usize,
-) -> usize {
+fn ucs2le_to_utf8(src: &[u8], dest: &mut [u8]) -> usize {
+    let dlen = dest.len();
     if dlen == 0 {
         return 0;
     }
     let mut out = 0usize;
     let cap = dlen - 1; // reserve room for the trailing NUL
+    let mut pos = 0usize;
+    let mut len_in = src.len();
 
     while len_in >= 2 && out < cap {
-        let lo = *in_ptr;
-        let hi = *in_ptr.add(1);
+        let lo = src[pos];
+        let hi = src[pos + 1];
         let mut unit = lo as u32 | ((hi as u32) << 8);
-        in_ptr = in_ptr.add(2);
+        pos += 2;
         len_in -= 2;
 
         let cp = if (0xd800..=0xdbff).contains(&unit) && len_in >= 2 {
             // High surrogate -> consume the low surrogate too.
-            let lo2 = *in_ptr;
-            let hi2 = *in_ptr.add(1);
+            let lo2 = src[pos];
+            let hi2 = src[pos + 1];
             let low_unit = lo2 as u32 | ((hi2 as u32) << 8);
             if (0xdc00..=0xdfff).contains(&low_unit) {
-                in_ptr = in_ptr.add(2);
+                pos += 2;
                 len_in -= 2;
                 0x10000 + ((unit - 0xd800) << 10) + (low_unit - 0xdc00)
             } else {
@@ -277,32 +268,26 @@ unsafe fn ucs2le_to_utf8(
         }
         let mut tmp = [0u8; 4];
         let n = encode_utf8(cp, &mut tmp);
-        for i in 0..n {
-            *dest.add(out + i) = tmp[i];
-        }
+        dest[out..out + n].copy_from_slice(&tmp[..n]);
         out += n;
     }
-    *dest.add(out) = 0;
+    dest[out] = 0;
     out
 }
 
 /// Decode a single-byte stream (CP1252 or bytewise) into UTF-8 in `dest`.
-unsafe fn sbcs_to_utf8(
-    in_ptr: *const u8,
-    len_in: usize,
-    dest: *mut u8,
-    dlen: usize,
-    enc: Encoding,
-) -> usize {
+fn sbcs_to_utf8(src: &[u8], dest: &mut [u8], enc: Encoding) -> usize {
+    let dlen = dest.len();
     if dlen == 0 {
         return 0;
     }
     let cap = dlen - 1;
     let mut out = 0usize;
     let mut i = 0usize;
+    let len_in = src.len();
 
     while i < len_in && out < cap {
-        let b = *in_ptr.add(i);
+        let b = src[i];
         i += 1;
         let cp = match enc {
             Encoding::Cp1252 => cp1252_to_unicode(b).unwrap_or(b as u32),
@@ -316,43 +301,39 @@ unsafe fn sbcs_to_utf8(
         }
         let mut tmp = [0u8; 4];
         let n = encode_utf8(cp, &mut tmp);
-        for j in 0..n {
-            *dest.add(out + j) = tmp[j];
-        }
+        dest[out..out + n].copy_from_slice(&tmp[..n]);
         out += n;
     }
-    *dest.add(out) = 0;
+    dest[out] = 0;
     out
 }
 
 /// static size_t decompress_unicode(const char *src, size_t slen, char *dst, size_t dlen)
-unsafe fn decompress_unicode(
-    mut src: *const c_char,
-    mut slen: usize,
-    dst: *mut c_char,
-    dlen: usize,
-) -> usize {
+fn decompress_unicode(src: &[u8], dst: &mut [u8]) -> usize {
+    let dlen = dst.len();
     let mut compress: i32 = 1;
     let mut tlen: usize = 0;
+    let mut spos = 0usize;
+    let mut slen = src.len();
     while slen > 0 && tlen < dlen {
-        if *src == 0 {
+        if src[spos] == 0 {
             compress = if compress != 0 { 0 } else { 1 };
-            src = src.add(1);
+            spos += 1;
             slen -= 1;
         } else if compress != 0 {
-            *dst.add(tlen) = *src;
+            dst[tlen] = src[spos];
             tlen += 1;
-            src = src.add(1);
-            *dst.add(tlen) = 0;
+            spos += 1;
+            dst[tlen] = 0;
             tlen += 1;
             slen -= 1;
         } else if slen >= 2 {
-            *dst.add(tlen) = *src;
+            dst[tlen] = src[spos];
             tlen += 1;
-            src = src.add(1);
-            *dst.add(tlen) = *src;
+            spos += 1;
+            dst[tlen] = src[spos];
             tlen += 1;
-            src = src.add(1);
+            spos += 1;
             slen -= 2;
         } else {
             // Odd # of bytes
@@ -363,31 +344,19 @@ unsafe fn decompress_unicode(
 }
 
 /// On-disk -> UTF-8 conversion (replaces the iconv-driven helper).
-unsafe fn decompressed_to_utf8(
-    mdb: &mut MdbHandle,
-    in_ptr: *const c_char,
-    len_in: usize,
-    dest: *mut c_char,
-    dlen: usize,
-) -> usize {
-    if dlen == 0 {
+fn decompressed_to_utf8(mdb: &mut MdbHandle, src: &[u8], dest: &mut [u8]) -> usize {
+    if dest.is_empty() {
         return 0;
     }
-    let Some(desc) = (*mdb).iconv_in else {
+    let Some(desc) = mdb.iconv_in else {
         // No descriptor installed: emit an empty NUL-terminated string.
-        *dest = 0;
+        dest[0] = 0;
         return 0;
     };
     debug_assert!(desc.dir_decode);
     match desc.encoding {
-        Encoding::Ucs2Le => ucs2le_to_utf8(in_ptr as *const u8, len_in, dest as *mut u8, dlen),
-        Encoding::Cp1252 | Encoding::Bytewise => sbcs_to_utf8(
-            in_ptr as *const u8,
-            len_in,
-            dest as *mut u8,
-            dlen,
-            desc.encoding,
-        ),
+        Encoding::Ucs2Le => ucs2le_to_utf8(src, dest),
+        Encoding::Cp1252 | Encoding::Bytewise => sbcs_to_utf8(src, dest, desc.encoding),
     }
 }
 
@@ -397,65 +366,44 @@ unsafe fn decompressed_to_utf8(
 /// 'dest' will receive a converted, null-terminated string.
 /// dlen is the available size of the destination buffer.
 /// Returns the length of the converted string, not including the terminator.
-pub unsafe fn mdb_unicode2ascii(
-    mdb: &mut MdbHandle,
-    src: *const c_char,
-    slen: usize,
-    dest: *mut c_char,
-    dlen: usize,
-) -> i32 {
-    if src.is_null() || dest.is_null() || dlen == 0 {
+pub fn mdb_unicode2ascii(mdb: &mut MdbHandle, src: &[u8], dest: &mut [u8]) -> i32 {
+    if dest.is_empty() {
         return 0;
     }
+    let slen = src.len();
 
-    let len_in: usize;
-    let in_ptr: *const c_char;
     // Optional decompression buffer; kept alive across the conversion.
     let mut decompressed: Vec<u8> = Vec::new();
 
     /* Uncompress 'Unicode Compressed' string into a temporary buffer. */
-    if !IS_JET3(&*mdb)
-        && (slen >= 2)
-        && ((*src.add(0) as i32 & 0xff) == 0xff)
-        && ((*src.add(1) as i32 & 0xff) == 0xfe)
-    {
+    if !IS_JET3(mdb) && (slen >= 2) && (src[0] == 0xff) && (src[1] == 0xfe) {
         decompressed.resize(slen * 2, 0);
-        len_in = decompress_unicode(
-            src.add(2),
-            slen - 2,
-            decompressed.as_mut_ptr() as *mut c_char,
-            slen * 2,
-        );
-        in_ptr = decompressed.as_ptr() as *const c_char;
+        let len_in = decompress_unicode(&src[2..slen], &mut decompressed);
+        decompressed.truncate(len_in);
+        decompressed_to_utf8(mdb, &decompressed, dest) as i32
     } else {
-        len_in = slen;
-        in_ptr = src;
+        decompressed_to_utf8(mdb, src, dest) as i32
     }
-
-    decompressed_to_utf8(mdb, in_ptr, len_in, dest, dlen) as i32
 }
 
 /// UTF-8 -> UCS-2LE encoding. Returns the number of bytes written to `dest`
 /// (does not NUL-terminate; the caller-side compression step writes the
 /// result back over `dest` later).
-unsafe fn utf8_to_ucs2le(
-    mut in_ptr: *const u8,
-    mut len_in: usize,
-    dest: *mut u8,
-    dlen: usize,
-) -> usize {
+fn utf8_to_ucs2le(src: &[u8], dest: &mut [u8]) -> usize {
+    let dlen = dest.len();
     let mut out = 0usize;
+    let mut pos = 0usize;
+    let mut len_in = src.len();
     while len_in > 0 && out + 2 <= dlen {
-        let slice = std::slice::from_raw_parts(in_ptr, len_in);
-        let (cp, n) = decode_utf8(slice);
-        in_ptr = in_ptr.add(n);
+        let (cp, n) = decode_utf8(&src[pos..pos + len_in]);
+        pos += n;
         len_in -= n;
         if cp <= 0xffff {
             // BMP codepoint (including the surrogate range, which we pass
             // through faithfully — Access has been observed to store such
             // values).
-            *dest.add(out) = (cp & 0xff) as u8;
-            *dest.add(out + 1) = ((cp >> 8) & 0xff) as u8;
+            dest[out] = (cp & 0xff) as u8;
+            dest[out + 1] = ((cp >> 8) & 0xff) as u8;
             out += 2;
         } else {
             // Non-BMP -> encode as a surrogate pair if there's room.
@@ -465,10 +413,10 @@ unsafe fn utf8_to_ucs2le(
             let v = cp - 0x10000;
             let hi = 0xd800 + (v >> 10);
             let lo = 0xdc00 + (v & 0x3ff);
-            *dest.add(out) = (hi & 0xff) as u8;
-            *dest.add(out + 1) = ((hi >> 8) & 0xff) as u8;
-            *dest.add(out + 2) = (lo & 0xff) as u8;
-            *dest.add(out + 3) = ((lo >> 8) & 0xff) as u8;
+            dest[out] = (hi & 0xff) as u8;
+            dest[out + 1] = ((hi >> 8) & 0xff) as u8;
+            dest[out + 2] = (lo & 0xff) as u8;
+            dest[out + 3] = ((lo >> 8) & 0xff) as u8;
             out += 4;
         }
     }
@@ -476,18 +424,14 @@ unsafe fn utf8_to_ucs2le(
 }
 
 /// UTF-8 -> single-byte (CP1252 / bytewise) encoding.
-unsafe fn utf8_to_sbcs(
-    mut in_ptr: *const u8,
-    mut len_in: usize,
-    dest: *mut u8,
-    dlen: usize,
-    enc: Encoding,
-) -> usize {
+fn utf8_to_sbcs(src: &[u8], dest: &mut [u8], enc: Encoding) -> usize {
+    let dlen = dest.len();
     let mut out = 0usize;
+    let mut pos = 0usize;
+    let mut len_in = src.len();
     while len_in > 0 && out < dlen {
-        let slice = std::slice::from_raw_parts(in_ptr, len_in);
-        let (cp, n) = decode_utf8(slice);
-        in_ptr = in_ptr.add(n);
+        let (cp, n) = decode_utf8(&src[pos..pos + len_in]);
+        pos += n;
         len_in -= n;
         let b = match enc {
             Encoding::Cp1252 => unicode_to_cp1252(cp).unwrap_or(b'?'),
@@ -500,7 +444,7 @@ unsafe fn utf8_to_sbcs(
             }
             Encoding::Ucs2Le => unreachable!(),
         };
-        *dest.add(out) = b;
+        dest[out] = b;
         out += 1;
     }
     out
@@ -510,43 +454,24 @@ unsafe fn utf8_to_sbcs(
 ///
 /// This function is used in writing text data to an MDB table.
 /// If slen is 0, strlen will be used to calculate src's length.
-pub unsafe fn mdb_ascii2unicode(
-    mdb: &mut MdbHandle,
-    src: *const c_char,
-    slen: usize,
-    dest: *mut c_char,
-    mut dlen: usize,
-) -> i32 {
-    if src.is_null() || dest.is_null() || dlen == 0 {
+pub fn mdb_ascii2unicode(mdb: &mut MdbHandle, src: &[u8], dest: &mut [u8]) -> i32 {
+    if dest.is_empty() {
         return 0;
     }
 
-    let Some(desc) = (*mdb).iconv_out else {
+    let Some(desc) = mdb.iconv_out else {
         return 0;
     };
     debug_assert!(!desc.dir_decode);
 
-    let len_in = if slen != 0 {
-        slen
-    } else {
-        // strlen equivalent for a NUL-terminated source.
-        cstr_len(src)
-    };
-
     let written = match desc.encoding {
-        Encoding::Ucs2Le => utf8_to_ucs2le(src as *const u8, len_in, dest as *mut u8, dlen),
-        Encoding::Cp1252 | Encoding::Bytewise => utf8_to_sbcs(
-            src as *const u8,
-            len_in,
-            dest as *mut u8,
-            dlen,
-            desc.encoding,
-        ),
+        Encoding::Ucs2Le => utf8_to_ucs2le(src, dest),
+        Encoding::Cp1252 | Encoding::Bytewise => utf8_to_sbcs(src, dest, desc.encoding),
     };
-    dlen = written;
+    let mut dlen = written;
 
     /* Unicode Compression — only for the Jet4/ACCDB (UCS-2LE) path. */
-    if !IS_JET3(&*mdb) && (dlen > 4) {
+    if !IS_JET3(mdb) && (dlen > 4) {
         let mut tmp: Vec<u8> = vec![0u8; dlen];
         let mut tptr: usize = 0;
         let mut dptr: usize = 0;
@@ -557,26 +482,24 @@ pub unsafe fn mdb_ascii2unicode(
         tmp[tptr] = 0xfe;
         tptr += 1;
         while (dptr < dlen) && (tptr < dlen) {
-            if ((*dest.add(dptr + 1) == 0) && (comp == 0))
-                || ((*dest.add(dptr + 1) != 0) && (comp == 1))
-            {
+            if ((dest[dptr + 1] == 0) && (comp == 0)) || ((dest[dptr + 1] != 0) && (comp == 1)) {
                 /* switch encoding mode */
                 tmp[tptr] = 0;
                 tptr += 1;
                 comp = if comp != 0 { 0 } else { 1 };
-            } else if *dest.add(dptr) == 0 {
+            } else if dest[dptr] == 0 {
                 /* this string cannot be compressed */
                 tptr = dlen;
             } else if comp == 1 {
                 /* encode compressed character */
-                tmp[tptr] = *dest.add(dptr) as u8;
+                tmp[tptr] = dest[dptr];
                 tptr += 1;
                 dptr += 2;
             } else if tptr + 1 < dlen {
                 /* encode uncompressed character */
-                tmp[tptr] = *dest.add(dptr) as u8;
+                tmp[tptr] = dest[dptr];
                 tptr += 1;
-                tmp[tptr] = *dest.add(dptr + 1) as u8;
+                tmp[tptr] = dest[dptr + 1];
                 tptr += 1;
                 dptr += 2;
             } else {
@@ -585,7 +508,7 @@ pub unsafe fn mdb_ascii2unicode(
             }
         }
         if tptr < dlen {
-            std::ptr::copy_nonoverlapping(tmp.as_ptr(), dest as *mut u8, tptr);
+            dest[..tptr].copy_from_slice(&tmp[..tptr]);
             dlen = tptr;
         }
     }

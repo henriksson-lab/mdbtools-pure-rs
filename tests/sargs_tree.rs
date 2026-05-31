@@ -230,13 +230,7 @@ impl TextField {
     unsafe fn new(mdb: *mut MdbHandle, s: &str) -> TextField {
         let mut buf = vec![0u8; 512];
         let src = CString::new(s).unwrap();
-        let n = mdb_ascii2unicode(
-            &mut *mdb,
-            src.as_ptr(),
-            0,
-            buf.as_mut_ptr() as *mut c_char,
-            buf.len(),
-        );
+        let n = mdb_ascii2unicode(&mut *mdb, src.as_bytes(), &mut buf);
         buf.truncate(n as usize);
         TextField { bytes: buf }
     }

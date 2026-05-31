@@ -132,7 +132,7 @@ pub fn run(args: Args) -> i32 {
             line_bytes.push(0);
             let num_fields = prep_row(
                 &columns,
-                line_bytes.as_mut_ptr().cast::<c_char>(),
+                &mut line_bytes,
                 delimiter,
                 &mut row_fields,
             );
@@ -338,9 +338,11 @@ unsafe fn convert_field(
 }
 
 /// int prep_row(MdbTableDef *table, char *line, MdbField *fields, char *delim)
+///
+/// `line` is a NUL-terminated byte buffer (the trailing NUL bounds the row).
 unsafe fn prep_row(
     columns: &[ImportColumn],
-    line: *mut c_char,
+    line: &mut [u8],
     delim: &[u8],
     row: &mut ImportRow,
 ) -> i32 {
@@ -351,19 +353,21 @@ unsafe fn prep_row(
      */
     {
         let delims = delim;
-        let mut p = line;
-        while *p != 0 {
-            if delims.contains(&(*p as u8)) {
-                *p = b'\n' as c_char;
+        for b in line.iter_mut() {
+            if *b == 0 {
+                break;
             }
-            p = p.add(1);
+            if delims.contains(b) {
+                *b = b'\n';
+            }
         }
     }
     // Equivalent of `g_strsplit(line, "\n", 0)`: split the C-string (up to NUL)
     // on each '\n' into owned, mutable, NUL-terminated byte buffers. The
     // quote-stripping and `convert_field` below mutate these in place, so each
     // field needs its own owned storage with a spare slot for a trailing NUL.
-    let mut sarray: Vec<Vec<u8>> = c_str_bytes(line)
+    let line_to_nul = &line[..line.iter().position(|&b| b == 0).unwrap_or(line.len())];
+    let mut sarray: Vec<Vec<u8>> = line_to_nul
         .split(|&b| b == b'\n')
         .map(|seg| {
             let mut v = Vec::with_capacity(seg.len() + 1);

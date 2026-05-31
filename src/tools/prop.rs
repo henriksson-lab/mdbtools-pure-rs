@@ -124,8 +124,8 @@ pub fn run(args: Args) -> i32 {
 }
 
 /// void dump_kkd(MdbHandle *mdb, void *kkd, size_t len)
-unsafe fn dump_kkd(mdb: &mut MdbHandle, kkd: &[u8], len: usize) {
-    let aprops = mdb_kkd_to_props(&mut *mdb, kkd.as_ptr() as *mut c_void, len);
+fn dump_kkd(mdb: &mut MdbHandle, kkd: &[u8], len: usize) {
+    let aprops = mdb_kkd_to_props(&mut *mdb, &kkd[..len.min(kkd.len())]);
     if aprops.is_empty() {
         return;
     }

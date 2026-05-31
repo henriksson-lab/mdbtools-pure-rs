@@ -10,14 +10,7 @@ use mdbtools::libmdb::rc4::*;
 fn rc4(key: &[u8], data: &[u8]) -> Vec<u8> {
     let mut key_buf = key.to_vec();
     let mut buf = data.to_vec();
-    unsafe {
-        mdbi_rc4(
-            key_buf.as_mut_ptr(),
-            key_buf.len() as guint32,
-            buf.as_mut_ptr(),
-            buf.len() as guint32,
-        );
-    }
+    mdbi_rc4(&key_buf, &mut buf);
     buf
 }
 

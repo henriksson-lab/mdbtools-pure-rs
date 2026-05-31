@@ -9,13 +9,12 @@
 //! real flag here.
 
 use std::io::Write;
-use std::os::raw::c_char;
 
 use crate::libmdb::data::*;
 use crate::libmdb::fakeglib::*;
 use crate::mdbtools::*;
 use crate::safe::Db;
-use crate::tools::util::{cstr_bytes, BindBuffers, OutputColumn};
+use crate::tools::util::{BindBuffers, OutputColumn};
 
 const EXPORT_BIND_SIZE: usize = 200000;
 
@@ -125,12 +124,13 @@ fn print_quoted_bytes<W: Write + ?Sized>(outfile: &mut W, bytes: &[u8], drop_non
     outfile.write_all(QUOTE_CHAR).ok();
 }
 
-unsafe fn print_quoted_cstr<W: Write + ?Sized>(
+fn print_quoted_cstr_bytes<W: Write + ?Sized>(
     outfile: &mut W,
-    value: *const c_char,
+    value: &[u8],
     drop_nonascii: bool,
 ) {
-    print_quoted_bytes(outfile, cstr_bytes(value), drop_nonascii);
+    let end = value.iter().position(|&b| b == 0).unwrap_or(value.len());
+    print_quoted_bytes(outfile, &value[..end], drop_nonascii);
 }
 
 /// static void print_binary_value(FILE *outfile, char const * value, int bin_len)
@@ -142,28 +142,33 @@ fn print_binary_value<W: Write + ?Sized>(outfile: &mut W, value: &[u8]) {
 }
 
 /// static void print_col(FILE *outfile, char* col_name, c_char *col_val, int col_type, int bin_len)
-unsafe fn print_col<W: Write + ?Sized>(
+///
+/// `col_val` is the column's full owned output buffer (NUL-terminated when used
+/// in the `cstr`/`bin_len == -1` branches); `bin_len == -1` selects
+/// NUL-terminated handling, otherwise the first `bin_len` bytes are used.
+fn print_col<W: Write + ?Sized>(
     outfile: &mut W,
-    col_name: *mut c_char,
-    col_val: *mut c_char,
+    col_name: &[u8],
+    col_val: &[u8],
     col_type: i32,
     bin_len: i32,
     drop_nonascii: bool,
 ) {
-    print_quoted_cstr(outfile, col_name, drop_nonascii);
+    print_quoted_cstr_bytes(outfile, col_name, drop_nonascii);
     outfile.write_all(SEPARATOR_CHAR).ok();
     if !is_quote_type(col_type) {
         // raw nul-terminated bytes
-        let bytes = cstr_bytes(col_val);
-        outfile.write_all(bytes).ok();
+        let end = col_val.iter().position(|&b| b == 0).unwrap_or(col_val.len());
+        outfile.write_all(&col_val[..end]).ok();
     } else if is_binary_type(col_type) {
-        let bytes = std::slice::from_raw_parts(col_val as *const u8, bin_len as usize);
+        let bytes = &col_val[..bin_len as usize];
         print_binary_value(outfile, bytes);
     } else {
         let bytes = if bin_len == -1 {
-            cstr_bytes(col_val)
+            let end = col_val.iter().position(|&b| b == 0).unwrap_or(col_val.len());
+            &col_val[..end]
         } else {
-            std::slice::from_raw_parts(col_val as *const u8, bin_len as usize)
+            &col_val[..bin_len as usize]
         };
         print_quoted_bytes(outfile, bytes, drop_nonascii);
     }
@@ -231,8 +236,8 @@ pub fn run(args: Args) -> i32 {
                         let length = value.len();
                         print_col(
                             &mut outfile,
-                            col.name_ptr(),
-                            value.as_ptr() as *mut c_char,
+                            col.name_bytes(),
+                            &value,
                             col.col_type(),
                             length as i32,
                             drop_nonascii,
@@ -240,8 +245,8 @@ pub fn run(args: Args) -> i32 {
                     } else {
                         print_col(
                             &mut outfile,
-                            col.name_ptr(),
-                            bound.value_as_c_char_mut(i),
+                            col.name_bytes(),
+                            bound.value_bytes(i),
                             col.col_type(),
                             bound.len(i),
                             drop_nonascii,

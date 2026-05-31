@@ -9,7 +9,6 @@ use crate::libmdb::props::{mdb_free_props, mdb_kkd_to_props};
 use crate::libmdb::table::{mdb_column, mdb_free_tabledef, mdb_read_columns, mdb_read_table};
 use crate::mdbtools::*;
 use std::io::Write;
-use std::os::raw::c_void;
 use std::ptr;
 use std::ptr::NonNull;
 
@@ -226,11 +225,9 @@ pub unsafe fn mdb_read_catalog(mdb: &mut MdbHandle, objtype: i32) -> bool {
                     m.catalog.last_mut().unwrap() as *mut MdbCatalogEntry
                 };
                 if mdb_col_bound_len(&*col_props) != 0 {
-                    let mut kkd = mdb_ole_read_full(&mut *mdb, &mut *col_props);
+                    let kkd = mdb_ole_read_full(&mut *mdb, &mut *col_props);
                     if !kkd.is_empty() {
-                        let kkd_len = kkd.len();
-                        (*entry).props =
-                            mdb_kkd_to_props(&mut *mdb, kkd.as_mut_ptr() as *mut c_void, kkd_len);
+                        (*entry).props = mdb_kkd_to_props(&mut *mdb, &kkd);
                     }
                 }
             }
