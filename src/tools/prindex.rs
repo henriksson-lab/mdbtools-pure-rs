@@ -62,7 +62,7 @@ pub fn run(args: Args) -> i32 {
             mdb_read_indices(&mut *table);
             for idx in table_indices(&*table) {
                 if (*idx).name() == idxname.as_c_str() {
-                    walk_index(&mut *mdb, &mut *idx);
+                    walk_index(&mut *mdb, &mut *idx, table);
                 }
             }
         } else {
@@ -104,13 +104,18 @@ pub fn page_name(page_type: i32) -> &'static str {
 }
 
 /// void check_row(MdbHandle *mdb, MdbIndex *idx, guint32 pg, int row)
-pub unsafe fn check_row(mdb: &mut MdbHandle, idx: &mut MdbIndex, pg: u32, row: i32) {
+pub unsafe fn check_row(
+    mdb: &mut MdbHandle,
+    idx: &mut MdbIndex,
+    table: *mut MdbTableDef,
+    pg: u32,
+    row: i32,
+) {
     let mut fields: [MdbField; 256] = std::array::from_fn(|_| MdbField::default());
     let mut row_start: i32 = 0;
     let mut row_size: usize = 0;
     let mut buf: [u8; 256] = [0; 256];
     let mut key: [u8; 256] = [0; 256];
-    let table: *mut MdbTableDef = (*idx).table;
 
     mdb_read_pg(&mut *mdb, pg as u64);
     mdb_find_row(&mut *mdb, row, &mut row_start, &mut row_size);
@@ -172,7 +177,7 @@ pub unsafe fn check_row(mdb: &mut MdbHandle, idx: &mut MdbIndex, pg: u32, row: i
 }
 
 /// void walk_index(MdbHandle *mdb, MdbIndex *idx)
-pub unsafe fn walk_index(mdb: &mut MdbHandle, idx: &mut MdbIndex) {
+pub unsafe fn walk_index(mdb: &mut MdbHandle, idx: &mut MdbIndex, table: *mut MdbTableDef) {
     let mut pg: u32 = 0;
     let mut row: u16 = 0;
     let mut chain = MdbIndexChain::default();
@@ -199,9 +204,17 @@ pub unsafe fn walk_index(mdb: &mut MdbHandle, idx: &mut MdbIndex) {
     let mdbidx = idx_db.as_raw();
     mdb_read_pg(&mut *mdbidx, first_pg as u64);
     //printf("page type %02x %s\n", mdbidx->pg_buf[0], page_name(mdbidx->pg_buf[0]));
-    while mdb_index_find_next(&mut *mdbidx, &mut *idx, &mut chain, &mut pg, &mut row) != 0 {
+    while mdb_index_find_next(
+        &mut *mdbidx,
+        &mut *idx,
+        &(*table).columns,
+        &mut chain,
+        &mut pg,
+        &mut row,
+    ) != 0
+    {
         // C: printf("row = %d pg = %lu\n", row, (unsigned long)pg);
         println!("row = {} pg = {}", row as i32, pg as u64);
-        check_row(&mut *mdb, &mut *idx, pg, row as i32);
+        check_row(&mut *mdb, &mut *idx, &mut *table, pg, row as i32);
     }
 }

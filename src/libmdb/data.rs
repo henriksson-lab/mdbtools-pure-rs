@@ -474,7 +474,7 @@ unsafe fn _mdb_attempt_bind(
 /// Read next data page into mdb->pg_buf
 /// int mdb_read_next_dpg(MdbTableDef *table)
 pub unsafe fn mdb_read_next_dpg(table: &mut MdbTableDef) -> i32 {
-    let entry: *mut MdbCatalogEntry = table.entry;
+    let entry: *mut MdbCatalogEntry = &*table.entry as *const MdbCatalogEntry as *mut MdbCatalogEntry;
     let mdb: *mut MdbHandle = (*entry).mdb;
     let mut next_pg: i32;
 
@@ -590,6 +590,7 @@ pub unsafe fn mdb_fetch_row(table: &mut MdbTableDef) -> i32 {
             if mdb_index_find_next(
                 &mut *idxh,
                 &mut table.indices[si],
+                &table.columns,
                 table.chain.as_deref_mut().unwrap(),
                 &mut pg,
                 &mut table.cur_row as *mut u32 as *mut u16,

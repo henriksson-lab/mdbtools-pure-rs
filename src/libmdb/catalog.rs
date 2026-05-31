@@ -138,12 +138,10 @@ pub unsafe fn mdb_read_catalog(mdb: &mut MdbHandle, objtype: i32) -> bool {
         bind_size = m.bind_size;
     }
 
-    /* dummy up a catalog entry so we may read the table def */
-    std::ptr::write_bytes(
-        ptr::addr_of_mut!(msysobj) as *mut u8,
-        0,
-        std::mem::size_of::<MdbCatalogEntry>(),
-    );
+    /* dummy up a catalog entry so we may read the table def. `msysobj` is
+     * already a clean `MdbCatalogEntry::default()` (proper empty `props` Vec);
+     * do NOT `write_bytes(0)` it — that would null the Vec, which is UB once the
+     * entry is cloned into `MdbTableDef.entry`. */
     {
         let m = &mut msysobj;
         m.mdb = mdb;

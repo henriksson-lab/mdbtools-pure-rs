@@ -64,7 +64,17 @@ pub unsafe fn mdb_alloc_tabledef(entry: &mut MdbCatalogEntry) -> *mut MdbTableDe
     // `Vec` field (`temp_table_pages`); a zeroed `Vec` would be UB.
     let table = Box::into_raw(Box::new(MdbTableDef::default()));
     let t = &mut *table;
-    t.entry = entry as *mut MdbCatalogEntry;
+    // Own a deep copy of the (read-only) catalog entry instead of aliasing it.
+    // (Can't use `MdbCatalogEntry::clone`, which resets `props` for
+    // `mdb_clone_handle`; here the table needs the property blocks preserved.)
+    t.entry = Box::new(MdbCatalogEntry {
+        mdb: entry.mdb,
+        object_name: entry.object_name,
+        object_type: entry.object_type,
+        table_pg: entry.table_pg,
+        props: entry.props.clone(),
+        flags: entry.flags,
+    });
     let entry_ref = &*entry;
     let dst = &mut t.name[..];
     copy_cstr_into(dst, Some(entry_ref.name().to_bytes()));
@@ -79,12 +89,8 @@ pub unsafe fn mdb_free_tabledef(table: *mut MdbTableDef) {
     }
     {
         let t = &mut *table;
-        if t.is_temp_table != 0 {
-            /* Temp table pages are owned `Vec<u8>` buffers — dropped with the
-             * `temp_table_pages` Vec when the Box is freed below. */
-            /* Temp tables use dummy (Box-allocated) entries */
-            drop(Box::from_raw(t.entry));
-        }
+        // `entry` is now an owned `Box<MdbCatalogEntry>` (a clone) — it drops
+        // with the table for both real and temp tables; no manual free.
         mdb_free_columns(&mut t.columns);
         mdb_free_indices(&mut t.indices);
         // usage_map / free_usage_map are owned `Vec<u8>` — dropped with the Box.

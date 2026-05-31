@@ -225,7 +225,7 @@ pub unsafe fn mdb_crack_row(
     fields: *mut MdbField,
 ) -> i32 {
     let mut col: *mut MdbColumn;
-    let entry: *mut MdbCatalogEntry = (*table).entry;
+    let entry: *mut MdbCatalogEntry = &*(*table).entry as *const MdbCatalogEntry as *mut MdbCatalogEntry;
     let mdb: *mut MdbHandle = (*entry).mdb;
     let pg_buf: *mut c_void = (*mdb).pg_buf.as_mut_ptr() as *mut c_void;
     let mut row_var_cols: u32 = 0;
@@ -742,7 +742,7 @@ pub unsafe fn mdb_insert_row(
 ) -> i32 {
     let new_row_size: i32;
     let mut row_buffer: [u8; 4096] = [0; 4096];
-    let entry: *mut MdbCatalogEntry = (*table).entry;
+    let entry: *mut MdbCatalogEntry = &*(*table).entry as *const MdbCatalogEntry as *mut MdbCatalogEntry;
     let mdb: *mut MdbHandle = (*entry).mdb;
     let fmt: *const MdbFormatConstants = (*mdb).fmt;
     let pgnum: i32;
@@ -797,7 +797,7 @@ pub unsafe fn mdb_add_row_to_pg(
     let mut pos: i32;
     let mut row_start: i32 = 0;
     let mut row_size: usize = 0;
-    let entry: *mut MdbCatalogEntry = (*table).entry;
+    let entry: *mut MdbCatalogEntry = &*(*table).entry as *const MdbCatalogEntry as *mut MdbCatalogEntry;
     let mdb: *mut MdbHandle = (*entry).mdb;
     let fmt: *const MdbFormatConstants = (*mdb).fmt;
 
@@ -895,7 +895,7 @@ pub unsafe fn mdb_update_row(table: &mut MdbTableDef) -> i32 {
     let mut row_start: i32 = 0;
     let row_end: i32;
     let mut col: *mut MdbColumn;
-    let entry: *mut MdbCatalogEntry = (*table).entry;
+    let entry: *mut MdbCatalogEntry = &*(*table).entry as *const MdbCatalogEntry as *mut MdbCatalogEntry;
     let mdb: *mut MdbHandle = (*entry).mdb;
     let mut fields: [MdbField; 256] = std::array::from_fn(|_| MdbField::default());
     let mut row_buffer: [u8; 4096] = [0; 4096];
@@ -991,7 +991,7 @@ pub unsafe fn mdb_replace_row(
     new_row: *mut c_void,
     new_row_size: i32,
 ) -> i32 {
-    let entry: *mut MdbCatalogEntry = (*table).entry;
+    let entry: *mut MdbCatalogEntry = &*(*table).entry as *const MdbCatalogEntry as *mut MdbCatalogEntry;
     let mdb: *mut MdbHandle = (*entry).mdb;
     let pg_size: i32 = (*(*mdb).fmt).pg_size as i32;
     let rco: i32 = (*(*mdb).fmt).row_count_offset as i32;
@@ -1100,7 +1100,7 @@ unsafe fn mdb_add_row_to_leaf_pg(
     pgnum: u32,
     rownum: u16,
 ) -> i32 {
-    let entry: *mut MdbCatalogEntry = (*table).entry;
+    let entry: *mut MdbCatalogEntry = &*(*table).entry as *const MdbCatalogEntry as *mut MdbCatalogEntry;
     let mdb: *mut MdbHandle = (*entry).mdb;
     let col: *mut MdbColumn;
     let mut pg_row: u32;

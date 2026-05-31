@@ -112,7 +112,7 @@ pub unsafe fn mdb_index(idxs: &[MdbIndex], i: usize) -> *mut MdbIndex {
 /// result; the old C API returned the index array pointer / NULL).
 pub unsafe fn mdb_read_indices(table: &mut MdbTableDef) -> bool {
     let table_ptr: *mut MdbTableDef = table;
-    let entry: *mut MdbCatalogEntry = table.entry;
+    let entry: *mut MdbCatalogEntry = &*table.entry as *const MdbCatalogEntry as *mut MdbCatalogEntry;
     let mdb: *mut MdbHandle = (*entry).mdb;
     let fmt: *const MdbFormatConstants = (*mdb).fmt;
     let mut pidx: *mut MdbIndex = std::ptr::null_mut();
@@ -154,7 +154,6 @@ pub unsafe fn mdb_read_indices(table: &mut MdbTableDef) -> bool {
         }
         // `g_new0` allocated zeroed memory; `zeroed()` is the value-equivalent.
         let mut idx_val: MdbIndex = std::mem::zeroed();
-        idx_val.table = table_ptr;
         idx_val.index_num = mdb_get_int16(&tmpbuf, 4);
         idx_val.index_type = tmpbuf[type_offset as usize] as u8;
         let index_type = idx_val.index_type;
@@ -362,11 +361,11 @@ pub unsafe fn mdb_index_cache_sarg(
 pub unsafe fn mdb_index_test_sargs(
     mdb: &mut MdbHandle,
     idx: &mut MdbIndex,
+    columns: &[Box<MdbColumn>],
     buf: *mut c_char,
     _len: i32,
 ) -> i32 {
     let mut col: *mut MdbColumn;
-    let table: *mut MdbTableDef = (*idx).table;
     let mut field = MdbField::default();
     let mut node = MdbSargNode::default();
     let mut c_len: i32;
@@ -374,7 +373,7 @@ pub unsafe fn mdb_index_test_sargs(
     let mut i: u32 = 0;
     while i < (*idx).num_keys {
         col = mdb_column(
-            &(*table).columns,
+            columns,
             ((*idx).key_col_num[i as usize] - 1) as usize,
         );
         /*
@@ -729,6 +728,7 @@ pub unsafe fn mdb_index_unwind(
 pub unsafe fn mdb_index_find_next(
     mdb: &mut MdbHandle,
     idx: &mut MdbIndex,
+    columns: &[Box<MdbColumn>],
     chain: &mut MdbIndexChain,
     pg: *mut u32,
     row: *mut u16,
@@ -794,10 +794,7 @@ pub unsafe fn mdb_index_find_next(
         ) as u32;
         *row = (pg_row & 0xff) as u16;
         *pg = pg_row >> 8;
-        col = mdb_column(
-            &(*(*idx).table).columns,
-            ((*idx).key_col_num[0] - 1) as usize,
-        );
+        col = mdb_column(columns, ((*idx).key_col_num[0] - 1) as usize);
         idx_sz = mdb_col_fixed_size(&*col);
         /* handle compressed indexes, single key indexes only? */
         if idx_sz < 0 {
@@ -827,6 +824,7 @@ pub unsafe fn mdb_index_find_next(
         passed = mdb_index_test_sargs(
             mdb,
             idx,
+            columns,
             (*ipg).cache_value.as_mut_ptr() as *mut c_char,
             idx_sz,
         );

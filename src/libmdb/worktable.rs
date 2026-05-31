@@ -75,17 +75,14 @@ pub unsafe fn mdb_fill_temp_field(
 
 /// MdbTableDef *mdb_create_temp_table(MdbHandle *mdb, char *name)
 pub unsafe fn mdb_create_temp_table(mdb: &mut MdbHandle, name: &[u8]) -> *mut MdbTableDef {
-    /* dummy up a catalog entry */
-    let entry = Box::into_raw(Box::new(MdbCatalogEntry::default()));
-    {
-        let entry_ref = &mut *entry;
-        entry_ref.mdb = mdb as *mut MdbHandle;
-        entry_ref.object_type = MDB_TABLE;
-        entry_ref.table_pg = 0;
-        copy_cstr_bounded(&mut entry_ref.object_name, name);
-    }
+    /* dummy up a catalog entry (local; mdb_alloc_tabledef clones it) */
+    let mut entry = MdbCatalogEntry::default();
+    entry.mdb = mdb as *mut MdbHandle;
+    entry.object_type = MDB_TABLE;
+    entry.table_pg = 0;
+    copy_cstr_bounded(&mut entry.object_name, name);
 
-    let table = mdb_alloc_tabledef(&mut *entry);
+    let table = mdb_alloc_tabledef(&mut entry);
     let table_ref = &mut *table;
     // `columns` defaults to an empty `Vec` (see `MdbTableDef::default`).
     table_ref.is_temp_table = 1;

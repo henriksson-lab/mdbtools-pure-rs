@@ -194,7 +194,7 @@ fn test_index_walk_customers_primarykey() {
         // Hard cap well above the expected count guards against a runaway loop
         // if termination is broken.
         let cap = 100_000;
-        while mdb_index_find_next(&mut *mdbidx, &mut *idx, &mut chain, &mut pg, &mut row) != 0 {
+        while mdb_index_find_next(&mut *mdbidx, &mut *idx, &(*table).columns, &mut chain, &mut pg, &mut row) != 0 {
             entries.push((pg, row));
             assert!(entries.len() < cap, "index walk did not terminate");
         }
@@ -242,7 +242,7 @@ fn test_index_walk_products_primarykey() {
         let mut pg: guint32 = 0;
         let mut row: guint16 = 0;
         let mut count = 0usize;
-        while mdb_index_find_next(&mut *mdbidx, &mut *idx, &mut chain, &mut pg, &mut row) != 0 {
+        while mdb_index_find_next(&mut *mdbidx, &mut *idx, &(*table).columns, &mut chain, &mut pg, &mut row) != 0 {
             count += 1;
             assert!(count < 100_000, "index walk did not terminate");
         }

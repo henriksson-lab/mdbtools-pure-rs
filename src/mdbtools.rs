@@ -362,6 +362,7 @@ impl Clone for MdbCatalogEntry {
     }
 }
 
+#[derive(Clone)]
 pub struct MdbProperties {
     /// Property-block name (raw bytes, no trailing NUL), or `None`. Owned —
     /// freed when the struct drops. No UTF-8 assumption.
@@ -701,7 +702,11 @@ impl Default for MdbIndexChain {
 }
 
 pub struct MdbTableDef {
-    pub entry: *mut MdbCatalogEntry,
+    /// The catalog entry this table was read from. Owned (a clone of the
+    /// read-only `mdb.catalog` entry, or a dummy for temp tables) — was a
+    /// `*mut MdbCatalogEntry` back-pointer alias. `entry.mdb` still reaches the
+    /// handle.
+    pub entry: Box<MdbCatalogEntry>,
     pub name: [u8; MDB_MAX_OBJ_NAME + 1],
     pub num_cols: u32,
     /// Column list. Owned `Box<MdbColumn>` elements (RAII — freed when the Vec
@@ -757,7 +762,7 @@ pub struct MdbTableDef {
 impl Default for MdbTableDef {
     fn default() -> Self {
         Self {
-            entry: std::ptr::null_mut(),
+            entry: Box::new(MdbCatalogEntry::default()),
             name: [0; MDB_MAX_OBJ_NAME + 1],
             num_cols: 0,
             columns: Vec::new(),
@@ -800,7 +805,6 @@ pub struct mdbindex {
     pub key_col_num: [std::os::raw::c_short; MDB_MAX_IDX_COLS],
     pub key_col_order: [u8; MDB_MAX_IDX_COLS],
     pub flags: u8,
-    pub table: *mut MdbTableDef,
 }
 
 
