@@ -80,21 +80,21 @@ unsafe fn open_table(name: &str) -> (*mut MdbHandle, *mut MdbTableDef) {
         "mdb_read_table_by_name({name}) returned NULL"
     );
     assert!(
-        mdb_read_columns(&mut *table),
+        mdb_read_columns(&mut *mdb, &mut *table),
         "mdb_read_columns({name}) returned NULL"
     );
     (mdb, table)
 }
 
 /// Bind every column and fetch all rows (capped), so a real page-read scan happens.
-unsafe fn scan_all_rows(table: *mut MdbTableDef, cap: usize) -> usize {
+unsafe fn scan_all_rows(mdb: *mut MdbHandle, table: *mut MdbTableDef, cap: usize) -> usize {
     let ncols = (*table).num_cols as usize;
     mdb_rewind_table(&mut *table);
     for i in 0..ncols {
         mdb_bind_column(&mut *table, (i + 1) as c_int, MDB_BIND_SIZE);
     }
     let mut rows = 0usize;
-    while mdb_fetch_row(&mut *table) != 0 {
+    while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
         rows += 1;
         if rows >= cap {
             break;
@@ -130,7 +130,7 @@ fn test_stats_counts_page_reads() {
             "collect flag not set after mdb_stats_on"
         );
 
-        let rows = scan_all_rows(table, 1000);
+        let rows = scan_all_rows(mdb, table, 1000);
         eprintln!("Orders: fetched {rows} rows");
         assert!(rows > 0, "fetched zero rows from Orders");
 
@@ -164,7 +164,7 @@ fn test_stats_counts_page_reads() {
         let reads_at_off = (*mdb).stats.as_ref().unwrap().pg_reads;
 
         // Re-scan: this forces fresh page reads, but counting is disabled.
-        let rows2 = scan_all_rows(table, 1000);
+        let rows2 = scan_all_rows(mdb, table, 1000);
         assert!(rows2 > 0, "second scan fetched zero rows");
         let reads_after_off = (*mdb).stats.as_ref().unwrap().pg_reads;
         eprintln!("pg_reads after stats_off + rescan = {reads_after_off} (was {reads_at_off})");
@@ -252,7 +252,7 @@ fn test_free_map_walk() {
         // mdb_map_find_next_freepage: must return a valid page (>0), or 0/-1
         // (0 => would allocate a new page; -1 => map read error), never crash.
         for &row_size in &[1, 100, 1000] {
-            let fp = mdb_map_find_next_freepage(&mut *table, row_size);
+            let fp = mdb_map_find_next_freepage(&mut *mdb, &mut *table, row_size);
             eprintln!("mdb_map_find_next_freepage(row_size={row_size}) = {fp}");
             assert!(
                 fp >= -1,

@@ -43,13 +43,13 @@ pub fn run(_args: Args) -> i32 {
             .into_iter()
             .map(|col| col.name().to_owned())
             .collect();
-        print_table(&mut *table.as_raw(), &column_names);
+        print_table(&mut *table.as_raw_handle(), &mut *table.as_raw(), &column_names);
         0
     }
 }
 
 /// void print_table(MdbTableDef *table)
-unsafe fn print_table(table: &mut MdbTableDef, column_names: &[String]) {
+unsafe fn print_table(mdb: &mut MdbHandle, table: &mut MdbTableDef, column_names: &[String]) {
     let mut sarg = MdbSarg::default();
 
     sarg.op = MDB_EQUAL;
@@ -86,7 +86,7 @@ unsafe fn print_table(table: &mut MdbTableDef, column_names: &[String]) {
     drop(stdout);
 
     /* print each row */
-    while mdb_fetch_row(&mut *table) != 0 {
+    while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
         let stdout = std::io::stdout();
         let mut stdout = stdout.lock();
         write_cstr(&mut stdout, bound_values.value_as_c_char(0));

@@ -98,7 +98,7 @@ pub fn run(args: Args) -> i32 {
         };
 
         let mut found = 0;
-        while mdb_fetch_row(&mut *table) != 0 {
+        while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
             if c_str_bytes(name.as_c_char()) == object_name.as_c_str().to_bytes() {
                 found = 1;
                 break;

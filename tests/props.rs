@@ -71,7 +71,7 @@ fn test_kkd_to_props_customers_lvprop() {
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null(), "could not read MSysObjects");
-        mdb_read_columns(&mut *table);
+        mdb_read_columns(&mut *mdb, &mut *table);
         mdb_rewind_table(&mut *table);
 
         let bind_size = (*mdb).bind_size;
@@ -84,7 +84,7 @@ fn test_kkd_to_props_customers_lvprop() {
         let wanted = CString::new("Customers").unwrap();
         let mut kkd: *mut c_void = std::ptr::null_mut();
         let mut size: usize = 0;
-        while mdb_fetch_row(&mut *table) != 0 {
+        while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
             let name_col = mdb_column(&(*table).columns, (name_num - 1) as usize);
             if libc::strcmp(mdb_col_bound_ptr(&*name_col), wanted.as_ptr()) == 0 {
                 let col = mdb_column(&(*table).columns, (col_num - 1) as usize);
@@ -180,7 +180,7 @@ fn test_table_and_column_props_well_formed() {
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null(), "mdb_read_table_by_name(Customers) NULL");
-        assert!(mdb_read_columns(&mut *table), "mdb_read_columns failed");
+        assert!(mdb_read_columns(&mut *mdb, &mut *table), "mdb_read_columns failed");
         let cols = &(*table).columns;
 
         // Table-level props: may or may not be present, but if present must be
@@ -274,7 +274,7 @@ fn test_concrete_description_property_value() {
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null());
-        mdb_read_columns(&mut *table);
+        mdb_read_columns(&mut *mdb, &mut *table);
         mdb_rewind_table(&mut *table);
 
         let bind_size = (*mdb).bind_size;
@@ -285,7 +285,7 @@ fn test_concrete_description_property_value() {
 
         let wanted = CString::new("Customers").unwrap();
         let mut description: Option<String> = None;
-        while mdb_fetch_row(&mut *table) != 0 {
+        while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
             let name_col = mdb_column(&(*table).columns, (name_num - 1) as usize);
             if libc::strcmp(mdb_col_bound_ptr(&*name_col), wanted.as_ptr()) != 0 {
                 continue;

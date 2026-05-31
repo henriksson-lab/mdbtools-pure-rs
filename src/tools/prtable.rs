@@ -32,6 +32,7 @@ pub fn run(args: Args) -> i32 {
         Err(_) => return 1,
     };
 
+    let mdb = db.as_raw();
     let Some(catalog) = db.read_catalog(MDB_TABLE) else {
         return 1;
     };
@@ -40,7 +41,7 @@ pub fn run(args: Args) -> i32 {
     let mut out = std::io::stdout().lock();
     for entry in &catalog {
         if entry.object_type() == MDB_TABLE && entry.name() == table {
-            unsafe { mdb_table_dump(&mut *entry.as_raw(), &mut out) };
+            unsafe { mdb_table_dump(&mut *mdb, &mut *entry.as_raw(), &mut out) };
             found += 1;
         }
     }

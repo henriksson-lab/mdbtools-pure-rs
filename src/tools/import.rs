@@ -93,7 +93,7 @@ pub fn run(args: Args) -> i32 {
             return 1;
         };
         let table = table_owner.as_raw();
-        mdb_read_indices(&mut *table);
+        mdb_read_indices(&mut *table_owner.as_raw_handle(), &mut *table);
         mdb_rewind_table(&mut *table);
         let columns: Vec<ImportColumn> = table_owner
             .columns()
@@ -151,7 +151,7 @@ pub fn run(args: Args) -> i32 {
             /*
              * all the prep work is done, let's add the row
              */
-            mdb_insert_row(&mut *table, num_fields, row_fields.as_mut_ptr());
+            mdb_insert_row(&mut *table_owner.as_raw_handle(), &mut *table, num_fields, row_fields.as_mut_ptr());
         }
 
         drop(in_reader);

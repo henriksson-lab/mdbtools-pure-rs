@@ -223,7 +223,7 @@ pub fn run(args: Args) -> i32 {
         {
             let stdout = std::io::stdout();
             let mut outfile = stdout.lock();
-            while mdb_fetch_row(&mut *table) != 0 {
+            while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
                 outfile.write_all(ROW_START).ok();
                 let mut add_delimiter = false;
                 for (i, col) in columns.iter().enumerate() {

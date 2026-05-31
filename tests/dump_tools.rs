@@ -244,7 +244,7 @@ fn test_table_dump_customers() {
             .expect("Customers catalog entry not found")
             .as_ptr();
 
-        let out = capture_dump("tbl_cust", |w| mdb_table_dump(&mut *(entry), w));
+        let out = capture_dump("tbl_cust", |w| mdb_table_dump(&mut *(mdb), &mut *(entry), w));
         eprintln!("--- mdb_table_dump(Customers) ---\n{out}");
 
         // Header block, exact text from table.c.

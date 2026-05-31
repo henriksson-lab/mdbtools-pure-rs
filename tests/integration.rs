@@ -98,7 +98,7 @@ fn test_read_columns() {
         assert!(!table.is_null(), "mdb_read_table_by_name(Customers) NULL");
 
         assert!(
-            mdb_read_columns(&mut *table),
+            mdb_read_columns(&mut *mdb, &mut *table),
             "mdb_read_columns returned NULL"
         );
         let cols = &(*table).columns;
@@ -134,7 +134,7 @@ fn test_fetch_rows() {
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null());
-        let _ = mdb_read_columns(&mut *table);
+        let _ = mdb_read_columns(&mut *mdb, &mut *table);
         let ncols = (*table).num_cols as usize;
 
         mdb_rewind_table(&mut *table);
@@ -147,7 +147,7 @@ fn test_fetch_rows() {
         }
 
         let mut rows_read = 0;
-        while mdb_fetch_row(&mut *table) != 0 {
+        while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
             if rows_read < 3 {
                 let mut fields = Vec::new();
                 for i in 0..ncols {

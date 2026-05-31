@@ -206,7 +206,7 @@ fn test_sarg_filter_country_germany() {
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null());
-        let _ = mdb_read_columns(&mut *table);
+        let _ = mdb_read_columns(&mut *mdb, &mut *table);
         let ncols = (*table).num_cols as usize;
 
         let country = find_col(table, "Country");
@@ -252,7 +252,7 @@ fn test_sarg_filter_country_germany() {
 
         let mut matched = 0;
         let mut total = 0;
-        while mdb_fetch_row(&mut *table) != 0 {
+        while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
             total += 1;
             let col = mdb_column(&(*table).columns, country_idx);
             let c = cstr(mdb_col_bound_ptr(&*col));
@@ -294,7 +294,7 @@ fn test_money_unitprice_stringifies() {
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null());
-        let _ = mdb_read_columns(&mut *table);
+        let _ = mdb_read_columns(&mut *mdb, &mut *table);
         let ncols = (*table).num_cols as usize;
 
         // locate the UnitPrice (money) column
@@ -318,7 +318,7 @@ fn test_money_unitprice_stringifies() {
         }
 
         let mut checked = 0;
-        while mdb_fetch_row(&mut *table) != 0 {
+        while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
             let col = mdb_column(&(*table).columns, price_idx);
             let s = cstr(mdb_col_bound_ptr(&*col));
             if s.is_empty() {

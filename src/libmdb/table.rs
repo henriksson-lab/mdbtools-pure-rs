@@ -68,7 +68,6 @@ pub unsafe fn mdb_alloc_tabledef(entry: &mut MdbCatalogEntry) -> *mut MdbTableDe
     // (Can't use `MdbCatalogEntry::clone`, which resets `props` for
     // `mdb_clone_handle`; here the table needs the property blocks preserved.)
     t.entry = Box::new(MdbCatalogEntry {
-        mdb: entry.mdb,
         object_name: entry.object_name,
         object_type: entry.object_type,
         table_pg: entry.table_pg,
@@ -99,12 +98,15 @@ pub unsafe fn mdb_free_tabledef(table: *mut MdbTableDef) {
 }
 
 /// Read a table definition from a catalog entry.
-pub unsafe fn mdb_read_table(entry: &mut MdbCatalogEntry) -> Option<NonNull<MdbTableDef>> {
+pub unsafe fn mdb_read_table(
+    mdb: &mut MdbHandle,
+    entry: &mut MdbCatalogEntry,
+) -> Option<NonNull<MdbTableDef>> {
     let table: *mut MdbTableDef;
     // Read-only view via raw pointer so it doesn't hold a borrow of `entry`
     // across the `mdb_alloc_tabledef(entry)` (&mut) call below.
     let entry_ref = &*(entry as *const MdbCatalogEntry);
-    let mdb: *mut MdbHandle = entry_ref.mdb;
+    let mdb: *mut MdbHandle = mdb;
     let fmt: *const MdbFormatConstants = (*mdb).fmt;
     let mut row_start: i32 = 0;
     let mut pg_row: i32;
@@ -224,11 +226,14 @@ pub unsafe fn mdb_read_table_by_name(
 ) -> Option<NonNull<MdbTableDef>> {
     mdb_read_catalog(mdb, obj_type);
 
-    let mdb_ref = &*mdb;
-    for i in 0..mdb_ref.num_catalog {
-        let entry = mdb_catalog_entry(&mdb_ref.catalog, i as usize);
+    // Don't hold a shared `&*mdb` across the loop: `mdb_read_table` now needs
+    // `&mut *mdb`. The entry pointer is raw (into mdb.catalog), so it doesn't
+    // borrow `mdb`.
+    let num_catalog = (*mdb).num_catalog;
+    for i in 0..num_catalog {
+        let entry = mdb_catalog_entry(&(*mdb).catalog, i as usize);
         if ascii_str_eq_ignore_case((*entry).name().to_bytes(), table_name) {
-            return mdb_read_table(&mut *entry);
+            return mdb_read_table(&mut *mdb, &mut *entry);
         }
     }
 
@@ -338,9 +343,9 @@ pub unsafe fn mdb_free_columns(columns: &mut Vec<Box<MdbColumn>>) {
 
 /// Returns `true` on success, `false` on read failure (the old C API returned
 /// the column array pointer, `NULL` on failure).
-pub unsafe fn mdb_read_columns(table: &mut MdbTableDef) -> bool {
+pub unsafe fn mdb_read_columns(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> bool {
     let table_ptr: *mut MdbTableDef = table;
-    let mdb: *mut MdbHandle = (*table.entry).mdb;
+    let mdb: *mut MdbHandle = mdb;
     let fmt: &MdbFormatConstants = &*(*mdb).fmt;
     let mut pcol: *mut MdbColumn;
     let mut cur_pos: i32;
@@ -477,13 +482,17 @@ pub unsafe fn mdb_read_columns(table: &mut MdbTableDef) -> bool {
 ///
 /// (The original C wrote unconditionally to `stdout`; the Rust port takes any
 ///  `std::io::Write` for testability.)
-pub unsafe fn mdb_table_dump(entry: &mut MdbCatalogEntry, outfile: &mut dyn Write) {
+pub unsafe fn mdb_table_dump(
+    mdb: &mut MdbHandle,
+    entry: &mut MdbCatalogEntry,
+    outfile: &mut dyn Write,
+) {
     let mut col: *mut MdbColumn;
     let mut coln: i32;
     let mut idx: *mut MdbIndex;
     let mut pgnum: u32;
 
-    let Some(table) = mdb_read_table(entry) else {
+    let Some(table) = mdb_read_table(&mut *mdb, entry) else {
         return;
     };
     let table = table.as_ptr();
@@ -500,8 +509,8 @@ pub unsafe fn mdb_table_dump(entry: &mut MdbCatalogEntry, outfile: &mut dyn Writ
             mdb_dump_props(&(&(*t.entry).props)[pi], outfile, false);
         }
     }
-    mdb_read_columns(&mut *table);
-    mdb_read_indices(&mut *table);
+    mdb_read_columns(&mut *mdb, &mut *table);
+    mdb_read_indices(&mut *mdb, &mut *table);
 
     let t = &*table;
     for i in 0..t.num_cols {
@@ -509,7 +518,7 @@ pub unsafe fn mdb_table_dump(entry: &mut MdbCatalogEntry, outfile: &mut dyn Writ
         let c = &*col;
 
         let name_s = c.name_str();
-        let type_p = mdb_get_colbacktype_string(&*t.entry.mdb, &*col);
+        let type_p = mdb_get_colbacktype_string(&*mdb, &*col);
         let type_s = String::from_utf8_lossy(&type_p);
         let _ = writeln!(
             outfile,

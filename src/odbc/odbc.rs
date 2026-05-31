@@ -654,7 +654,8 @@ pub unsafe fn SQLExtendedFetch(
     let Some(cur_table) = sql_cur_table_ptr((*stmt).sql) else {
         return SQL_NO_DATA_FOUND;
     };
-    if mdb_fetch_row(&mut *cur_table) != 0 {
+    let mdb: *mut MdbHandle = (*(*stmt).sql).mdb.map_or(std::ptr::null_mut(), |h| h.as_ptr());
+    if mdb_fetch_row(&mut *mdb, &mut *cur_table) != 0 {
         let mut final_retval: SQLRETURN = SQL_SUCCESS;
         while !cur.is_null()
             && (final_retval == SQL_SUCCESS || final_retval == SQL_SUCCESS_WITH_INFO)
@@ -1325,7 +1326,8 @@ pub unsafe fn SQLFetch(hstmt: SQLHSTMT) -> SQLRETURN {
     let Some(cur_table) = sql_cur_table_ptr(sql) else {
         return SQL_NO_DATA_FOUND;
     };
-    if mdb_fetch_row(&mut *cur_table) != 0 {
+    let mdb: *mut MdbHandle = (*sql).mdb.map_or(std::ptr::null_mut(), |h| h.as_ptr());
+    if mdb_fetch_row(&mut *mdb, &mut *cur_table) != 0 {
         let mut final_retval: SQLRETURN = SQL_SUCCESS;
         while !cur.is_null()
             && (final_retval == SQL_SUCCESS || final_retval == SQL_SUCCESS_WITH_INFO)
@@ -1744,9 +1746,8 @@ pub unsafe fn SQLColumns(
     mdb_temp_columns_end(&mut *ttable);
 
     let num_catalog = (*mdb).num_catalog;
-    let catalog = &(*mdb).catalog;
     for i in 0..num_catalog {
-        entry = mdb_catalog_entry(catalog, i as usize);
+        entry = mdb_catalog_entry(&(*mdb).catalog, i as usize);
         /* TODO: Do more advanced matching */
         {
             let e: &MdbCatalogEntry = &*entry;
@@ -1756,13 +1757,13 @@ pub unsafe fn SQLColumns(
                 continue;
             }
         }
-        let Some(table_ptr) = mdb_read_table(&mut *entry) else {
+        let Some(table_ptr) = mdb_read_table(&mut *mdb, &mut *entry) else {
             let s = CStr::from_ptr(szTableName as *const c_char).to_string_lossy();
             log_statement_error(stmt, &format!("Could not read table '{}'", s));
             return SQL_ERROR;
         };
         table = table_ptr.as_ptr();
-        if !mdb_read_columns(&mut *table) {
+        if !mdb_read_columns(&mut *mdb, &mut *table) {
             let s = CStr::from_ptr(szTableName as *const c_char).to_string_lossy();
             log_statement_error(stmt, &format!("Could not read columns of table '{}'", s));
             return SQL_ERROR;
@@ -1829,8 +1830,8 @@ pub unsafe fn SQLColumns(
                 0,
             );
 
-            row_size = mdb_pack_row(&mut *ttable, row_buffer.as_mut_ptr(), 18, fields.as_mut_ptr());
-            mdb_add_row_to_pg(&mut *ttable, row_buffer.as_mut_ptr(), row_size);
+            row_size = mdb_pack_row(&mut *mdb, &mut *ttable, row_buffer.as_mut_ptr(), 18, fields.as_mut_ptr());
+            mdb_add_row_to_pg(&mut *mdb, &mut *ttable, row_buffer.as_mut_ptr(), row_size);
             (*ttable).num_rows += 1;
         }
         mdb_free_tabledef(table);
@@ -2910,12 +2911,13 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         FILL_FIELD(&mut fields[18], ti.interval_precision as *mut c_void, 0);
 
         row_size = mdb_pack_row(
+            &mut *mdb,
             &mut *ttable,
             row_buffer.as_mut_ptr(),
             NUM_TYPE_INFO_COLS as u32,
             fields.as_mut_ptr(),
         );
-        mdb_add_row_to_pg(&mut *ttable, row_buffer.as_mut_ptr(), row_size);
+        mdb_add_row_to_pg(&mut *mdb, &mut *ttable, row_buffer.as_mut_ptr(), row_size);
         (*ttable).num_rows += 1;
     }
     (*sql).cur_table = NonNull::new(ttable);
@@ -3114,8 +3116,8 @@ pub unsafe fn SQLTables(
         FILL_FIELD(&mut fields[2], t2.as_mut_ptr() as *mut c_void, ts2 as i32);
         FILL_FIELD(&mut fields[3], t3.as_mut_ptr() as *mut c_void, ts3 as i32);
 
-        row_size = mdb_pack_row(&mut *ttable, row_buffer.as_mut_ptr(), 5, fields.as_mut_ptr()) as u32;
-        mdb_add_row_to_pg(&mut *ttable, row_buffer.as_mut_ptr(), row_size as i32);
+        row_size = mdb_pack_row(&mut *mdb, &mut *ttable, row_buffer.as_mut_ptr(), 5, fields.as_mut_ptr()) as u32;
+        mdb_add_row_to_pg(&mut *mdb, &mut *ttable, row_buffer.as_mut_ptr(), row_size as i32);
         (*ttable).num_rows += 1;
     }
     (*sql).cur_table = NonNull::new(ttable);

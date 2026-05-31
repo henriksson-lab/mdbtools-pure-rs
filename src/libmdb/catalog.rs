@@ -144,7 +144,6 @@ pub unsafe fn mdb_read_catalog(mdb: &mut MdbHandle, objtype: i32) -> bool {
      * entry is cloned into `MdbTableDef.entry`. */
     {
         let m = &mut msysobj;
-        m.mdb = mdb;
         m.object_type = MDB_TABLE;
         m.table_pg = 2;
         let dst = &mut m.object_name[..];
@@ -154,7 +153,7 @@ pub unsafe fn mdb_read_catalog(mdb: &mut MdbHandle, objtype: i32) -> bool {
     /* mdb_table_dump(&msysobj); */
 
     'cleanup: loop {
-        table = mdb_read_table(&mut *(ptr::addr_of_mut!(msysobj)));
+        table = mdb_read_table(&mut *mdb, &mut *(ptr::addr_of_mut!(msysobj)));
         let Some(table_ptr) = table else {
             let n = msysobj.name_str();
             eprintln!("Unable to read table {}", n);
@@ -163,7 +162,7 @@ pub unsafe fn mdb_read_catalog(mdb: &mut MdbHandle, objtype: i32) -> bool {
         };
         let table_raw = table_ptr.as_ptr();
 
-        if !mdb_read_columns(&mut *table_raw) {
+        if !mdb_read_columns(&mut *mdb, &mut *table_raw) {
             let n = msysobj.name_str();
             eprintln!("Unable to read columns of table {}", n);
             mdb_free_catalog(mdb);
@@ -201,7 +200,7 @@ pub unsafe fn mdb_read_catalog(mdb: &mut MdbHandle, objtype: i32) -> bool {
 
         mdb_rewind_table(&mut *table_raw);
 
-        while mdb_fetch_row(&mut *table_raw) != 0 {
+        while mdb_fetch_row(&mut *mdb, &mut *table_raw) != 0 {
             let type_ = c_atoi_bytes(nul_terminated_bytes(mdb_col_bound_value(&*col_type_p)));
             if objtype == MDB_ANY || type_ == objtype {
                 //fprintf(stderr, "obj_id: %10ld objtype: %-3d (0x%04x) obj_name: %s\n",
@@ -209,7 +208,6 @@ pub unsafe fn mdb_read_catalog(mdb: &mut MdbHandle, objtype: i32) -> bool {
                 let mut entry_val = MdbCatalogEntry::default();
                 {
                     let e = &mut entry_val;
-                    e.mdb = mdb;
                     let dst = &mut e.object_name[..];
                     copy_bytes_into(dst, nul_terminated_bytes(mdb_col_bound_value(&*col_name_p)));
                     e.object_type = type_ & 0x7F;

@@ -1074,8 +1074,8 @@ pub unsafe fn mdb_sql_listtables(sql: &mut MdbSQL) {
                 0,
                 0,
             );
-            let row_size = mdb_pack_row(&mut *ttable, row_buffer.as_mut_ptr(), 1, fields.as_mut_ptr());
-            mdb_add_row_to_pg(&mut *ttable, row_buffer.as_mut_ptr(), row_size as i32);
+            let row_size = mdb_pack_row(&mut *mdb, &mut *ttable, row_buffer.as_mut_ptr(), 1, fields.as_mut_ptr());
+            mdb_add_row_to_pg(&mut *mdb, &mut *ttable, row_buffer.as_mut_ptr(), row_size as i32);
             (*ttable).num_rows += 1;
         }
     }
@@ -1136,7 +1136,7 @@ pub unsafe fn mdb_sql_describe_table(sql: &mut MdbSQL) {
     };
     let table = table.as_ptr();
 
-    if !mdb_read_columns(&mut *table) {
+    if !mdb_read_columns(&mut *mdb, &mut *table) {
         mdb_sql_set_error(
             &mut *sql,
             &format!("Could not read columns of table {}", sql_tab.name_string()),
@@ -1239,8 +1239,8 @@ pub unsafe fn mdb_sql_describe_table(sql: &mut MdbSQL) {
         );
 
         let row_size: i32 =
-            mdb_pack_row(&mut *ttable, row_buffer.as_mut_ptr(), 3, fields.as_mut_ptr()) as i32;
-        mdb_add_row_to_pg(&mut *ttable, row_buffer.as_mut_ptr(), row_size);
+            mdb_pack_row(&mut *mdb, &mut *ttable, row_buffer.as_mut_ptr(), 3, fields.as_mut_ptr()) as i32;
+        mdb_add_row_to_pg(&mut *mdb, &mut *ttable, row_buffer.as_mut_ptr(), row_size);
         (*ttable).num_rows += 1;
     }
 
@@ -1337,7 +1337,7 @@ pub unsafe fn mdb_sql_select(sql: &mut MdbSQL) {
         return;
     };
     table = table_ptr.as_ptr();
-    if !mdb_read_columns(&mut *table) {
+    if !mdb_read_columns(&mut *mdb, &mut *table) {
         mdb_sql_set_error(
             &mut *sql,
             &format!(
@@ -1387,15 +1387,15 @@ pub unsafe fn mdb_sql_select(sql: &mut MdbSQL) {
             0,
             0,
         );
-        row_size = mdb_pack_row(&mut *ttable, row_buffer.as_mut_ptr(), 1, fields.as_mut_ptr()) as i32;
-        mdb_add_row_to_pg(&mut *ttable, row_buffer.as_mut_ptr(), row_size);
+        row_size = mdb_pack_row(&mut *mdb, &mut *ttable, row_buffer.as_mut_ptr(), 1, fields.as_mut_ptr()) as i32;
+        mdb_add_row_to_pg(&mut *mdb, &mut *ttable, row_buffer.as_mut_ptr(), row_size);
         (*ttable).num_rows += 1;
         (*sql).cur_table = NonNull::new(ttable);
         mdb_free_tabledef(table);
         return;
     }
 
-    mdb_read_indices(&mut *table);
+    mdb_read_indices(&mut *mdb, &mut *table);
     mdb_rewind_table(&mut *table);
 
     if (*sql).all_columns != 0 {
@@ -1522,7 +1522,8 @@ pub unsafe fn mdb_sql_unbind_all(sql: &mut MdbSQL) {
  */
 /// int mdb_sql_fetch_row(MdbSQL *sql, MdbTableDef *table)
 pub unsafe fn mdb_sql_fetch_row(sql: &mut MdbSQL, table: &mut MdbTableDef) -> i32 {
-    let rc = mdb_fetch_row(&mut *table);
+    let mdb: *mut MdbHandle = (*sql).mdb.map_or(std::ptr::null_mut(), |h| h.as_ptr());
+    let rc = mdb_fetch_row(&mut *mdb, &mut *table);
     if rc != 0 {
         let s: &mut MdbSQL = &mut *sql;
         if s.limit >= 0 && s.row_count + 1 > s.limit as i64 {
@@ -1541,6 +1542,7 @@ pub unsafe fn mdb_sql_dump_results(sql: &mut MdbSQL) {
         return;
     };
     let cur_table = cur_table.as_ptr();
+    let mdb: *mut MdbHandle = (*sql).mdb.map_or(std::ptr::null_mut(), |h| h.as_ptr());
     let bound_values = &(*sql).bound_values;
 
     /* print header */
@@ -1561,7 +1563,7 @@ pub unsafe fn mdb_sql_dump_results(sql: &mut MdbSQL) {
     println!();
 
     /* print each row */
-    while mdb_fetch_row(&mut *cur_table) != 0 {
+    while mdb_fetch_row(&mut *mdb, &mut *cur_table) != 0 {
         for j in 0..num_columns {
             let sqlcol: &MdbSQLColumn = &columns[j as usize];
             print_value_bytes(cstr_bytes(bound_values[j as usize]), sqlcol.disp_size, (j == 0) as i32);

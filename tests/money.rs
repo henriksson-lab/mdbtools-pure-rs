@@ -177,7 +177,7 @@ unsafe fn open_table(mdb: *mut MdbHandle, name: &str) -> *mut MdbTableDef {
         .as_ptr();
     assert!(!table.is_null(), "table `{name}` not found");
     assert!(
-        mdb_read_columns(&mut *table),
+        mdb_read_columns(&mut *mdb, &mut *table),
         "columns for `{name}` not read"
     );
     table
@@ -230,7 +230,7 @@ unsafe fn check_money_column(
     // fetch loop is live, since mdb_fetch_row reads/cracks rows straight out of
     // pg_buf and corrupting it derails the row parser.
     let mut values: Vec<String> = Vec::new();
-    while mdb_fetch_row(&mut *table) != 0 {
+    while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
         let s = cstr(mdb_col_bound_ptr(&*col_at(table, ci)));
         if s.is_empty() {
             continue;

@@ -237,7 +237,7 @@ pub fn run(args: Args) -> i32 {
 
             mdb_rewind_table(&mut *table);
 
-            while mdb_fetch_row(&mut *table) != 0 {
+            while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
                 if query_id.as_c_str().to_bytes() == c_str_bytes(objectid) {
                     flagint = catoi(cstr_bytes(flag));
                     //we have a row for our query
@@ -355,7 +355,7 @@ unsafe fn mdb_get_query_id(db: &mut Db, query: &[u8]) -> Option<CString> {
 
     mdb_rewind_table(&mut *table);
 
-    while mdb_fetch_row(&mut *table) != 0 {
+    while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
         if query == c_str_bytes(name.as_c_char()) {
             result = Some(std::ffi::CString::new(c_str_bytes(id.as_c_char())).unwrap());
             break;

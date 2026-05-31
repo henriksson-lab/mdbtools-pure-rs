@@ -310,7 +310,8 @@ fn test_limit_caps_fetch() {
         assert!(res.is_some());
         let mut all = 0;
         let cur_table = (*sql).cur_table.expect("cur_table").as_ptr();
-        while mdb_fetch_row(&mut *cur_table) != 0 {
+        let mdb = (*sql).mdb.expect("mdb").as_ptr();
+        while mdb_fetch_row(&mut *mdb, &mut *cur_table) != 0 {
             all += 1;
             if all > 1000 {
                 break;
@@ -354,7 +355,8 @@ fn test_programmatic_build_all_columns() {
         assert_ne!(mdb_sql_bind_all(&mut *sql), -1, "bind_all should succeed");
         let mut n = 0;
         let cur_table = (*sql).cur_table.expect("cur_table").as_ptr();
-        while mdb_fetch_row(&mut *cur_table) != 0 {
+        let mdb = (*sql).mdb.expect("mdb").as_ptr();
+        while mdb_fetch_row(&mut *mdb, &mut *cur_table) != 0 {
             n += 1;
             if n > 1000 {
                 break;
@@ -402,7 +404,8 @@ fn test_programmatic_build_specific_columns() {
         let mut first_id = String::new();
         let mut first_city = String::new();
         let cur_table = (*sql).cur_table.expect("cur_table").as_ptr();
-        while mdb_fetch_row(&mut *cur_table) != 0 {
+        let mdb = (*sql).mdb.expect("mdb").as_ptr();
+        while mdb_fetch_row(&mut *mdb, &mut *cur_table) != 0 {
             if n == 0 {
                 first_id = cstr(mdb_col_bound_ptr(&*mdb_column(
                     &(*cur_table).columns,
@@ -437,7 +440,8 @@ fn test_programmatic_matches_run_query() {
         assert!(res.is_some());
         let mut rq = 0;
         let cur_table = (*sql).cur_table.expect("cur_table").as_ptr();
-        while mdb_fetch_row(&mut *cur_table) != 0 {
+        let mdb = (*sql).mdb.expect("mdb").as_ptr();
+        while mdb_fetch_row(&mut *mdb, &mut *cur_table) != 0 {
             rq += 1;
             if rq > 1000 {
                 break;
@@ -455,7 +459,8 @@ fn test_programmatic_matches_run_query() {
         mdb_sql_bind_all(&mut *sql);
         let mut pb = 0;
         let cur_table = (*sql).cur_table.expect("cur_table").as_ptr();
-        while mdb_fetch_row(&mut *cur_table) != 0 {
+        let mdb = (*sql).mdb.expect("mdb").as_ptr();
+        while mdb_fetch_row(&mut *mdb, &mut *cur_table) != 0 {
             pb += 1;
             if pb > 1000 {
                 break;

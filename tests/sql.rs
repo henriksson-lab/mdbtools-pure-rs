@@ -43,8 +43,9 @@ unsafe fn run_query(sql: *mut MdbSQL, query: &str) -> (Vec<String>, Vec<Vec<Stri
     }
 
     let mut rows = Vec::new();
+    let mdb = (*sql).mdb.expect("sql mdb handle").as_ptr();
     let cur_table = (*sql).cur_table.expect("cur_table").as_ptr();
-    while mdb_fetch_row(&mut *cur_table) != 0 {
+    while mdb_fetch_row(&mut *mdb, &mut *cur_table) != 0 {
         let mut row = Vec::new();
         for j in 0..ncols {
             let buf = (&(*sql).bound_values)[j as usize];

@@ -190,7 +190,7 @@ fn test_ole_and_memo() {
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null(), "Employees table not found");
-        assert!(mdb_read_columns(&mut *table), "mdb_read_columns failed");
+        assert!(mdb_read_columns(&mut *mdb, &mut *table), "mdb_read_columns failed");
         let cols = &(*table).columns;
         let ncols = (*table).num_cols as usize;
 
@@ -223,7 +223,7 @@ fn test_ole_and_memo() {
         }
 
         // fetch the first row
-        assert!(mdb_fetch_row(&mut *table) != 0, "no rows in Employees");
+        assert!(mdb_fetch_row(&mut *mdb, &mut *table) != 0, "no rows in Employees");
 
         // MEMO: Notes should stringify to non-empty text. The bound buffer for a
         // MEMO holds the decoded text after fetch.
@@ -270,7 +270,7 @@ fn test_table_props_lenient() {
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null());
-        let _ = mdb_read_columns(&mut *table);
+        let _ = mdb_read_columns(&mut *mdb, &mut *table);
 
         // (*table).props is an index into entry.props; may be None.
         if let Some(pi) = (*table).props {

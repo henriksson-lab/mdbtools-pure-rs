@@ -41,6 +41,7 @@ pub fn run(args: Args) -> i32 {
 
     unsafe {
         dump_ole(
+            &mut *table.as_raw_handle(),
             &mut *table.as_raw(),
             column_name.as_bytes(),
             args.sargs.as_deref().map(str::as_bytes),
@@ -50,7 +51,12 @@ pub fn run(args: Args) -> i32 {
 }
 
 /// void dump_ole(MdbTableDef *table, char *colname, char *sargname)
-unsafe fn dump_ole(table: &mut MdbTableDef, colname: &[u8], sargname: Option<&[u8]>) {
+unsafe fn dump_ole(
+    mdb: &mut MdbHandle,
+    table: &mut MdbTableDef,
+    colname: &[u8],
+    sargname: Option<&[u8]>,
+) {
     let mut ole_data = RawBuffer::new(200000);
     let mut sarg = MdbSarg::default();
 
@@ -81,7 +87,7 @@ unsafe fn dump_ole(table: &mut MdbTableDef, colname: &[u8], sargname: Option<&[u
 
     mdb_rewind_table(&mut *table);
     let mut out = std::io::stdout().lock();
-    while mdb_fetch_row(&mut *table) != 0 {
+    while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
         let len = ole_data.bound_len();
         mdb_buffer_dump(&mut out, std::slice::from_raw_parts(ole_data.as_c_void() as *const u8, len as usize), 0, len as usize);
         let _ = out.write_all(b"---\n");

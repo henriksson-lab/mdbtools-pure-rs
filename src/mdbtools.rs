@@ -321,7 +321,6 @@ impl Default for MdbHandle {
 }
 
 pub struct MdbCatalogEntry {
-    pub mdb: *mut MdbHandle,
     pub object_name: [u8; MDB_MAX_OBJ_NAME + 1],
     pub object_type: i32,
     pub table_pg: u64, /* misnomer since object may not be a table */
@@ -337,7 +336,6 @@ pub struct MdbCatalogEntry {
 impl Default for MdbCatalogEntry {
     fn default() -> Self {
         Self {
-            mdb: std::ptr::null_mut(),
             object_name: [0; MDB_MAX_OBJ_NAME + 1],
             object_type: 0,
             table_pg: 0,
@@ -352,7 +350,6 @@ impl Clone for MdbCatalogEntry {
     /// `mdb_clone_handle` always reset `props` to NULL afterwards anyway).
     fn clone(&self) -> Self {
         Self {
-            mdb: self.mdb,
             object_name: self.object_name,
             object_type: self.object_type,
             table_pg: self.table_pg,

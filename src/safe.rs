@@ -329,7 +329,7 @@ impl Db {
         let raw = raw.ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotFound, format!("table `{name}` not found"))
         })?;
-        if unsafe { !mdb_read_columns(&mut *raw.as_ptr()) } {
+        if unsafe { !mdb_read_columns(&mut *self.raw_ptr(), &mut *raw.as_ptr()) } {
             // free the partial table so we don't leak
             unsafe { mdb_free_tabledef(raw.as_ptr()) };
             return Err(io::Error::other(format!(
@@ -338,6 +338,7 @@ impl Db {
         }
         Ok(Table {
             raw,
+            mdb: self.raw_ptr(),
             _db: PhantomData,
         })
     }
@@ -558,6 +559,9 @@ impl<'a> CatalogEntry<'a> {
 #[derive(Debug)]
 pub struct Table<'a> {
     raw: NonNull<MdbTableDef>,
+    /// The owning database handle (needed by the table-op API now that the
+    /// `entry.mdb` back-pointer is gone).
+    mdb: *mut MdbHandle,
     _db: PhantomData<&'a mut Db>,
 }
 
@@ -637,6 +641,7 @@ impl<'a> Table<'a> {
         }
         Rows {
             raw: self.raw,
+            mdb: self.mdb,
             ncols,
             exhausted: false,
             _t: PhantomData,
@@ -646,6 +651,12 @@ impl<'a> Table<'a> {
     /// Access the raw `MdbTableDef` pointer.
     pub fn as_raw(&self) -> *mut MdbTableDef {
         self.raw_ptr()
+    }
+
+    /// Access the owning raw `MdbHandle` pointer (for the table-op C API, which
+    /// now takes the handle explicitly).
+    pub fn as_raw_handle(&self) -> *mut MdbHandle {
+        self.mdb
     }
 }
 
@@ -767,6 +778,7 @@ impl<'a> Column<'a> {
 #[derive(Debug)]
 pub struct Rows<'a> {
     raw: NonNull<MdbTableDef>,
+    mdb: *mut MdbHandle,
     ncols: usize,
     exhausted: bool,
     _t: PhantomData<&'a mut Table<'a>>,
@@ -780,7 +792,7 @@ impl<'a> Rows<'a> {
         if self.exhausted {
             return None;
         }
-        let rc = unsafe { mdb_fetch_row(&mut *self.raw.as_ptr()) };
+        let rc = unsafe { mdb_fetch_row(&mut *self.mdb, &mut *self.raw.as_ptr()) };
         if rc == 0 {
             self.exhausted = true;
             None

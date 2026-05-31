@@ -492,7 +492,7 @@ fn test_real_products_unitprice() {
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null(), "Products table not found");
-        assert!(mdb_read_columns(&mut *table), "mdb_read_columns failed");
+        assert!(mdb_read_columns(&mut *mdb, &mut *table), "mdb_read_columns failed");
         let cols = &(*table).columns;
         let ncols = (*table).num_cols as usize;
 
@@ -513,7 +513,7 @@ fn test_real_products_unitprice() {
         }
 
         let mut checked = 0;
-        while mdb_fetch_row(&mut *table) != 0 && checked < 5 {
+        while mdb_fetch_row(&mut *mdb, &mut *table) != 0 && checked < 5 {
             let col = mdb_column(&(*table).columns, price_idx);
             let s = CStr::from_ptr(mdb_col_bound_ptr(&*col))
                 .to_string_lossy()

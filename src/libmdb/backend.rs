@@ -1392,15 +1392,15 @@ unsafe fn mdb_get_index_name(
 }
 
 /// static void mdb_print_pk_if_sqlite(FILE *outfile, MdbTableDef *table)
-unsafe fn mdb_print_pk_if_sqlite(outfile: &mut dyn Write, table: &mut MdbTableDef) {
-    let mdb = (*(*table).entry).mdb;
+unsafe fn mdb_print_pk_if_sqlite(mdb: &mut MdbHandle, outfile: &mut dyn Write, table: &mut MdbTableDef) {
+    let mdb: *mut MdbHandle = mdb;
     // this is only necessary for sqlite
     if (*mdb).backend_name != b"sqlite" {
         return;
     }
 
     if (*table).indices.is_empty() {
-        mdb_read_indices(&mut *table);
+        mdb_read_indices(&mut *mdb, &mut *table);
     }
 
     let t = &*table;
@@ -1432,12 +1432,13 @@ unsafe fn mdb_print_pk_if_sqlite(outfile: &mut dyn Write, table: &mut MdbTableDe
 
 /// static void mdb_print_indexes(FILE* outfile, MdbTableDef *table, char *dbnamespace)
 unsafe fn mdb_print_indexes(
+    mdb: &mut MdbHandle,
     outfile: &mut dyn Write,
     table: &mut MdbTableDef,
     dbnamespace: *mut c_char,
 ) {
     let backend: i32;
-    let mdb = (*(*table).entry).mdb;
+    let mdb: *mut MdbHandle = mdb;
     let backend_name_bytes: &[u8] = &(*mdb).backend_name;
     if backend_name_bytes == b"postgres" {
         backend = MDB_BACKEND_POSTGRES;
@@ -1455,7 +1456,7 @@ unsafe fn mdb_print_indexes(
 
     /* read indexes */
     if (*table).indices.is_empty() {
-        mdb_read_indices(&mut *table);
+        mdb_read_indices(&mut *mdb, &mut *table);
     }
 
     let _ = writeln!(outfile, "-- CREATE INDEXES ...");
@@ -1608,7 +1609,7 @@ unsafe fn mdb_get_relationships(
             return None;
         }
         let rt: *mut MdbTableDef = (*mdb).relationships_table.as_deref_mut().unwrap();
-        if !mdb_read_columns(&mut *rt) {
+        if !mdb_read_columns(&mut *mdb, &mut *rt) {
             eprintln!("Unable to read columns of MSysRelationships");
             return None;
         }
@@ -1641,7 +1642,7 @@ unsafe fn mdb_get_relationships(
 
     loop {
         let rt: *mut MdbTableDef = (*mdb).relationships_table.as_deref_mut().unwrap();
-        if mdb_fetch_row(&mut *rt) == 0 {
+        if mdb_fetch_row(&mut *mdb, &mut *rt) == 0 {
             (*mdb).relationships_table = None;
             return None;
         }
@@ -1818,13 +1819,14 @@ unsafe fn mdb_get_relationships(
 
 /// static void generate_table_schema(FILE *outfile, MdbCatalogEntry *entry, char *dbnamespace, guint32 export_options)
 unsafe fn generate_table_schema(
+    mdb: &mut MdbHandle,
     outfile: &mut dyn Write,
     entry: &mut MdbCatalogEntry,
     dbnamespace: *mut c_char,
     export_options: u32,
 ) {
     let entry_ref = &*(entry as *const MdbCatalogEntry);
-    let mdb = entry_ref.mdb;
+    let mdb: *mut MdbHandle = mdb;
     let mut col: *mut MdbColumn;
     let mut quoted_name: Vec<u8>;
     let backend_ptr: *const MdbBackend = (*mdb).default_backend_ptr();
@@ -1856,7 +1858,7 @@ unsafe fn generate_table_schema(
     );
     let _ = write!(outfile, " (\n");
 
-    let Some(table) = mdb_read_table(entry) else {
+    let Some(table) = mdb_read_table(&mut *mdb, entry) else {
         let name_s = entry_ref.name_str();
         eprintln!("Error: Table {} does not exist", name_s);
         return;
@@ -1864,7 +1866,7 @@ unsafe fn generate_table_schema(
     let table = table.as_ptr();
 
     /* get the columns */
-    mdb_read_columns(&mut *table);
+    mdb_read_columns(&mut *mdb, &mut *table);
 
     let num_cols = (*table).num_cols;
     let columns = &(*table).columns;
@@ -1964,7 +1966,7 @@ unsafe fn generate_table_schema(
 
     if export_options & MDB_SHEXP_INDEXES as u32 != 0 {
         // sqlite does not support ALTER TABLE PRIMARY KEY, so we need to place it directly into CREATE TABLE
-        mdb_print_pk_if_sqlite(outfile, &mut *table);
+        mdb_print_pk_if_sqlite(&mut *mdb, outfile, &mut *table);
     }
 
     let _ = write!(outfile, ")");
@@ -2037,7 +2039,7 @@ unsafe fn generate_table_schema(
 
     if export_options & MDB_SHEXP_INDEXES as u32 != 0 {
         // prints all the indexes of that table
-        mdb_print_indexes(outfile, &mut *table, dbnamespace);
+        mdb_print_indexes(&mut *mdb, outfile, &mut *table, dbnamespace);
     }
 
     mdb_free_tabledef(table);
@@ -2081,15 +2083,14 @@ pub unsafe fn mdb_print_schema(
     }
 
     let num_catalog = (*mdb).num_catalog;
-    let catalog = &(*mdb).catalog;
     for i in 0..num_catalog {
-        entry = mdb_catalog_entry(catalog, i as usize);
+        entry = mdb_catalog_entry(&(*mdb).catalog, i as usize);
         let e = &*entry;
         if e.object_type == MDB_TABLE {
             if (!tabname.is_null() && e.name().to_bytes() == c_str_bytes(tabname))
                 || (tabname.is_null() && mdb_is_user_table(&*entry) != 0)
             {
-                generate_table_schema(outfile, &mut *entry, dbnamespace, export_options);
+                generate_table_schema(&mut *mdb, outfile, &mut *entry, dbnamespace, export_options);
                 success = 1;
             }
         }

@@ -292,13 +292,13 @@ pub unsafe fn mdb_test_sarg_node(
 
 /// int mdb_test_sargs(MdbTableDef *table, MdbField *fields, int num_fields)
 pub unsafe fn mdb_test_sargs(
+    mdb: &mut MdbHandle,
     table: &mut MdbTableDef,
     fields: *mut MdbField,
     num_fields: i32,
 ) -> i32 {
     let table_ref = &*table;
-    let entry: *mut MdbCatalogEntry = &*table_ref.entry as *const MdbCatalogEntry as *mut MdbCatalogEntry;
-    let mdb: *mut MdbHandle = (*entry).mdb;
+    let mdb: *mut MdbHandle = mdb;
 
     let node: *mut MdbSargNode = table_ref.sarg_tree;
 

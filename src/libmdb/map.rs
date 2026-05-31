@@ -94,9 +94,12 @@ pub fn mdb_alloc_page(_table: &mut MdbTableDef) -> i32 {
 }
 
 /// gint32 mdb_map_find_next_freepage(MdbTableDef *table, int row_size)
-pub unsafe fn mdb_map_find_next_freepage(table: &mut MdbTableDef, row_size: i32) -> i32 {
-    let entry: *mut MdbCatalogEntry = &*table.entry as *const MdbCatalogEntry as *mut MdbCatalogEntry;
-    let mdb: *mut MdbHandle = (*entry).mdb;
+pub unsafe fn mdb_map_find_next_freepage(
+    mdb: &mut MdbHandle,
+    table: &mut MdbTableDef,
+    row_size: i32,
+) -> i32 {
+    let mdb: *mut MdbHandle = mdb;
     let mut pgnum: i32;
     let mut cur_pg: u32 = 0;
 

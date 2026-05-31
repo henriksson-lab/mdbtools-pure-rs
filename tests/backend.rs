@@ -61,11 +61,11 @@ unsafe fn open_table(
     for i in 0..catalog.len() {
         let entry = mdb_catalog_entry(catalog, i);
         if (*entry).name_str() == name {
-            let table = mdb_read_table(&mut *entry)
+            let table = mdb_read_table(&mut *mdb, &mut *entry)
                 .unwrap_or_else(|| panic!("read_table failed for `{name}`"))
                 .as_ptr();
             assert!(
-                mdb_read_columns(&mut *table),
+                mdb_read_columns(&mut *mdb, &mut *table),
                 "read_columns failed for `{name}`"
             );
             return table;

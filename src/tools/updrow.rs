@@ -78,7 +78,7 @@ pub fn run(args: Args) -> i32 {
                     name: col.name().to_owned(),
                 })
                 .collect();
-            mdb_read_indices(&mut *table);
+            mdb_read_indices(&mut *table_owner.as_raw_handle(), &mut *table);
             // C: printf("updstr %s\n", updstr);
             {
                 let stdout = std::io::stdout();
@@ -96,7 +96,7 @@ pub fn run(args: Args) -> i32 {
             let colnum = data.bind_by_bytes(table, colname, None);
             // C: printf("column %d\n", colnum);
             println!("column {colnum}");
-            read_to_row(&mut *table, args.sargs.as_bytes(), &columns);
+            read_to_row(&mut *table_owner.as_raw_handle(), &mut *table, args.sargs.as_bytes(), &columns);
             // C: printf("current value of %s is %s, changing to %s\n", colname, data, colval);
             {
                 let stdout = std::io::stdout();
@@ -111,7 +111,7 @@ pub fn run(args: Args) -> i32 {
             }
 
             data.set_value(colval);
-            mdb_update_row(&mut *table);
+            mdb_update_row(&mut *table_owner.as_raw_handle(), &mut *table);
         }
 
         0
@@ -119,7 +119,7 @@ pub fn run(args: Args) -> i32 {
 }
 
 /// void read_to_row(MdbTableDef *table, char *sargname)
-unsafe fn read_to_row(table: &mut MdbTableDef, sargname: &[u8], columns: &[UpdateColumn]) {
+unsafe fn read_to_row(mdb: &mut MdbHandle, table: &mut MdbTableDef, sargname: &[u8], columns: &[UpdateColumn]) {
     let mut sarg = MdbSargNode::default();
 
     if !sargname.is_empty() {
@@ -154,7 +154,7 @@ unsafe fn read_to_row(table: &mut MdbTableDef, sargname: &[u8], columns: &[Updat
     }
 
     mdb_rewind_table(&mut *table);
-    if mdb_fetch_row(&mut *table) != 0 {
+    if mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
         // C: printf("row found at page %d row %d\n", cur_phys_pg, cur_row);
         let table_ref: &MdbTableDef = &*table;
         println!(

@@ -46,7 +46,7 @@ unsafe fn open_table(mdb: *mut MdbHandle, name: &str) -> *mut MdbTableDef {
         .as_ptr();
     assert!(!table.is_null(), "table `{name}` not found");
     assert!(
-        mdb_read_columns(&mut *table),
+        mdb_read_columns(&mut *mdb, &mut *table),
         "columns for `{name}` not read"
     );
     table
@@ -178,7 +178,7 @@ fn test_datetime_custom_format() {
         // first row that actually has an OrderDate
         let mut default_str = String::new();
         let mut steps = 0;
-        while mdb_fetch_row(&mut *table) != 0 {
+        while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
             let s = cstr(mdb_col_bound_ptr(&*col_at(table, od)));
             if !s.is_empty() {
                 default_str = s;
@@ -205,7 +205,7 @@ fn test_datetime_custom_format() {
         bind_all(table);
         let mut custom_str = String::new();
         let mut steps = 0;
-        while mdb_fetch_row(&mut *table) != 0 {
+        while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
             let s = cstr(mdb_col_bound_ptr(&*col_at(table, od)));
             if !s.is_empty() {
                 custom_str = s;
@@ -268,7 +268,7 @@ fn test_boolean_format() {
         mdb_rewind_table(&mut *table);
         bind_all(table);
         let mut words: Vec<String> = Vec::new();
-        while mdb_fetch_row(&mut *table) != 0 {
+        while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
             words.push(cstr(mdb_col_bound_ptr(&*col_at(table, di))));
             if words.len() >= 25 {
                 break;
@@ -299,7 +299,7 @@ fn test_boolean_format() {
         mdb_rewind_table(&mut *table);
         bind_all(table);
         let mut nums: Vec<String> = Vec::new();
-        while mdb_fetch_row(&mut *table) != 0 {
+        while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
             nums.push(cstr(mdb_col_bound_ptr(&*col_at(table, di))));
             if nums.len() >= 25 {
                 break;
@@ -351,7 +351,7 @@ fn test_ole_chunked_equals_full() {
 
         mdb_rewind_table(&mut *table);
         bind_all(table);
-        assert!(mdb_fetch_row(&mut *table) != 0, "no Employees rows");
+        assert!(mdb_fetch_row(&mut *mdb, &mut *table) != 0, "no Employees rows");
         let photo_col = col_at(table, pi);
 
         let mut full_size: usize = 0;
@@ -375,7 +375,7 @@ fn test_ole_chunked_equals_full() {
         let pi = col_index(table, "Photo").unwrap();
         mdb_rewind_table(&mut *table);
         bind_all(table);
-        assert!(mdb_fetch_row(&mut *table) != 0);
+        assert!(mdb_fetch_row(&mut *mdb, &mut *table) != 0);
         let photo_col = col_at(table, pi);
 
         // Preserve the original OLE descriptor (the column's bound buffer) so
@@ -437,7 +437,7 @@ fn test_find_pg_row_in_page() {
 
         mdb_rewind_table(&mut *table);
         bind_all(table);
-        assert!(mdb_fetch_row(&mut *table) != 0);
+        assert!(mdb_fetch_row(&mut *mdb, &mut *table) != 0);
         let photo_col = col_at(table, pi);
 
         let pg_size = (*(*mdb).fmt).pg_size as c_int;

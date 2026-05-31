@@ -77,7 +77,6 @@ pub unsafe fn mdb_fill_temp_field(
 pub unsafe fn mdb_create_temp_table(mdb: &mut MdbHandle, name: &[u8]) -> *mut MdbTableDef {
     /* dummy up a catalog entry (local; mdb_alloc_tabledef clones it) */
     let mut entry = MdbCatalogEntry::default();
-    entry.mdb = mdb as *mut MdbHandle;
     entry.object_type = MDB_TABLE;
     entry.table_pg = 0;
     copy_cstr_bounded(&mut entry.object_name, name);

@@ -317,8 +317,7 @@ pub unsafe fn mdb_clone_handle(mdb: &MdbHandle) -> *mut MdbHandle {
     for entry in &(*mdb).catalog {
         // `MdbCatalogEntry`'s `Clone` resets `props` to an empty `Vec` (the C
         // code memdup'd then nulled `props`).
-        let mut data = (*entry).clone();
-        data.mdb = newmdb;
+        let data = (*entry).clone();
         (*newmdb).catalog.push(data);
     }
 

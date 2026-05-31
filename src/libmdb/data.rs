@@ -383,9 +383,9 @@ unsafe fn mdb_xfer_bound_data(
 }
 
 /// int mdb_read_row(MdbTableDef *table, unsigned int row)
-pub unsafe fn mdb_read_row(table: &mut MdbTableDef, row: u32) -> i32 {
+pub unsafe fn mdb_read_row(mdb: &mut MdbHandle, table: &mut MdbTableDef, row: u32) -> i32 {
     let table_ptr: *mut MdbTableDef = table;
-    let mdb: *mut MdbHandle = (*table.entry).mdb;
+    let mdb: *mut MdbHandle = mdb;
     let mut col: *mut MdbColumn;
     let mut row_start: i32 = 0;
     let mut row_size: usize = 0;
@@ -433,8 +433,8 @@ pub unsafe fn mdb_read_row(table: &mut MdbTableDef, row: u32) -> i32 {
     let mut fields_owned: Vec<MdbField> = (0..num_cols as usize).map(|_| MdbField::default()).collect();
     fields = fields_owned.as_mut_ptr();
 
-    num_fields = mdb_crack_row(&mut *table_ptr, row_start, row_size, fields);
-    if num_fields < 0 || mdb_test_sargs(&mut *table_ptr, fields, num_fields) == 0 {
+    num_fields = mdb_crack_row(&mut *mdb, &mut *table_ptr, row_start, row_size, fields);
+    if num_fields < 0 || mdb_test_sargs(&mut *mdb, &mut *table_ptr, fields, num_fields) == 0 {
         return 0;
     }
 
@@ -473,9 +473,9 @@ unsafe fn _mdb_attempt_bind(
 
 /// Read next data page into mdb->pg_buf
 /// int mdb_read_next_dpg(MdbTableDef *table)
-pub unsafe fn mdb_read_next_dpg(table: &mut MdbTableDef) -> i32 {
+pub unsafe fn mdb_read_next_dpg(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> i32 {
     let entry: *mut MdbCatalogEntry = &*table.entry as *const MdbCatalogEntry as *mut MdbCatalogEntry;
-    let mdb: *mut MdbHandle = (*entry).mdb;
+    let mdb: *mut MdbHandle = mdb;
     let mut next_pg: i32;
 
     // #ifndef SLOW_READ
@@ -543,8 +543,8 @@ pub fn mdb_rewind_table(table: &mut MdbTableDef) -> i32 {
 }
 
 /// int mdb_fetch_row(MdbTableDef *table)
-pub unsafe fn mdb_fetch_row(table: &mut MdbTableDef) -> i32 {
-    let mdb: *mut MdbHandle = (*table.entry).mdb;
+pub unsafe fn mdb_fetch_row(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> i32 {
+    let mdb: *mut MdbHandle = mdb;
     let fmt: *const MdbFormatConstants = (*mdb).fmt;
     let mut rows: u32;
     let mut rc: i32;
@@ -555,7 +555,7 @@ pub unsafe fn mdb_fetch_row(table: &mut MdbTableDef) -> i32 {
         table.cur_pg_num = 1;
         table.cur_row = 0;
         if table.is_temp_table == 0 && table.strategy != MdbStrategy::MDB_INDEX_SCAN {
-            if mdb_read_next_dpg(table) == 0 {
+            if mdb_read_next_dpg(&mut *mdb, table) == 0 {
                 return 0;
             }
         }
@@ -610,14 +610,14 @@ pub unsafe fn mdb_fetch_row(table: &mut MdbTableDef) -> i32 {
             if table.cur_row >= rows {
                 table.cur_row = 0;
 
-                if mdb_read_next_dpg(table) == 0 {
+                if mdb_read_next_dpg(&mut *mdb, table) == 0 {
                     return 0;
                 }
             }
         }
 
         let cur_row = table.cur_row;
-        rc = mdb_read_row(table, cur_row);
+        rc = mdb_read_row(&mut *mdb, table, cur_row);
         table.cur_row += 1;
         if rc != 0 {
             break;
@@ -628,7 +628,7 @@ pub unsafe fn mdb_fetch_row(table: &mut MdbTableDef) -> i32 {
 }
 
 /// void mdb_data_dump(MdbTableDef *table)
-pub unsafe fn mdb_data_dump(table: &mut MdbTableDef) {
+pub unsafe fn mdb_data_dump(mdb: &mut MdbHandle, table: &mut MdbTableDef) {
     let num_cols = table.num_cols;
     let mut bound = vec![false; num_cols as usize];
 
@@ -641,7 +641,7 @@ pub unsafe fn mdb_data_dump(table: &mut MdbTableDef) {
         }
     }
     mdb_rewind_table(table);
-    while mdb_fetch_row(table) != 0 {
+    while mdb_fetch_row(&mut *mdb, table) != 0 {
         for i in 0..num_cols {
             if bound[i as usize] {
                 let col = mdb_column(&table.columns, i as usize);

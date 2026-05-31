@@ -50,8 +50,8 @@ unsafe fn open_table(name: &str) -> (*mut MdbHandle, *mut MdbTableDef) {
         .expect("table not found")
         .as_ptr();
     assert!(!table.is_null(), "table {name} not found");
-    let _ = mdb_read_columns(&mut *table);
-    mdb_read_indices(&mut *table);
+    let _ = mdb_read_columns(&mut *mdb, &mut *table);
+    mdb_read_indices(&mut *mdb, &mut *table);
     (mdb, table)
 }
 
@@ -259,14 +259,14 @@ fn test_index_walk_products_primarykey() {
 /// Read every (1-based) column into freshly-malloc'd buffers and fetch all
 /// rows, returning each row as Vec<String>.  Caller supplies the table with
 /// its strategy/sargs already configured.
-unsafe fn fetch_all(table: *mut MdbTableDef) -> Vec<Vec<String>> {
+unsafe fn fetch_all(mdb: *mut MdbHandle, table: *mut MdbTableDef) -> Vec<Vec<String>> {
     let ncols = (*table).num_cols as usize;
     mdb_rewind_table(&mut *table);
     for i in 0..ncols {
         mdb_bind_column(&mut *table, (i + 1) as c_int, MDB_BIND_SIZE);
     }
     let mut rows = Vec::new();
-    while mdb_fetch_row(&mut *table) != 0 {
+    while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
         let mut r = Vec::with_capacity(ncols);
         for i in 0..ncols {
             let col = mdb_column(&(*table).columns, i);
@@ -341,7 +341,7 @@ fn test_index_scan_vs_table_scan_with_text_sarg() {
         node_a.value = sarg.value.clone();
         (*table_a).sarg_tree = &mut node_a;
 
-        let scan_rows = fetch_all(table_a);
+        let scan_rows = fetch_all(mdb_a, table_a);
         (*table_a).sarg_tree = std::ptr::null_mut();
         eprintln!(
             "table scan returned {} row(s) for CustomerID={target}",
@@ -379,7 +379,7 @@ fn test_index_scan_vs_table_scan_with_text_sarg() {
         (*table_b).mdbidx = Some(Box::from_raw(mdb_clone_handle(&*mdb_b)));
         mdb_read_pg((&mut (*table_b).mdbidx).as_deref_mut().unwrap(), (*pk).first_pg as std::os::raw::c_ulong);
 
-        let idx_rows = fetch_all(table_b);
+        let idx_rows = fetch_all(mdb_b, table_b);
         (*table_b).sarg_tree = std::ptr::null_mut();
         // mdb_fetch_row calls mdb_index_scan_free at end-of-scan; calling it
         // again is a no-op (it nulls chain/mdbidx), and guards the case where
@@ -425,7 +425,7 @@ fn test_index_scan_full_table_equivalence() {
         // table scan, no filter
         let (mdb_a, table_a) = open_table("Customers");
         let cust_idx = col_index(table_a, "CustomerID");
-        let scan_rows = fetch_all(table_a);
+        let scan_rows = fetch_all(mdb_a, table_a);
         let mut scan_ids: Vec<String> = scan_rows.iter().map(|r| r[cust_idx].clone()).collect();
         scan_ids.sort();
         assert_eq!(scan_ids.len(), 91, "Customers should have 91 rows");
@@ -439,7 +439,7 @@ fn test_index_scan_full_table_equivalence() {
         (*table_b).mdbidx = Some(Box::from_raw(mdb_clone_handle(&*mdb_b)));
         mdb_read_pg((&mut (*table_b).mdbidx).as_deref_mut().unwrap(), (*pk).first_pg as std::os::raw::c_ulong);
 
-        let idx_rows = fetch_all(table_b);
+        let idx_rows = fetch_all(mdb_b, table_b);
         mdb_index_scan_free(&mut *table_b);
         let mut idx_ids: Vec<String> = idx_rows.iter().map(|r| r[cust_idx].clone()).collect();
         idx_ids.sort();

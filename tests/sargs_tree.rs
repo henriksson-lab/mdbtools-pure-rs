@@ -266,7 +266,7 @@ fn test_sargs_and_or_not_trees() {
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null());
-        let _ = mdb_read_columns(&mut *table);
+        let _ = mdb_read_columns(&mut *mdb, &mut *table);
 
         let country = find_col(table, "Country");
         let city = find_col(table, "City");
@@ -288,7 +288,7 @@ fn test_sargs_and_or_not_trees() {
             let mut tf_t = TextField::new(mdb, cty);
             let mut fields = [tf_c.field(country), tf_t.field(city)];
             (*table).sarg_tree = tree;
-            let r = mdb_test_sargs(&mut *table, fields.as_mut_ptr(), fields.len() as c_int);
+            let r = mdb_test_sargs(&mut *mdb, &mut *table, fields.as_mut_ptr(), fields.len() as c_int);
             (*table).sarg_tree = std::ptr::null_mut();
             r
         };
@@ -348,7 +348,7 @@ fn test_sargs_and_or_not_trees() {
         let mut tf = TextField::new(mdb, "anything");
         let mut fields = [tf.field(country)];
         assert_eq!(
-            mdb_test_sargs(&mut *table, fields.as_mut_ptr(), 1),
+            mdb_test_sargs(&mut *mdb, &mut *table, fields.as_mut_ptr(), 1),
             1,
             "no sarg tree => row always passes"
         );
@@ -376,7 +376,7 @@ fn test_end_to_end_and_filter() {
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null());
-        let _ = mdb_read_columns(&mut *table);
+        let _ = mdb_read_columns(&mut *mdb, &mut *table);
         let ncols = (*table).num_cols as usize;
 
         let country = find_col(table, "Country");
@@ -408,7 +408,7 @@ fn test_end_to_end_and_filter() {
 
         let mut rows = 0;
         let mut guard = 0;
-        while mdb_fetch_row(&mut *table) != 0 {
+        while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
             let c = cstr(mdb_col_bound_ptr(&*mdb_column(&(*table).columns, ci)));
             let t = cstr(mdb_col_bound_ptr(&*mdb_column(&(*table).columns, ti)));
             assert_eq!(c, "Germany", "AND filter leaked non-German row: {c:?}");
@@ -441,12 +441,12 @@ fn test_end_to_end_or_filter_is_union() {
             let table = mdb_read_table_by_name(&mut *mdb, tname.to_bytes(), MDB_TABLE)
                 .expect("table not found")
                 .as_ptr();
-            let _ = mdb_read_columns(&mut *table);
+            let _ = mdb_read_columns(&mut *mdb, &mut *table);
             let country = find_col(table, "Country");
             let mut leaf = mk_str(MDB_EQUAL, want);
             leaf.col = col_idx(table, country);
             (*table).sarg_tree = &mut leaf;
-            let n = count_rows(table);
+            let n = count_rows(mdb, table);
             (*table).sarg_tree = std::ptr::null_mut();
             mdb_close(mdb);
             n
@@ -465,7 +465,7 @@ fn test_end_to_end_or_filter_is_union() {
         let table = mdb_read_table_by_name(&mut *mdb, tname.to_bytes(), MDB_TABLE)
             .expect("table not found")
             .as_ptr();
-        let _ = mdb_read_columns(&mut *table);
+        let _ = mdb_read_columns(&mut *mdb, &mut *table);
         let ncols = (*table).num_cols as usize;
         let country = find_col(table, "Country");
 
@@ -491,7 +491,7 @@ fn test_end_to_end_or_filter_is_union() {
 
         let mut or_count = 0;
         let mut guard = 0;
-        while mdb_fetch_row(&mut *table) != 0 {
+        while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
             let c = cstr(mdb_col_bound_ptr(&*mdb_column(&(*table).columns, ci)));
             assert!(
                 c == "Germany" || c == "France",
@@ -516,7 +516,7 @@ fn test_end_to_end_or_filter_is_union() {
 }
 
 /// Fetch all rows of a (sarg-tree-installed) table and count them.
-unsafe fn count_rows(table: *mut MdbTableDef) -> usize {
+unsafe fn count_rows(mdb: *mut MdbHandle, table: *mut MdbTableDef) -> usize {
     let ncols = (*table).num_cols as usize;
     mdb_rewind_table(&mut *table);
     for i in 0..ncols {
@@ -524,7 +524,7 @@ unsafe fn count_rows(table: *mut MdbTableDef) -> usize {
     }
     let mut n = 0;
     let mut guard = 0;
-    while mdb_fetch_row(&mut *table) != 0 {
+    while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
         n += 1;
         guard += 1;
         if guard > 1000 {
@@ -594,7 +594,7 @@ fn test_find_indexable_sargs_adds_to_indexed_column() {
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null());
-        let _ = mdb_read_columns(&mut *table);
+        let _ = mdb_read_columns(&mut *mdb, &mut *table);
 
         // CustomerID is the primary key (indexed) column on Customers.
         let pk = find_col(table, "CustomerID");

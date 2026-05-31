@@ -372,7 +372,7 @@ pub fn run(args: Args) -> i32 {
 
             if (*(*mdb).default_backend_ptr()).capabilities & MDB_SHEXP_BULK_INSERT as u32 != 0 {
                 let mut counter: i32 = 0;
-                while mdb_fetch_row(&mut *table) != 0 {
+                while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
                     if counter % batch_size == 0 {
                         counter = 0;
                         let quoted_name = quoted_backend_name(mdb, namespace, table_name);
@@ -448,7 +448,7 @@ pub fn run(args: Args) -> i32 {
                     write_cstr(&mut outfile, row_delimiter);
                 }
             } else {
-                while mdb_fetch_row(&mut *table) != 0 {
+                while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
                     if !insert_dialect.is_null() {
                         let quoted_name = quoted_backend_name(mdb, namespace, table_name);
                         outfile.write_all(b"INSERT INTO ").ok();

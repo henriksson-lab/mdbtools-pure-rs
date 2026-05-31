@@ -266,8 +266,9 @@ fn test_sql_list_tables() {
         );
 
         let mut names = Vec::new();
+        let mdb = (*sql).mdb.expect("sql mdb handle").as_ptr();
         let cur_table = (*sql).cur_table.expect("cur_table").as_ptr();
-        while mdb_fetch_row(&mut *cur_table) != 0 {
+        while mdb_fetch_row(&mut *mdb, &mut *cur_table) != 0 {
             let buf = (&(*sql).bound_values)[0];
             names.push(cstr(buf));
             if names.len() >= 1000 {
@@ -317,8 +318,9 @@ fn test_sql_describe_table() {
         assert_eq!(colnames, vec!["Column Name", "Type", "Size"]);
 
         let mut rows = Vec::new();
+        let mdb = (*sql).mdb.expect("sql mdb handle").as_ptr();
         let cur_table = (*sql).cur_table.expect("cur_table").as_ptr();
-        while mdb_fetch_row(&mut *cur_table) != 0 {
+        while mdb_fetch_row(&mut *mdb, &mut *cur_table) != 0 {
             let mut row = Vec::new();
             for j in 0..(*sql).num_columns {
                 let buf = (&(*sql).bound_values)[j as usize];

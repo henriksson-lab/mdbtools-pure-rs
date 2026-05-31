@@ -110,10 +110,9 @@ pub unsafe fn mdb_index(idxs: &[MdbIndex], i: usize) -> *mut MdbIndex {
 
 /// Returns `true` on success, `false` on read failure (no caller inspects the
 /// result; the old C API returned the index array pointer / NULL).
-pub unsafe fn mdb_read_indices(table: &mut MdbTableDef) -> bool {
+pub unsafe fn mdb_read_indices(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> bool {
     let table_ptr: *mut MdbTableDef = table;
-    let entry: *mut MdbCatalogEntry = &*table.entry as *const MdbCatalogEntry as *mut MdbCatalogEntry;
-    let mdb: *mut MdbHandle = (*entry).mdb;
+    let mdb: *mut MdbHandle = mdb;
     let fmt: *const MdbFormatConstants = (*mdb).fmt;
     let mut pidx: *mut MdbIndex = std::ptr::null_mut();
     let mut j: u32;
@@ -194,7 +193,7 @@ pub unsafe fn mdb_read_indices(table: &mut MdbTableDef) -> bool {
      * than index_num; but in files encountered both seem to be the
      * same (so left with index_num until a counter example is found).
      */
-    mdb_read_alt_pg(&mut *mdb, (*entry).table_pg);
+    mdb_read_alt_pg(&mut *mdb, (*table_ptr).entry.table_pg);
     mdb_read_pg(&mut *mdb, index_start_pg as u64);
     cur_pos = table.index_start;
     i = 0;

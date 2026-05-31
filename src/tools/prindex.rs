@@ -9,7 +9,7 @@
 //!       fprintf(stderr,"Unable to open database.\n"); exit(1); }
 //!   table = mdb_read_table_by_name(mdb, argv[2], MDB_TABLE);
 //!   if (table) {
-//!       mdb_read_columns(&mut *table); mdb_read_indices(&mut *table);
+//!       mdb_read_columns(&mut *table); mdb_read_indices(&mut *mdb, &mut *table);
 //!       for (j=0;j<table->num_idxs;j++) {
 //!           idx = table->indices[j];
 //!           if (!strcmp(idx->name, argv[3])) walk_index(mdb, idx);
@@ -59,7 +59,7 @@ pub fn run(args: Args) -> i32 {
 
         if let Some(table_owner) = db.read_table(&args.table) {
             let table = table_owner.as_raw();
-            mdb_read_indices(&mut *table);
+            mdb_read_indices(&mut *mdb, &mut *table);
             for idx in table_indices(&*table) {
                 if (*idx).name() == idxname.as_c_str() {
                     walk_index(&mut *mdb, &mut *idx, table);
@@ -125,7 +125,7 @@ pub unsafe fn check_row(
     // every other caller, e.g. data.c's mdb_read_row, uses it). The upstream
     // form double-counts row_start and yields a bogus row_end, reading past the
     // row (UB in C; a crash here). Pass the actual row size. (Fix preserved.)
-    let num_fields = mdb_crack_row(&mut *table, row_start, row_size, fields.as_mut_ptr()) as u32;
+    let num_fields = mdb_crack_row(&mut *mdb, &mut *table, row_start, row_size, fields.as_mut_ptr()) as u32;
     let num_keys = (*idx).num_keys;
     for i in 0..num_keys {
         let key_col = (*idx).key_col_num[i as usize];

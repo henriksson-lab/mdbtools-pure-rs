@@ -51,7 +51,7 @@ unsafe fn open_customers() -> (*mut MdbHandle, *mut MdbTableDef) {
         .as_ptr();
     assert!(!table.is_null(), "mdb_read_table_by_name(Customers) NULL");
     assert!(
-        mdb_read_columns(&mut *table),
+        mdb_read_columns(&mut *mdb, &mut *table),
         "mdb_read_columns(Customers) NULL"
     );
     (mdb, table)
@@ -270,7 +270,7 @@ fn test_bind_out_of_range_column() {
         // The table is uncorrupted: a fetch still works without crashing.
         mdb_rewind_table(&mut *table);
         let mut rows = 0;
-        while mdb_fetch_row(&mut *table) != 0 {
+        while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
             rows += 1;
             if rows >= 200 {
                 break;
@@ -292,7 +292,7 @@ fn test_fetch_without_binding() {
 
         mdb_rewind_table(&mut *table);
         let mut rows = 0;
-        while mdb_fetch_row(&mut *table) != 0 {
+        while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
             rows += 1;
             if rows >= 1000 {
                 break;
@@ -314,7 +314,7 @@ fn test_fetch_past_end() {
 
         mdb_rewind_table(&mut *table);
         let mut rows = 0;
-        while mdb_fetch_row(&mut *table) != 0 {
+        while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
             rows += 1;
             if rows >= 5000 {
                 panic!("runaway fetch loop -- never reached end of table");
@@ -332,9 +332,9 @@ fn test_fetch_past_end() {
         // contract that callers actually rely on is: rewind, THEN fetch. So we
         // assert the only real guarantee here -- no crash on repeated fetches
         // past the natural end -- and document the observed return values.
-        let r1 = mdb_fetch_row(&mut *table);
-        let r2 = mdb_fetch_row(&mut *table);
-        let r3 = mdb_fetch_row(&mut *table);
+        let r1 = mdb_fetch_row(&mut *mdb, &mut *table);
+        let r2 = mdb_fetch_row(&mut *mdb, &mut *table);
+        let r3 = mdb_fetch_row(&mut *mdb, &mut *table);
         eprintln!("fetch-past-end returns: {r1}, {r2}, {r3} (each must be 0 or 1, no crash)");
         for r in [r1, r2, r3] {
             assert!(r == 0 || r == 1, "fetch must return a defined 0/1, got {r}");
@@ -344,7 +344,7 @@ fn test_fetch_past_end() {
         // after a rewind the row count is deterministic again.
         mdb_rewind_table(&mut *table);
         let mut rows2 = 0;
-        while mdb_fetch_row(&mut *table) != 0 {
+        while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
             rows2 += 1;
             if rows2 >= 5000 {
                 panic!("runaway fetch loop after rewind");
@@ -380,17 +380,17 @@ fn test_rewind_idempotent() {
 
         // First scan: capture row 1.
         mdb_rewind_table(&mut *table);
-        assert_ne!(mdb_fetch_row(&mut *table), 0, "expected at least one row");
+        assert_ne!(mdb_fetch_row(&mut *mdb, &mut *table), 0, "expected at least one row");
         let first_pass: Vec<String> = read_row();
 
         // Advance a couple more rows to move the cursor.
-        let _ = mdb_fetch_row(&mut *table);
-        let _ = mdb_fetch_row(&mut *table);
+        let _ = mdb_fetch_row(&mut *mdb, &mut *table);
+        let _ = mdb_fetch_row(&mut *mdb, &mut *table);
 
         // Rewind and re-fetch: must reproduce the same first row.
         mdb_rewind_table(&mut *table);
         assert_ne!(
-            mdb_fetch_row(&mut *table),
+            mdb_fetch_row(&mut *mdb, &mut *table),
             0,
             "expected first row again after rewind"
         );

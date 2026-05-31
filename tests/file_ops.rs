@@ -296,7 +296,8 @@ fn test_clone_handle_independent_and_shared_state() {
         let mut clone_names = Vec::new();
         for i in 0..clone_cat.len() {
             let entry = &clone_cat[i] as *const MdbCatalogEntry as *mut MdbCatalogEntry;
-            assert_eq!((*entry).mdb, clone, "cloned entry must point at the clone");
+            // (the `entry.mdb` back-pointer was removed; the handle is threaded
+            // explicitly now, so there's nothing to assert about it here)
             clone_names.push((*entry).name_str().into_owned());
         }
         assert!(clone_names.iter().any(|n| n == "Customers"));

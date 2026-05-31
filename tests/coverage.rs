@@ -35,14 +35,14 @@ unsafe fn cstr(p: *const c_char) -> String {
 }
 
 /// Fetch the whole table into Vec<Vec<String>> using a fresh bind.
-unsafe fn read_all_rows(table: *mut MdbTableDef, cap: usize) -> Vec<Vec<String>> {
+unsafe fn read_all_rows(mdb: *mut MdbHandle, table: *mut MdbTableDef, cap: usize) -> Vec<Vec<String>> {
     let ncols = (*table).num_cols as usize;
     mdb_rewind_table(&mut *table);
     for i in 0..ncols {
         mdb_bind_column(&mut *table, (i + 1) as c_int, MDB_BIND_SIZE);
     }
     let mut rows = Vec::new();
-    while mdb_fetch_row(&mut *table) != 0 {
+    while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
         let mut row = Vec::new();
         for i in 0..ncols {
             let col = mdb_column(&(*table).columns, i);
@@ -74,17 +74,17 @@ fn test_all_user_tables_parse() {
                 continue;
             }
             let name = (*entry).name_str().into_owned();
-            let table = mdb_read_table(&mut *(entry))
+            let table = mdb_read_table(&mut *mdb, &mut *(entry))
                 .unwrap_or_else(|| panic!("read_table failed for `{name}`"))
                 .as_ptr();
             assert!(
-                mdb_read_columns(&mut *table),
+                mdb_read_columns(&mut *mdb, &mut *table),
                 "read_columns failed for `{name}`"
             );
             let ncols = (*table).num_cols;
             assert!(ncols > 0, "table `{name}` has no columns");
 
-            let rows = read_all_rows(table, 5);
+            let rows = read_all_rows(mdb, table, 5);
             eprintln!(
                 "table `{name}`: {ncols} cols, {} declared rows, fetched {} (capped at 5)",
                 (*table).num_rows,
@@ -115,9 +115,9 @@ fn test_read_indices() {
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null());
-        let _ = mdb_read_columns(&mut *table);
+        let _ = mdb_read_columns(&mut *mdb, &mut *table);
 
-        mdb_read_indices(&mut *table);
+        mdb_read_indices(&mut *mdb, &mut *table);
         eprintln!(
             "Customers: num_idxs={}, num_real_idxs={}",
             (*table).num_idxs,
@@ -151,7 +151,7 @@ fn test_datatype_conversion() {
             .expect("table not found")
             .as_ptr();
         assert!(!table.is_null());
-        let _ = mdb_read_columns(&mut *table);
+        let _ = mdb_read_columns(&mut *mdb, &mut *table);
         let cols = &(*table).columns;
 
         // map column name -> (index, type)
@@ -163,7 +163,7 @@ fn test_datatype_conversion() {
         }
         eprintln!("Orders columns: {:?}", colmeta);
 
-        let rows = read_all_rows(table, 3);
+        let rows = read_all_rows(mdb, table, 3);
         assert!(rows.len() > 0, "Orders returned no rows");
         eprintln!("Orders row 0: {:?}", rows[0]);
 
@@ -208,12 +208,12 @@ fn test_accdb_format() {
                 continue;
             }
             let name = (*entry).name_str().into_owned();
-            let table = mdb_read_table(&mut *(entry))
+            let table = mdb_read_table(&mut *mdb, &mut *(entry))
                 .unwrap_or_else(|| panic!("read_table failed for accdb `{name}`"))
                 .as_ptr();
-            assert!(mdb_read_columns(&mut *table));
+            assert!(mdb_read_columns(&mut *mdb, &mut *table));
             eprintln!("accdb table `{name}`: {} cols", (*table).num_cols);
-            let _ = read_all_rows(table, 3);
+            let _ = read_all_rows(mdb, table, 3);
             found_user = true;
         }
         assert!(found_user, "no user tables found in .accdb");
