@@ -126,7 +126,7 @@ fn test_stats_counts_page_reads() {
         );
         assert_eq!(
             (*mdb).stats.as_ref().unwrap().collect,
-            TRUE,
+            1,
             "collect flag not set after mdb_stats_on"
         );
 
@@ -140,7 +140,7 @@ fn test_stats_counts_page_reads() {
             reads_after_scan > 0,
             "expected pg_reads > 0 after a full table scan, got {reads_after_scan}"
         );
-        assert_eq!((*mdb).stats.as_ref().unwrap().collect, TRUE, "collect should still be on");
+        assert_eq!((*mdb).stats.as_ref().unwrap().collect, 1, "collect should still be on");
 
         // Capture mdb_dump_stats output into a Vec<u8> via &mut dyn Write.
         let dumped = capture_dump(|w| mdb_dump_stats(&*mdb, w));
@@ -158,7 +158,7 @@ fn test_stats_counts_page_reads() {
         mdb_stats_off(&mut *mdb);
         assert_eq!(
             (*mdb).stats.as_ref().unwrap().collect,
-            FALSE,
+            0,
             "collect flag not cleared by mdb_stats_off"
         );
         let reads_at_off = (*mdb).stats.as_ref().unwrap().pg_reads;
@@ -221,11 +221,11 @@ fn test_free_map_walk() {
         );
 
         // Walk like prfreemap: start at page 0, feed each result back as start_pg.
-        let mut pgnum: gint32 = 0;
-        let mut pages: Vec<gint32> = Vec::new();
+        let mut pgnum: i32 = 0;
+        let mut pages: Vec<i32> = Vec::new();
         let mut iters = 0;
         loop {
-            pgnum = mdb_map_find_next(&mut *(mdb), map, map_sz as c_uint, pgnum as guint32);
+            pgnum = mdb_map_find_next(&mut *(mdb), map, map_sz as c_uint, pgnum as u32);
             iters += 1;
             // mdb_map_find_next returns 0 on EOF, -1 on error, else a page number.
             if pgnum <= 0 {

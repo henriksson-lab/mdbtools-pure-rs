@@ -11,7 +11,7 @@ use crate::libmdb::data::{mdb_fetch_row, mdb_rewind_table};
 use crate::libmdb::sargs::*;
 use crate::mdbtools::*;
 use crate::safe::Db;
-use crate::tools::util::{cstr_copy, write_cstr, BindBuffers};
+use crate::tools::util::{write_cstr_bytes, BindBuffers};
 
 const TABLE_NAME: &std::ffi::CStr = c"Orders";
 const MDB_FILE: &std::ffi::CStr = c"Northwind.mdb";
@@ -89,10 +89,10 @@ unsafe fn print_table(mdb: &mut MdbHandle, table: &mut MdbTableDef, column_names
     while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
         let stdout = std::io::stdout();
         let mut stdout = stdout.lock();
-        write_cstr(&mut stdout, bound_values.value_as_c_char(0));
+        write_cstr_bytes(&mut stdout, bound_values.value_bytes(0));
         for j in 1..num_cols {
             let _ = stdout.write_all(DELIMETER);
-            write_cstr(&mut stdout, bound_values.value_as_c_char(j as usize));
+            write_cstr_bytes(&mut stdout, bound_values.value_bytes(j as usize));
         }
         let _ = stdout.write_all(b"\n");
     }

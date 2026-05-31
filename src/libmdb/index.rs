@@ -413,7 +413,7 @@ pub unsafe fn mdb_index_test_sargs(
             // same logic as mdb_crack_row, so mdb_test_sarg reads it uniformly.
             field.value = MdbValue::decode((*col).col_type, &buf[..c_len.max(0) as usize]);
             field.siz = c_len;
-            field.is_null = FALSE as u8;
+            field.is_null = 0;
             /* In Jet 4 Index text hashes don't need to be converted from Unicode */
             if !IS_JET3(&*mdb) && (*col).col_type == MDB_TEXT {
                 if mdb_test_string_bytes(&mut node, &buf[..buf_cstr(buf)]) == 0 {
@@ -620,7 +620,7 @@ pub unsafe fn mdb_find_next_leaf(
     None
 }
 
-/// static MdbIndexPage *mdb_chain_add_page(MdbHandle *mdb, MdbIndexChain *chain, guint32 pg)
+/// static MdbIndexPage *mdb_chain_add_page(MdbHandle *mdb, MdbIndexChain *chain, u32 pg)
 unsafe fn mdb_chain_add_page(
     mdb: &mut MdbHandle,
     chain: &mut MdbIndexChain,
@@ -717,7 +717,7 @@ pub unsafe fn mdb_index_unwind(
  * text columns may return false positives due to hashing and non-index
  * columns with sarg values can't be tested here.
  */
-/// int mdb_index_find_next(MdbHandle *mdb, MdbIndex *idx, MdbIndexChain *chain, guint32 *pg, guint16 *row)
+/// int mdb_index_find_next(MdbHandle *mdb, MdbIndex *idx, MdbIndexChain *chain, u32 *pg, u16 *row)
 pub unsafe fn mdb_index_find_next(
     mdb: &mut MdbHandle,
     idx: &mut MdbIndex,
@@ -837,7 +837,7 @@ pub unsafe fn mdb_index_find_next(
  * for matches against the indexed fields to find the proper leaf page, but
  * getting it working first and then make it fast!
  */
-/// int mdb_index_find_row(MdbHandle *mdb, MdbIndex *idx, MdbIndexChain *chain, guint32 pg, guint16 row)
+/// int mdb_index_find_row(MdbHandle *mdb, MdbIndex *idx, MdbIndexChain *chain, u32 pg, u16 row)
 pub unsafe fn mdb_index_find_row(
     mdb: &mut MdbHandle,
     idx: &mut MdbIndex,

@@ -44,7 +44,7 @@ unsafe fn cstr(p: *const c_char) -> String {
 unsafe fn capture_schema(
     mdb: *mut MdbHandle,
     tabname: Option<&[u8]>,
-    export_options: guint32,
+    export_options: u32,
 ) -> String {
     let mut buf: Vec<u8> = Vec::new();
     let rc = mdb_print_schema(&mut *mdb, &mut buf, tabname, None, export_options);
@@ -62,7 +62,7 @@ fn test_schema_whole_db_default_backend() {
         assert!(!mdb.is_null());
         let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
 
-        let out = capture_schema(mdb, None, MDB_SHEXP_DEFAULT as guint32);
+        let out = capture_schema(mdb, None, MDB_SHEXP_DEFAULT as u32);
         eprintln!(
             "--- default (access) schema (first 600 chars) ---\n{}",
             &out[..out.len().min(600)]
@@ -96,7 +96,7 @@ fn test_schema_single_table() {
         assert!(!mdb.is_null());
         let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
 
-        let out = capture_schema(mdb, Some(b"Customers"), MDB_SHEXP_DEFAULT as guint32);
+        let out = capture_schema(mdb, Some(b"Customers"), MDB_SHEXP_DEFAULT as u32);
 
         assert!(
             out.contains("CREATE TABLE"),
@@ -124,14 +124,14 @@ fn test_schema_backends_differ() {
             .as_ptr();
         assert!(!mdb.is_null());
         let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
-        let access_out = capture_schema(mdb, Some(b"Customers"), MDB_SHEXP_DEFAULT as guint32);
+        let access_out = capture_schema(mdb, Some(b"Customers"), MDB_SHEXP_DEFAULT as u32);
         assert!(access_out.contains("CREATE TABLE"));
         assert!(!access_out.trim().is_empty());
 
         // switch to postgres
         let rc = mdb_set_default_backend(&mut *mdb, b"postgres");
         assert_eq!(rc, 1, "mdb_set_default_backend(postgres) failed");
-        let pg_out = capture_schema(mdb, Some(b"Customers"), MDB_SHEXP_DEFAULT as guint32);
+        let pg_out = capture_schema(mdb, Some(b"Customers"), MDB_SHEXP_DEFAULT as u32);
         assert!(pg_out.contains("CREATE TABLE"));
         assert!(!pg_out.trim().is_empty());
 

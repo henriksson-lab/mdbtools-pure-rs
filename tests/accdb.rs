@@ -336,11 +336,11 @@ fn test_accdb_version_and_unicode() {
         eprintln!("accdb jet_version = {ver}");
         // This fixture reports MDB_VER_ACCDB_2007 specifically.
         assert_eq!(
-            ver, MDB_VER_ACCDB_2007 as guint32,
+            ver, MDB_VER_ACCDB_2007 as u32,
             "expected MDB_VER_ACCDB_2007"
         );
         assert!(
-            ver >= MDB_VER_ACCDB_2007 as guint32,
+            ver >= MDB_VER_ACCDB_2007 as u32,
             "expected an ACCDB version"
         );
 

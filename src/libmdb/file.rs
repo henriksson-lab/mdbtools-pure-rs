@@ -135,7 +135,7 @@ unsafe fn mdb_handle_from_stream(
     (*mdb).f = Some(Rc::new(RefCell::new(MdbFile {
         stream,
         writable: if (flags as i32) & (MdbFileFlags::MDB_WRITABLE as i32) != 0 {
-            TRUE
+            1
         } else {
             0
         },

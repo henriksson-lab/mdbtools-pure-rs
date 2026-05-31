@@ -63,7 +63,7 @@ fn rc4(key: &mut RC4_KEY, buf: &mut [u8]) {
     key.y = y;
 }
 
-/// void mdbi_rc4(unsigned char *key, guint32 key_len, unsigned char *buf, guint32 buf_len)
+/// void mdbi_rc4(unsigned char *key, u32 key_len, unsigned char *buf, u32 buf_len)
 pub fn mdbi_rc4(key: &[u8], buf: &mut [u8]) {
     let mut rc4_key = RC4_KEY::default();
     rc4_set_key(&mut rc4_key, key);

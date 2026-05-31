@@ -8,7 +8,7 @@ use std::io::Write;
 ///
 /// Begins collection of statistics on an MDBHandle.
 pub fn mdb_stats_on(mdb: &mut MdbHandle) {
-    mdb.stats.get_or_insert_with(MdbStatistics::default).collect = TRUE;
+    mdb.stats.get_or_insert_with(MdbStatistics::default).collect = 1;
 }
 
 /// void mdb_stats_off(MdbHandle *mdb)
@@ -16,7 +16,7 @@ pub fn mdb_stats_on(mdb: &mut MdbHandle) {
 /// Turns off statistics collection.
 pub fn mdb_stats_off(mdb: &mut MdbHandle) {
     if let Some(s) = &mut mdb.stats {
-        s.collect = FALSE;
+        s.collect = 0;
     }
 }
 

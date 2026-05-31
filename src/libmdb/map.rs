@@ -5,7 +5,7 @@ use crate::libmdb::file::{mdb_get_int32, mdb_read_alt_pg, mdb_read_pg};
 use crate::libmdb::write::mdb_pg_get_freespace;
 use crate::mdbtools::*;
 
-/// static gint32 mdb_map_find_next0(MdbHandle *mdb, unsigned char *map, unsigned int map_sz, guint32 start_pg)
+/// static i32 mdb_map_find_next0(MdbHandle *mdb, unsigned char *map, unsigned int map_sz, u32 start_pg)
 fn mdb_map_find_next0(_mdb: &mut MdbHandle, map: &[u8], map_sz: u32, start_pg: u32) -> i32 {
     if map_sz < 5 {
         return 0;
@@ -29,7 +29,7 @@ fn mdb_map_find_next0(_mdb: &mut MdbHandle, map: &[u8], map_sz: u32, start_pg: u
     0
 }
 
-/// static gint32 mdb_map_find_next1(MdbHandle *mdb, unsigned char *map, unsigned int map_sz, guint32 start_pg)
+/// static i32 mdb_map_find_next1(MdbHandle *mdb, unsigned char *map, unsigned int map_sz, u32 start_pg)
 fn mdb_map_find_next1(mdb: &mut MdbHandle, map: &[u8], map_sz: u32, start_pg: u32) -> i32 {
     /*
      * start_pg will tell us where to (re)start the scan
@@ -72,7 +72,7 @@ fn mdb_map_find_next1(mdb: &mut MdbHandle, map: &[u8], map_sz: u32, start_pg: u3
 
 /* returns 0 on EOF */
 /* returns -1 on error (unsupported map type) */
-/// gint32 mdb_map_find_next(MdbHandle *mdb, unsigned char *map, unsigned int map_sz, guint32 start_pg)
+/// i32 mdb_map_find_next(MdbHandle *mdb, unsigned char *map, unsigned int map_sz, u32 start_pg)
 pub fn mdb_map_find_next(mdb: &mut MdbHandle, map: &[u8], map_sz: u32, start_pg: u32) -> i32 {
     if map.is_empty() {
         return 0;
@@ -87,13 +87,13 @@ pub fn mdb_map_find_next(mdb: &mut MdbHandle, map: &[u8], map_sz: u32, start_pg:
     }
 }
 
-/// gint32 mdb_alloc_page(MdbTableDef *table)
+/// i32 mdb_alloc_page(MdbTableDef *table)
 pub fn mdb_alloc_page(_table: &mut MdbTableDef) -> i32 {
     println!("Allocating new page");
     0
 }
 
-/// gint32 mdb_map_find_next_freepage(MdbTableDef *table, int row_size)
+/// i32 mdb_map_find_next_freepage(MdbTableDef *table, int row_size)
 pub fn mdb_map_find_next_freepage(
     mdb: &mut MdbHandle,
     table: &mut MdbTableDef,

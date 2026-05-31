@@ -3,9 +3,9 @@ use std::io::Write;
 use std::os::raw::c_char;
 
 use crate::libmdb::data::{
-    mdb_bind_column, mdb_bind_column_by_name, mdb_col_bound_len, mdb_col_bound_ptr,
+    mdb_bind_column, mdb_bind_column_by_name, mdb_col_bound_len,
 };
-use crate::libmdb::fakeglib::{c_str_bytes, c_str_bytes_with_nul};
+use crate::libmdb::fakeglib::c_str_bytes;
 use crate::libmdb::table::mdb_column;
 use crate::mdbtools::{MdbColumn, MdbTableDef};
 use crate::safe::Column;
@@ -55,12 +55,8 @@ impl BindBuffers {
         self.len(idx) == 0
     }
 
-    pub(super) fn value_as_c_char(&self, idx: usize) -> *const c_char {
-        unsafe { mdb_col_bound_ptr(&*self.cols[idx]) }
-    }
-
     /// The bound column's full owned output buffer (NUL-terminated, filled on
-    /// each fetch). Safe-slice equivalent of `value_as_c_char`.
+    /// each fetch).
     pub(super) fn value_bytes(&self, idx: usize) -> &[u8] {
         unsafe { &(*self.cols[idx]).bound_value }
     }
@@ -116,10 +112,6 @@ impl RawBuffer {
             data: vec![0; size].into_boxed_slice(),
             col: None,
         }
-    }
-
-    pub(super) fn as_mut_c_char(&mut self) -> *mut c_char {
-        self.as_mut_bytes().as_mut_ptr().cast::<c_char>()
     }
 
     unsafe fn capture(&mut self, table: *mut MdbTableDef, ret: i32) -> i32 {
@@ -208,15 +200,6 @@ impl RawBuffer {
     }
 }
 
-/// Pointer to an optional owned, NUL-terminated byte buffer (or NULL). The
-/// caller must ensure each `Vec<u8>` ends in a `0` so the pointer is a valid
-/// C string for the downstream raw call.
-pub(super) fn vec_ptr_or_null(value: &Option<Vec<u8>>) -> *mut c_char {
-    value
-        .as_ref()
-        .map_or(std::ptr::null_mut(), |v| v.as_ptr().cast::<c_char>().cast_mut())
-}
-
 pub(super) trait CStrByte: Copy {
     fn nul() -> Self;
     fn from_byte(b: u8) -> Self;
@@ -272,13 +255,6 @@ pub(super) unsafe fn cstr_bytes<'a>(p: *const c_char) -> &'a [u8] {
 
 pub(super) unsafe fn cstr_len(p: *const c_char) -> usize {
     cstr_bytes(p).len()
-}
-
-pub(super) unsafe fn write_cstr(w: &mut dyn Write, p: *const c_char) {
-    if p.is_null() {
-        return;
-    }
-    let _ = w.write_all(c_str_bytes(p));
 }
 
 /// Write an owned, NUL-terminated byte buffer up to (but excluding) the first

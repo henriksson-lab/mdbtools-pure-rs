@@ -194,7 +194,7 @@ fn test_accdb_format() {
         let ver = (*mdb).f.as_ref().unwrap().borrow().jet_version;
         eprintln!("accdb jet_version = {ver}");
         assert!(
-            ver >= MDB_VER_ACCDB_2007 as guint32,
+            ver >= MDB_VER_ACCDB_2007 as u32,
             "expected an ACCDB version"
         );
 

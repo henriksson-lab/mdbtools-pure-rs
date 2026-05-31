@@ -79,7 +79,7 @@ pub fn mdb_test_string_bytes(node: &MdbSargNode, s: &[u8]) -> i32 {
     }
 }
 
-/// int mdb_test_int(MdbSargNode *node, gint32 i)
+/// int mdb_test_int(MdbSargNode *node, i32 i)
 pub fn mdb_test_int(node: &MdbSargNode, i: i32) -> i32 {
     let val: i32 = node.value.as_i32();
     match node.op {

@@ -60,11 +60,6 @@ unsafe fn cstr_bytes<'a>(p: *const c_char) -> &'a [u8] {
     c_str_bytes(p)
 }
 
-#[inline]
-unsafe fn cstr_len(p: *const c_char) -> usize {
-    cstr_bytes(p).len()
-}
-
 fn bytes_lossy(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
@@ -1234,15 +1229,14 @@ pub unsafe fn mdb_sql_describe_table(sql: &mut MdbSQL) {
 }
 
 
-unsafe fn mdb_sql_find_colbyname_bytes(
+fn mdb_sql_find_colbyname_bytes(
     table: &mut MdbTableDef,
     name: &[u8],
 ) -> Option<NonNull<MdbColumn>> {
-    let t: &MdbTableDef = &*table;
-    for i in 0..t.num_cols {
-        let col = mdb_column(&t.columns, i as usize);
-        if (*col).name_bytes().eq_ignore_ascii_case(name) {
-            return NonNull::new(col);
+    for col in table.columns.iter().take(table.num_cols as usize) {
+        if col.name_bytes().eq_ignore_ascii_case(name) {
+            // ref → raw-pointer cast is safe; NonNull::new just wraps it.
+            return NonNull::new(col.as_ref() as *const MdbColumn as *mut MdbColumn);
         }
     }
     None

@@ -158,7 +158,7 @@ fn test_open_buffer_garbage() {
             eprintln!("zero-len buffer -> non-NULL handle (all-zero page == empty Jet3)");
             assert_eq!(
                 (*mdb_e).f.as_ref().unwrap().borrow().jet_version,
-                MDB_VER_JET3 as guint32,
+                MDB_VER_JET3 as u32,
                 "zero buffer should be interpreted as Jet3"
             );
             mdb_close(mdb_e);

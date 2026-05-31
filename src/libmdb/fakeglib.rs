@@ -71,18 +71,3 @@ fn ascii_strcasecmp_bytes(a: &[u8], b: &[u8]) -> i32 {
     }
     0
 }
-
-/* ------------------------------------------------------------------ */
-/* scalar typedefs (mdbfakeglib.h)                                     */
-/* ------------------------------------------------------------------ */
-pub type guint16 = u16;
-pub type guint32 = u32;
-pub type guint64 = u64;
-pub type gint32 = i32;
-pub type gboolean = i32;
-pub type gint = i32;
-pub type guint = u32;
-pub type guint8 = u8;
-
-pub const TRUE: gboolean = 1;
-pub const FALSE: gboolean = 0;

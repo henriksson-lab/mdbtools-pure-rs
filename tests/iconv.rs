@@ -41,7 +41,7 @@ unsafe fn open(path: &CString) -> *mut MdbHandle {
     mdb
 }
 
-unsafe fn jet_version(mdb: *mut MdbHandle) -> guint32 {
+unsafe fn jet_version(mdb: *mut MdbHandle) -> u32 {
     (*mdb).f.as_ref().unwrap().borrow().jet_version
 }
 
@@ -102,7 +102,7 @@ fn test_ascii_roundtrip_jet4() {
         // uses the UCS-2LE on-disk path.
         assert_ne!(
             jet_version(mdb),
-            MDB_VER_JET3 as guint32,
+            MDB_VER_JET3 as u32,
             "ASampleDatabase.accdb is expected to use the non-Jet3 (UCS-2LE) path"
         );
 
@@ -140,7 +140,7 @@ fn test_ascii_roundtrip_jet3() {
         let mdb = open(&jet3_path());
         assert_eq!(
             jet_version(mdb),
-            MDB_VER_JET3 as guint32,
+            MDB_VER_JET3 as u32,
             "nwind.mdb is expected to be Jet3"
         );
 

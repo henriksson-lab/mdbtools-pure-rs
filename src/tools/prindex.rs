@@ -103,7 +103,7 @@ pub fn page_name(page_type: i32) -> &'static str {
     }
 }
 
-/// void check_row(MdbHandle *mdb, MdbIndex *idx, guint32 pg, int row)
+/// void check_row(MdbHandle *mdb, MdbIndex *idx, u32 pg, int row)
 pub unsafe fn check_row(
     mdb: &mut MdbHandle,
     idx: &mut MdbIndex,

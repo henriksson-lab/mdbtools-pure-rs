@@ -230,7 +230,7 @@ fn test_open_buffer_reads_catalog() {
         .expect("mdb_open_buffer returned NULL")
         .as_ptr();
         assert!((*mdb).f.is_some());
-        assert_eq!((*mdb).f.as_ref().unwrap().borrow().jet_version, MDB_VER_JET3 as guint32);
+        assert_eq!((*mdb).f.as_ref().unwrap().borrow().jet_version, MDB_VER_JET3 as u32);
 
         let names = catalog_table_names(mdb);
         eprintln!("buffer-open catalog ({}): {:?}", names.len(), names);

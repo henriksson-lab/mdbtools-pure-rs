@@ -188,9 +188,9 @@ fn test_index_walk_customers_primarykey() {
         let mdbidx = mdb_clone_handle(&*mdb);
         mdb_read_pg(&mut *mdbidx, (*idx).first_pg as std::os::raw::c_ulong);
 
-        let mut pg: guint32 = 0;
-        let mut row: guint16 = 0;
-        let mut entries: Vec<(guint32, guint16)> = Vec::new();
+        let mut pg: u32 = 0;
+        let mut row: u16 = 0;
+        let mut entries: Vec<(u32, u16)> = Vec::new();
         // Hard cap well above the expected count guards against a runaway loop
         // if termination is broken.
         let cap = 100_000;
@@ -239,8 +239,8 @@ fn test_index_walk_products_primarykey() {
         let mdbidx = mdb_clone_handle(&*mdb);
         mdb_read_pg(&mut *mdbidx, (*idx).first_pg as std::os::raw::c_ulong);
 
-        let mut pg: guint32 = 0;
-        let mut row: guint16 = 0;
+        let mut pg: u32 = 0;
+        let mut row: u16 = 0;
         let mut count = 0usize;
         while mdb_index_find_next(&mut *mdbidx, &mut *idx, &(*table).columns, &mut chain, &mut pg, &mut row) != 0 {
             count += 1;

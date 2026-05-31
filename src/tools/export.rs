@@ -15,12 +15,9 @@ use std::os::raw::c_char;
 
 use crate::libmdb::backend::*;
 use crate::libmdb::data::*;
-use crate::libmdb::fakeglib::*;
 use crate::mdbtools::*;
 use crate::safe::Db;
-use crate::tools::util::{
-    cstr_bytes, vec_ptr_or_null, write_cstr, write_cstr_bytes, BindBuffers, OutputColumn,
-};
+use crate::tools::util::{write_cstr_bytes, BindBuffers, OutputColumn};
 
 const EXPORT_BIND_SIZE: usize = 200000;
 
@@ -33,7 +30,7 @@ unsafe fn quoted_backend_name(
     let name = &name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())];
     let quote_schema_name = (*(*mdb).default_backend_ptr()).quote_schema_name.unwrap();
     let quoted = mdb_normalise_and_replace(&mut *mdb, quote_schema_name(namespace, name));
-    // Own the bytes NUL-terminated for the downstream `write_cstr`.
+    // Own the bytes NUL-terminated for the downstream `write_cstr_bytes`.
     let mut buf = quoted;
     buf.push(0);
     buf
@@ -119,12 +116,6 @@ pub struct Args {
 #[inline]
 fn is_binary_type(x: i32) -> bool {
     x == MDB_OLE || x == MDB_BINARY || x == MDB_REPID
-}
-
-/// Pure-Rust equivalent of `libc::strcmp(p, c"foo".as_ptr()) == 0`.
-/// Returns false if `p` is null.
-unsafe fn cstr_eq(p: *const c_char, expected: &[u8]) -> bool {
-    !p.is_null() && cstr_bytes(p) == expected
 }
 
 /// static char *escapes(char *s);
@@ -257,10 +248,11 @@ pub fn run(args: Args) -> i32 {
         // `*_storage` is an owned, NUL-terminated byte buffer so it can back a
         // C-string pointer for the downstream raw calls.
         let insert_dialect_storage = opt_to_vec(&args.insert);
-        let insert_dialect = vec_ptr_or_null(&insert_dialect_storage);
+        // Logical (NUL-stripped) bytes of the insert dialect, or `None`.
+        let insert_dialect: Option<&[u8]> = insert_dialect_storage.as_deref().map(vec_content);
         let quote_char_storage = Some(match args.quote.as_deref() {
             Some(quote) => escapes(quote),
-            None if cstr_eq(insert_dialect, b"postgres") => b"'\0".to_vec(),
+            None if insert_dialect == Some(b"postgres") => b"'\0".to_vec(),
             None => b"\"\0".to_vec(),
         });
         let delimiter_storage = Some(match args.delimiter.as_deref() {
@@ -280,14 +272,20 @@ pub fn run(args: Args) -> i32 {
         let date_fmt_storage = opt_to_vec(&args.datetime_format);
         let namespace_storage = opt_to_vec(&args.namespace);
 
-        let delimiter = vec_ptr_or_null(&delimiter_storage);
-        let row_delimiter = vec_ptr_or_null(&row_delimiter_storage);
+        let delimiter: &[u8] = delimiter_storage
+            .as_ref()
+            .map_or(b"" as &[u8], |c| vec_content(c));
+        let row_delimiter: &[u8] = row_delimiter_storage
+            .as_ref()
+            .map_or(b"" as &[u8], |c| vec_content(c));
         let quote_char: &[u8] = quote_char_storage
             .as_ref()
             .map_or(b"" as &[u8], |c| vec_content(c));
         let escape_char: Option<&[u8]> = escape_char_storage.as_ref().map(|c| vec_content(c));
         let namespace: Option<&[u8]> = namespace_storage.as_deref().map(vec_content);
-        let null_text = vec_ptr_or_null(&null_text_storage);
+        let null_text: &[u8] = null_text_storage
+            .as_ref()
+            .map_or(b"" as &[u8], |c| vec_content(c));
         // header_row defaults to 1; --no-header (REVERSE flag) clears it.
         let mut header_row: i32 = !args.no_header as i32;
         // quote_text defaults to 1; --no-quote (REVERSE flag) clears it.
@@ -303,7 +301,7 @@ pub fn run(args: Args) -> i32 {
         // We standardize on UTF-8 (no setlocale calls).
         let table_name: &[u8] = &table_arg;
 
-        if !insert_dialect.is_null() {
+        if insert_dialect.is_some() {
             header_row = 0;
         }
 
@@ -343,8 +341,8 @@ pub fn run(args: Args) -> i32 {
 
         mdb_set_bind_size(&mut *mdb, EXPORT_BIND_SIZE);
 
-        if !insert_dialect.is_null() {
-            if mdb_set_default_backend(&mut *mdb, c_str_bytes(insert_dialect)) == 0 {
+        if let Some(dialect) = insert_dialect {
+            if mdb_set_default_backend(&mut *mdb, dialect) == 0 {
                 eprintln!("Invalid backend type");
                 return 1;
             }
@@ -381,11 +379,11 @@ pub fn run(args: Args) -> i32 {
             if header_row != 0 {
                 for (_i, col) in columns.iter().enumerate() {
                     if _i != 0 {
-                        write_cstr(&mut outfile, delimiter);
+                        write_cstr_bytes(&mut outfile, delimiter);
                     }
                     write_cstr_bytes(&mut outfile, col.name_bytes());
                 }
-                write_cstr(&mut outfile, row_delimiter);
+                write_cstr_bytes(&mut outfile, row_delimiter);
             }
 
             if (*(*mdb).default_backend_ptr()).capabilities & MDB_SHEXP_BULK_INSERT as u32 != 0 {
@@ -412,13 +410,13 @@ pub fn run(args: Args) -> i32 {
                     outfile.write_all(b"(").ok();
                     for (_i, col) in columns.iter().enumerate() {
                         if _i > 0 {
-                            write_cstr(&mut outfile, delimiter);
+                            write_cstr_bytes(&mut outfile, delimiter);
                         }
                         if bound.is_null(_i) {
-                            if !insert_dialect.is_null() {
+                            if insert_dialect.is_some() {
                                 outfile.write_all(b"NULL").ok();
                             } else {
-                                write_cstr(&mut outfile, null_text);
+                                write_cstr_bytes(&mut outfile, null_text);
                             }
                         } else {
                             if col.col_type() == MDB_OLE {
@@ -455,17 +453,17 @@ pub fn run(args: Args) -> i32 {
                     outfile.write_all(b")").ok();
                     if counter % batch_size == batch_size - 1 {
                         outfile.write_all(b";").ok();
-                        write_cstr(&mut outfile, row_delimiter);
+                        write_cstr_bytes(&mut outfile, row_delimiter);
                     }
                     counter += 1;
                 }
                 if counter % batch_size != 0 {
                     outfile.write_all(b";").ok();
-                    write_cstr(&mut outfile, row_delimiter);
+                    write_cstr_bytes(&mut outfile, row_delimiter);
                 }
             } else {
                 while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
-                    if !insert_dialect.is_null() {
+                    if insert_dialect.is_some() {
                         let quoted_name = quoted_backend_name(mdb, namespace, table_name);
                         outfile.write_all(b"INSERT INTO ").ok();
                         write_cstr_bytes(&mut outfile, &quoted_name);
@@ -483,13 +481,13 @@ pub fn run(args: Args) -> i32 {
 
                     for (_i, col) in columns.iter().enumerate() {
                         if _i > 0 {
-                            write_cstr(&mut outfile, delimiter);
+                            write_cstr_bytes(&mut outfile, delimiter);
                         }
                         if bound.is_null(_i) {
-                            if !insert_dialect.is_null() {
+                            if insert_dialect.is_some() {
                                 outfile.write_all(b"NULL").ok();
                             } else {
-                                write_cstr(&mut outfile, null_text);
+                                write_cstr_bytes(&mut outfile, null_text);
                             }
                         } else {
                             if col.col_type() == MDB_OLE {
@@ -523,10 +521,10 @@ pub fn run(args: Args) -> i32 {
                             }
                         }
                     }
-                    if !insert_dialect.is_null() {
+                    if insert_dialect.is_some() {
                         outfile.write_all(b");").ok();
                     }
-                    write_cstr(&mut outfile, row_delimiter);
+                    write_cstr_bytes(&mut outfile, row_delimiter);
                 }
             }
         }

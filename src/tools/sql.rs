@@ -10,7 +10,7 @@ use crate::libmdb::fakeglib::*;
 use crate::libmdb::stats::*;
 use crate::mdbtools::*;
 use crate::sql::mdbsql::*;
-use crate::tools::util::{cstr_bytes, cstr_len};
+use crate::tools::util::cstr_bytes;
 
 /// MDB_FULL_VERSION "@PACKAGE@ v@VERSION@"
 const MDB_FULL_VERSION: &str = "mdbtools v1.0.1";
@@ -208,21 +208,18 @@ unsafe fn do_set_cmd(sql: &mut MdbSQL, s: &[u8], options: &mut SqlOutputOptions)
 /// void run_query(FILE *out, MdbSQL *sql, char *mybuf, char *delimiter)
 unsafe fn run_query(
     out: &mut dyn Write,
-    sql: *mut MdbSQL,
+    sql: &mut MdbSQL,
     mybuf: &[u8],
     delimiter: Option<&[u8]>,
     options: &SqlOutputOptions,
 ) {
-    let table: *mut MdbTableDef;
-
     mdb_sql_run_query(sql, mybuf);
-    if mdb_sql_has_error(&*sql) == 0 {
+    if mdb_sql_has_error(sql) == 0 {
         if options.showplan {
-            let Some(cur_table) = (*sql).cur_table.map(std::ptr::NonNull::as_ptr) else {
+            let Some(cur_table) = sql.cur_table.map(std::ptr::NonNull::as_ptr) else {
                 return;
             };
-            table = cur_table;
-            let table_ref: &MdbTableDef = &*table;
+            let table_ref: &MdbTableDef = &*cur_table;
             if let Some(mut node) = table_ref.sarg_tree {
                 mdb_sql_dump_node(node.as_mut(), 0);
             }
@@ -237,12 +234,12 @@ unsafe fn run_query(
         /* If noexec != on, dump results */
         if !options.noexec {
             if options.pretty_print {
-                dump_results_pp(out, &mut *sql, options);
+                dump_results_pp(out, sql, options);
             } else {
                 dump_results(out, sql, delimiter, options);
             }
         }
-        mdb_sql_reset(&mut *sql);
+        mdb_sql_reset(sql);
     }
 }
 
@@ -295,7 +292,7 @@ unsafe fn sql_bound_values<'a>(sql: &'a MdbSQL) -> impl Iterator<Item = &'a [u8]
 /// void dump_results(FILE *out, MdbSQL *sql, char *delimiter)
 unsafe fn dump_results(
     out: &mut dyn Write,
-    sql: *mut MdbSQL,
+    sql: &mut MdbSQL,
     delimiter: Option<&[u8]>,
     options: &SqlOutputOptions,
 ) {
@@ -304,8 +301,8 @@ unsafe fn dump_results(
         Some(d) => d.to_vec(),
         None => b"\t".to_vec(),
     };
-    let columns = sql_columns(&*sql);
-    let Some(cur_table) = (*sql).cur_table.map(std::ptr::NonNull::as_ptr) else {
+    let columns = sql_columns(sql);
+    let Some(cur_table) = sql.cur_table.map(std::ptr::NonNull::as_ptr) else {
         return;
     };
 
@@ -319,8 +316,8 @@ unsafe fn dump_results(
         let _ = out.write_all(b"\n");
         let _ = out.flush();
     }
-    while mdb_sql_fetch_row(&mut *sql, &mut *cur_table) != 0 {
-        for (idx, v) in sql_bound_values(&*sql).enumerate() {
+    while mdb_sql_fetch_row(sql, &mut *cur_table) != 0 {
+        for (idx, v) in sql_bound_values(sql).enumerate() {
             if idx != 0 {
                 let _ = out.write_all(&delim_bytes);
             }
@@ -330,7 +327,7 @@ unsafe fn dump_results(
         let _ = out.flush();
     }
     if options.footers {
-        print_rows_retrieved(out, (*sql).row_count as u64);
+        print_rows_retrieved(out, sql.row_count as u64);
     }
 }
 
@@ -611,7 +608,7 @@ pub fn run(args: Args) -> i32 {
                 line = 0;
                 run_query(
                     out_sink.as_writer(),
-                    sql,
+                    &mut *sql,
                     mybuf.bytes(),
                     delimiter,
                     &options,
@@ -645,7 +642,7 @@ pub fn run(args: Args) -> i32 {
                     line = 0;
                     run_query(
                         out_sink.as_writer(),
-                        sql,
+                        &mut *sql,
                         mybuf.bytes(),
                         delimiter,
                         &options,

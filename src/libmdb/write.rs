@@ -26,19 +26,19 @@ fn is_jet3(mdb: &MdbHandle) -> bool {
     mdb.f.as_ref().unwrap().borrow().jet_version == MDB_VER_JET3 as u32
 }
 
-/// void mdb_put_int16(void *buf, guint32 offset, guint32 value)
+/// void mdb_put_int16(void *buf, u32 offset, u32 value)
 pub fn mdb_put_int16(buf: &mut [u8], offset: u32, value: u32) {
     let o = offset as usize;
     buf[o] = (value & 0xFF) as u8;
     buf[o + 1] = ((value >> 8) & 0xFF) as u8;
 }
 
-/// void _mdb_put_int16(void *buf, guint32 offset, guint32 value)
+/// void _mdb_put_int16(void *buf, u32 offset, u32 value)
 pub fn _mdb_put_int16(buf: &mut [u8], offset: u32, value: u32) {
     mdb_put_int16(buf, offset, value);
 }
 
-/// void mdb_put_int32(void *buf, guint32 offset, guint32 value)
+/// void mdb_put_int32(void *buf, u32 offset, u32 value)
 pub fn mdb_put_int32(buf: &mut [u8], offset: u32, value: u32) {
     let o = offset as usize;
     buf[o] = (value & 0xFF) as u8;
@@ -47,12 +47,12 @@ pub fn mdb_put_int32(buf: &mut [u8], offset: u32, value: u32) {
     buf[o + 3] = ((value >> 24) & 0xFF) as u8;
 }
 
-/// void _mdb_put_int32(void *buf, guint32 offset, guint32 value)
+/// void _mdb_put_int32(void *buf, u32 offset, u32 value)
 pub fn _mdb_put_int32(buf: &mut [u8], offset: u32, value: u32) {
     mdb_put_int32(buf, offset, value);
 }
 
-/// void mdb_put_int32_msb(void *buf, guint32 offset, guint32 value)
+/// void mdb_put_int32_msb(void *buf, u32 offset, u32 value)
 pub fn mdb_put_int32_msb(buf: &mut [u8], offset: u32, value: u32) {
     let o = offset as usize;
     buf[o + 3] = (value & 0xFF) as u8;
@@ -61,7 +61,7 @@ pub fn mdb_put_int32_msb(buf: &mut [u8], offset: u32, value: u32) {
     buf[o] = ((value >> 24) & 0xFF) as u8;
 }
 
-/// void _mdb_put_int32_mdb(void *buf, guint32 offset, guint32 value)
+/// void _mdb_put_int32_mdb(void *buf, u32 offset, u32 value)
 pub fn _mdb_put_int32_mdb(buf: &mut [u8], offset: u32, value: u32) {
     mdb_put_int32_msb(buf, offset, value);
 }
@@ -638,12 +638,12 @@ pub fn mdb_new_data_pg(mdb: &MdbHandle, entry: &MdbCatalogEntry) -> Vec<u8> {
     new_pg
 }
 
-/// int mdb_update_indexes(MdbTableDef *table, int num_fields, MdbField *fields, guint32 pgnum, guint16 rownum)
+/// int mdb_update_indexes(MdbTableDef *table, int num_fields, MdbField *fields, u32 pgnum, u16 rownum)
 pub unsafe fn mdb_update_indexes(
     mdb: &mut MdbHandle,
     table: &mut MdbTableDef,
     num_fields: i32,
-    fields: *mut MdbField,
+    fields: &[MdbField],
     pgnum: u32,
     rownum: u16,
 ) -> i32 {
@@ -683,13 +683,13 @@ pub unsafe fn mdb_init_index_chain(mdb: &mut MdbHandle, table: &mut MdbTableDef,
     1
 }
 
-/// int mdb_update_index(MdbTableDef *table, MdbIndex *idx, unsigned int num_fields, MdbField *fields, guint32 pgnum, guint16 rownum)
+/// int mdb_update_index(MdbTableDef *table, MdbIndex *idx, unsigned int num_fields, MdbField *fields, u32 pgnum, u16 rownum)
 pub unsafe fn mdb_update_index(
     mdb: &mut MdbHandle,
     table: &mut MdbTableDef,
     idx: &mut MdbIndex,
     num_fields: u32,
-    fields: *mut MdbField,
+    fields: &[MdbField],
     pgnum: u32,
     rownum: u16,
 ) -> i32 {
@@ -705,11 +705,11 @@ pub unsafe fn mdb_update_index(
     for i in 0..idx_ref.num_keys {
         for j in 0..num_fields {
             // key_col_num is 1 based, can't remember why though
-            if (*fields.add(j as usize)).colnum == idx_ref.key_col_num[i as usize] as i32 - 1 {
+            if fields[j as usize].colnum == idx_ref.key_col_num[i as usize] as i32 - 1 {
                 /* idx_xref[i] = j; */
                 // Clone, not ptr::read: MdbField now owns heap (MdbValue), so a
                 // bitwise read would double-own the buffer.
-                idx_fields[i as usize] = (*fields.add(j as usize)).clone();
+                idx_fields[i as usize] = fields[j as usize].clone();
             }
         }
     }
@@ -737,7 +737,7 @@ pub unsafe fn mdb_insert_row(
     mdb: &mut MdbHandle,
     table: &mut MdbTableDef,
     num_fields: i32,
-    fields: *mut MdbField,
+    fields: &[MdbField],
 ) -> i32 {
     let new_row_size: i32;
     let mut row_buffer: [u8; 4096] = [0; 4096];
@@ -750,7 +750,7 @@ pub unsafe fn mdb_insert_row(
         eprintln!("File is not open for writing");
         return 0;
     }
-    let fields_slice = std::slice::from_raw_parts(fields, num_fields as usize);
+    let fields_slice = &fields[..num_fields as usize];
     new_row_size = mdb_pack_row(&mut *mdb, table, &mut row_buffer, num_fields as u32, fields_slice);
     if mdb_get_option(MDB_DEBUG_WRITE as u64) != 0 {
         mdb_buffer_dump(&row_buffer, 0, new_row_size as usize);
@@ -782,7 +782,8 @@ pub unsafe fn mdb_insert_row(
     1
 }
 
-/// guint16 mdb_add_row_to_pg(MdbTableDef *table, unsigned char *row_buffer, int new_row_size)
+
+/// u16 mdb_add_row_to_pg(MdbTableDef *table, unsigned char *row_buffer, int new_row_size)
 pub unsafe fn mdb_add_row_to_pg(
     mdb: &mut MdbHandle,
     table: &mut MdbTableDef,
@@ -1091,7 +1092,7 @@ pub unsafe fn mdb_replace_row(
     0
 }
 
-/// static int mdb_add_row_to_leaf_pg(MdbTableDef *table, MdbIndex *idx, MdbIndexPage *ipg, MdbField *idx_fields, guint32 pgnum, guint16 rownum)
+/// static int mdb_add_row_to_leaf_pg(MdbTableDef *table, MdbIndex *idx, MdbIndexPage *ipg, MdbField *idx_fields, u32 pgnum, u16 rownum)
 unsafe fn mdb_add_row_to_leaf_pg(
     mdb: &mut MdbHandle,
     table: &mut MdbTableDef,
@@ -1139,7 +1140,7 @@ unsafe fn mdb_add_row_to_leaf_pg(
             &(*mdb).pg_buf,
             (*ipg).offset + (*ipg).len - 4,
         ) as u32;
-        /* guint32 pg = pg_row >> 8; */
+        /* u32 pg = pg_row >> 8; */
         row = (pg_row & 0xff) as u16;
         /* unsigned char iflag = mdb->pg_buf[ipg->offset]; */
 

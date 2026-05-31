@@ -143,7 +143,7 @@ pub fn run(args: Args) -> i32 {
             /*
              * all the prep work is done, let's add the row
              */
-            mdb_insert_row(&mut *table_owner.as_raw_handle(), &mut *table, num_fields, row_fields.as_mut_ptr());
+            mdb_insert_row(&mut *table_owner.as_raw_handle(), &mut *table, num_fields, row_fields.as_slice());
         }
 
         drop(in_reader);
@@ -176,8 +176,8 @@ impl ImportRow {
         }
     }
 
-    fn as_mut_ptr(&mut self) -> *mut MdbField {
-        self.fields.as_mut_ptr()
+    fn as_slice(&self) -> &[MdbField] {
+        &self.fields
     }
 
     fn field_mut(&mut self, idx: usize) -> &mut MdbField {

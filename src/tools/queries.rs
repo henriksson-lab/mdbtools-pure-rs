@@ -3,13 +3,11 @@
 //! Lists the queries stored in a database, or dumps the SQL for a named query.
 
 use std::ffi::CString;
-use std::os::raw::c_char;
 
 use crate::libmdb::data::*;
-use crate::libmdb::fakeglib::*;
 use crate::mdbtools::*;
 use crate::safe::{Catalog, Db};
-use crate::tools::util::{cstr_append, cstr_bytes, cstr_copy, RawBuffer};
+use crate::tools::util::{cstr_append, cstr_copy, RawBuffer};
 
 const QUERY_BIND_SIZE: usize = 200000;
 
@@ -131,11 +129,6 @@ pub fn run(args: Args) -> i32 {
 
         let mut fields = QueryFields::new(bind_size);
         let mut sql = SqlParts::new(bind_size);
-        let attribute = fields.attribute.as_mut_c_char();
-        let expression = fields.expression.as_mut_c_char();
-        let flag = fields.flag.as_mut_c_char();
-        let name1 = fields.name1.as_mut_c_char();
-        let objectid = fields.objectid.as_mut_c_char();
         let mut flagint: i32;
 
         // The original counts argc (program name + positionals). With clap the
@@ -233,15 +226,15 @@ pub fn run(args: Args) -> i32 {
             mdb_rewind_table(&mut *table);
 
             while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
-                if query_id.as_slice() == c_str_bytes(objectid) {
-                    flagint = catoi(cstr_bytes(flag));
+                if query_id.as_slice() == fields.objectid.cstr_slice() {
+                    flagint = catoi(fields.flag.cstr_slice());
                     //we have a row for our query
-                    match catoi(cstr_bytes(attribute)) {
+                    match catoi(fields.attribute.cstr_slice()) {
                         3 => {
                             // predicate
                             if flagint & 0x30 != 0 {
                                 cstr_copy(sql.predicate.as_mut_bytes(), b" TOP ");
-                                cstr_append(sql.predicate.as_mut_bytes(), cstr_bytes(name1));
+                                cstr_append(sql.predicate.as_mut_bytes(), fields.name1.cstr_slice());
                                 if flagint & 0x20 != 0 {
                                     cstr_append(sql.predicate.as_mut_bytes(), b" PERCENT");
                                 }
@@ -257,17 +250,16 @@ pub fn run(args: Args) -> i32 {
                                 cstr_append(sql.tables.as_mut_bytes(), b",");
                             }
                             cstr_append(sql.tables.as_mut_bytes(), b"[");
-                            cstr_append(sql.tables.as_mut_bytes(), cstr_bytes(name1));
+                            cstr_append(sql.tables.as_mut_bytes(), fields.name1.cstr_slice());
                             cstr_append(sql.tables.as_mut_bytes(), b"]");
                         }
                         6 => {
                             // column name
-                            let expr_bytes = cstr_bytes(expression);
                             if sql.columns.is_empty_cstr() {
-                                cstr_copy(sql.columns.as_mut_bytes(), expr_bytes);
+                                cstr_copy(sql.columns.as_mut_bytes(), fields.expression.cstr_slice());
                             } else {
                                 cstr_append(sql.columns.as_mut_bytes(), b",");
-                                cstr_append(sql.columns.as_mut_bytes(), expr_bytes);
+                                cstr_append(sql.columns.as_mut_bytes(), fields.expression.cstr_slice());
                             }
                         }
                         7 => {
@@ -275,14 +267,14 @@ pub fn run(args: Args) -> i32 {
                         }
                         8 => {
                             // where clause
-                            cstr_copy(sql.where_clause.as_mut_bytes(), cstr_bytes(expression));
+                            cstr_copy(sql.where_clause.as_mut_bytes(), fields.expression.cstr_slice());
                         }
                         11 => {
                             // sorting
                             if sql.sorting.is_empty_cstr() {
                                 cstr_copy(sql.sorting.as_mut_bytes(), b"ORDER BY ");
-                                cstr_append(sql.sorting.as_mut_bytes(), cstr_bytes(expression));
-                                if c_str_bytes(name1) == b"D" {
+                                cstr_append(sql.sorting.as_mut_bytes(), fields.expression.cstr_slice());
+                                if fields.name1.cstr_slice() == b"D" {
                                     cstr_append(sql.sorting.as_mut_bytes(), b" DESCENDING");
                                 }
                             }

@@ -169,7 +169,7 @@ fn test_int_leaf_all_ops() {
         assert_eq!(mdb_test_int(&mut n, 9), 1, "9 <= 10");
         assert_eq!(mdb_test_int(&mut n, 11), 0, "11 !<= 10");
 
-        // val_type DOUBLE path: node.value.d is truncated to gint32 for compare
+        // val_type DOUBLE path: node.value.d is truncated to i32 for compare
         let mut nd: MdbSargNode = MdbSargNode::default();
         nd.op = MDB_EQUAL;
         nd.value = MdbValue::Double(42.0);

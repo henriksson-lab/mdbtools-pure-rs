@@ -916,8 +916,8 @@ fn to_lower_case(s: &[u8]) -> Vec<u8> {
 }
 
 /// Apply the active backend's case-normalisation to `s`, returning the result.
-pub unsafe fn mdb_normalise_and_replace(mdb: &mut MdbHandle, s: Vec<u8>) -> Vec<u8> {
-    let normalise_case = (*(*mdb).default_backend_ptr()).normalise_case.unwrap();
+pub fn mdb_normalise_and_replace(mdb: &mut MdbHandle, s: Vec<u8>) -> Vec<u8> {
+    let normalise_case = mdb.default_backend().unwrap().normalise_case.unwrap();
     normalise_case(&s)
 }
 
@@ -993,12 +993,12 @@ fn quote_with_squotes(value: &[u8]) -> Vec<u8> {
 /// Returns `None` (was a NULL `*const MdbBackendType`) when the column has no
 /// backend type. The borrow is tied to `mdb`, into whose backend tables the
 /// result points.
-pub unsafe fn mdb_get_colbacktype<'a>(
+pub fn mdb_get_colbacktype<'a>(
     mdb: &'a MdbHandle,
     col: &MdbColumn,
 ) -> Option<&'a MdbBackendType> {
     let c = &*col;
-    let backend = &*mdb.default_backend_ptr();
+    let backend = mdb.default_backend()?;
     let col_type = c.col_type;
     if col_type > MDB_NUMERIC {
         return None;
@@ -1027,7 +1027,7 @@ pub unsafe fn mdb_get_colbacktype<'a>(
 /// Returns the backend type name as bytes (without a trailing NUL). For an
 /// unrecognised type the C original formatted `"Unknown_%04x"`; an empty Vec
 /// is returned only in the (defensive) case of a typed entry with no name.
-pub unsafe fn mdb_get_colbacktype_string(mdb: &MdbHandle, col: &MdbColumn) -> Vec<u8> {
+pub fn mdb_get_colbacktype_string(mdb: &MdbHandle, col: &MdbColumn) -> Vec<u8> {
     let type_ = match mdb_get_colbacktype(mdb, col) {
         Some(t) => t,
         None => {
@@ -1046,7 +1046,7 @@ pub unsafe fn mdb_get_colbacktype_string(mdb: &MdbHandle, col: &MdbColumn) -> Ve
 }
 
 /// int mdb_colbacktype_takes_length(const MdbColumn *col)
-pub unsafe fn mdb_colbacktype_takes_length(mdb: &MdbHandle, col: &MdbColumn) -> i32 {
+pub fn mdb_colbacktype_takes_length(mdb: &MdbHandle, col: &MdbColumn) -> i32 {
     let type_ = match mdb_get_colbacktype(mdb, col) {
         Some(t) => t,
         None => return 0,
@@ -1057,7 +1057,7 @@ pub unsafe fn mdb_colbacktype_takes_length(mdb: &MdbHandle, col: &MdbColumn) -> 
 }
 
 /// static int mdb_colbacktype_takes_length_in_characters(const MdbColumn *col)
-unsafe fn mdb_colbacktype_takes_length_in_characters(mdb: &MdbHandle, col: &MdbColumn) -> i32 {
+fn mdb_colbacktype_takes_length_in_characters(mdb: &MdbHandle, col: &MdbColumn) -> i32 {
     let type_ = match mdb_get_colbacktype(mdb, col) {
         Some(t) => t,
         None => return 0,
@@ -1407,7 +1407,7 @@ unsafe fn mdb_print_pk_if_sqlite(mdb: &mut MdbHandle, outfile: &mut dyn Write, t
     }
 
     let t = &*table;
-    let quote_schema_name = (*(*mdb).default_backend_ptr()).quote_schema_name.unwrap();
+    let quote_schema_name = mdb.default_backend().unwrap().quote_schema_name.unwrap();
     for i in 0..t.num_idxs {
         let idx = mdb_index(&t.indices, i as usize);
         let idx_ref = &*idx;
@@ -1463,8 +1463,9 @@ unsafe fn mdb_print_indexes(
 
     let _ = writeln!(outfile, "-- CREATE INDEXES ...");
 
-    let quote_schema_name = (*(*mdb).default_backend_ptr()).quote_schema_name.unwrap();
-    let normalise_case = (*(*mdb).default_backend_ptr()).normalise_case.unwrap();
+    let be = mdb.default_backend().unwrap();
+    let quote_schema_name = be.quote_schema_name.unwrap();
+    let normalise_case = be.normalise_case.unwrap();
     let ns: Option<&[u8]> = dbnamespace;
     // Re-derive via a raw pointer so this read-only view doesn't hold a borrow
     // of `table` across the `&mut`-taking calls below (e.g. mdb_get_index_name).
@@ -1650,7 +1651,7 @@ unsafe fn mdb_get_relationships(
         }
     }
 
-    let quote_schema_name = (*(*mdb).default_backend_ptr()).quote_schema_name.unwrap();
+    let quote_schema_name = mdb.default_backend().unwrap().quote_schema_name.unwrap();
     let ns: Option<&[u8]> = dbnamespace;
     let quoted_table_1: Vec<u8> = quote_schema_name(ns, c_str_bytes(colval(1)));
     let quoted_table_2: Vec<u8> = quote_schema_name(ns, c_str_bytes(colval(3)));
@@ -1812,7 +1813,7 @@ unsafe fn mdb_get_relationships(
     text
 }
 
-/// static void generate_table_schema(FILE *outfile, MdbCatalogEntry *entry, char *dbnamespace, guint32 export_options)
+/// static void generate_table_schema(FILE *outfile, MdbCatalogEntry *entry, char *dbnamespace, u32 export_options)
 unsafe fn generate_table_schema(
     mdb: &mut MdbHandle,
     outfile: &mut dyn Write,
@@ -1821,31 +1822,34 @@ unsafe fn generate_table_schema(
     export_options: u32,
 ) {
     let entry_ref = &*(entry as *const MdbCatalogEntry);
-    let mut col: *mut MdbColumn;
     let mut quoted_name: Vec<u8>;
-    let backend_ptr: *const MdbBackend = (*mdb).default_backend_ptr();
+    // Copy the (Copy) backend fields we need into locals up front, releasing
+    // the `&MdbBackend` borrow so the `&mut *mdb` helpers below can run.
+    let backend = mdb.default_backend().unwrap();
+    let quote_schema_name = backend.quote_schema_name.unwrap();
+    let drop_statement = backend.drop_statement;
+    let create_table_statement = backend.create_table_statement;
+    let per_column_comment_statement = backend.per_column_comment_statement;
+    let short_now = backend.short_now;
+    let long_now = backend.long_now;
+    let constaint_not_empty_statement = backend.constaint_not_empty_statement;
+    let column_comment_statement = backend.column_comment_statement;
+    let per_table_comment_statement = backend.per_table_comment_statement;
+    let table_comment_statement = backend.table_comment_statement;
     let ns: Option<&[u8]> = dbnamespace;
 
     let quoted_table_name: Vec<u8> = mdb_normalise_and_replace(
         &mut *mdb,
-        ((*backend_ptr).quote_schema_name.unwrap())(ns, entry_ref.name().to_bytes()),
+        quote_schema_name(ns, entry_ref.name().to_bytes()),
     );
 
     /* drop the table if it exists */
     if export_options & MDB_SHEXP_DROPTABLE as u32 != 0 {
-        write_cprintf_args(
-            outfile,
-            (*backend_ptr).drop_statement,
-            &[&quoted_table_name],
-        );
+        write_cprintf_args(outfile, drop_statement, &[&quoted_table_name]);
     }
 
     /* create the table */
-    write_cprintf_args(
-        outfile,
-        (*backend_ptr).create_table_statement,
-        &[&quoted_table_name],
-    );
+    write_cprintf_args(outfile, create_table_statement, &[&quoted_table_name]);
     let _ = write!(outfile, " (\n");
 
     let Some(table) = mdb_read_table(&mut *mdb, entry) else {
@@ -1862,42 +1866,37 @@ unsafe fn generate_table_schema(
     let columns = &(*table).columns;
     /* loop over the columns, dumping the names and types */
     for i in 0..num_cols {
-        col = mdb_column(columns, i as usize);
-        let c = &*col;
+        let c: &MdbColumn = &columns[i as usize];
 
         quoted_name = mdb_normalise_and_replace(
             &mut *mdb,
-            ((*backend_ptr).quote_schema_name.unwrap())(None, c.name().to_bytes()),
+            quote_schema_name(None, c.name().to_bytes()),
         );
         let qn = String::from_utf8_lossy(&quoted_name);
-        let tp = mdb_get_colbacktype_string(&*mdb, &*col);
+        let tp = mdb_get_colbacktype_string(&*mdb, c);
         let tp_s = String::from_utf8_lossy(&tp);
         let _ = write!(outfile, "\t{}\t\t\t{}", qn, tp_s);
 
-        if mdb_colbacktype_takes_length(&*mdb, &*col) != 0 {
+        if mdb_colbacktype_takes_length(&*mdb, c) != 0 {
             /* more portable version from DW patch */
             if c.col_size == 0 {
                 let _ = write!(outfile, " (255)");
             } else if c.col_scale != 0 {
                 let _ = write!(outfile, " ({}, {})", c.col_scale, c.col_prec);
-            } else if is_jet3(&*mdb) == 0 && mdb_colbacktype_takes_length_in_characters(&*mdb, &*col) != 0 {
+            } else if is_jet3(&*mdb) == 0 && mdb_colbacktype_takes_length_in_characters(&*mdb, c) != 0 {
                 let _ = write!(outfile, " ({})", c.col_size / 2);
             } else {
                 let _ = write!(outfile, " ({})", c.col_size);
             }
         }
 
-        if (*backend_ptr).per_column_comment_statement.is_some()
+        if per_column_comment_statement.is_some()
             && export_options & MDB_SHEXP_COMMENTS as u32 != 0
         {
-            if let Some(pv) = mdb_col_get_prop(&*col, b"Description") {
+            if let Some(pv) = mdb_col_get_prop(c, b"Description") {
                 let comment = quote_with_squotes(&pv);
                 let _ = write!(outfile, " ");
-                write_cprintf_args(
-                    outfile,
-                    (*backend_ptr).per_column_comment_statement,
-                    &[&comment],
-                );
+                write_cprintf_args(outfile, per_column_comment_statement, &[&comment]);
             }
         }
 
@@ -1906,7 +1905,7 @@ unsafe fn generate_table_schema(
                 /* access booleans are never null */
                 let _ = write!(outfile, " NOT NULL");
             } else {
-                if let Some(not_null) = mdb_col_get_prop(&*col, b"Required") {
+                if let Some(not_null) = mdb_col_get_prop(c, b"Required") {
                     if not_null.first() == Some(&b'y') {
                         let _ = write!(outfile, " NOT NULL");
                     }
@@ -1916,7 +1915,7 @@ unsafe fn generate_table_schema(
 
         if export_options & MDB_SHEXP_DEFVALUES as u32 != 0 {
             let mut done = 0;
-            if let Some(defval) = mdb_col_get_prop(&*col, b"DefaultValue") {
+            if let Some(defval) = mdb_col_get_prop(c, b"DefaultValue") {
                 let _ = write!(outfile, " DEFAULT ");
                 /* ugly hack to detect the type */
                 if defval.len() >= 2 && defval.first() == Some(&b'"') && defval.last() == Some(&b'"')
@@ -1929,10 +1928,10 @@ unsafe fn generate_table_schema(
                 } else if defval == b"No" {
                     let _ = write!(outfile, "FALSE");
                 } else if g_ascii_str_eq_ignore_case(&defval, b"date()") {
-                    let now = if mdb_col_is_shortdate(&*col) != 0 {
-                        (*backend_ptr).short_now
+                    let now = if mdb_col_is_shortdate(c) != 0 {
+                        short_now
                     } else {
-                        (*backend_ptr).long_now
+                        long_now
                     };
                     if let Some(now) = now {
                         write_cstr(outfile, now);
@@ -1960,52 +1959,47 @@ unsafe fn generate_table_schema(
     }
 
     let _ = write!(outfile, ")");
-    if (*backend_ptr).per_table_comment_statement.is_some()
+    if per_table_comment_statement.is_some()
         && export_options & MDB_SHEXP_COMMENTS as u32 != 0
     {
         if let Some(pv) = mdb_table_get_prop(&*table, b"Description") {
             let comment = quote_with_squotes(&pv);
             let _ = write!(outfile, " ");
-            write_cprintf_args(
-                outfile,
-                (*backend_ptr).per_table_comment_statement,
-                &[&comment],
-            );
+            write_cprintf_args(outfile, per_table_comment_statement, &[&comment]);
         }
     }
     let _ = write!(outfile, ";\n");
 
     /* Add the constraints on columns */
     for i in 0..num_cols {
-        col = mdb_column(columns, i as usize);
-        let c = &*col;
+        let c: &MdbColumn = &columns[i as usize];
         if c.props.is_none() {
             continue;
         }
 
         quoted_name = mdb_normalise_and_replace(
             &mut *mdb,
-            ((*backend_ptr).quote_schema_name.unwrap())(None, c.name().to_bytes()),
+            quote_schema_name(None, c.name().to_bytes()),
         );
 
         if export_options & MDB_SHEXP_CST_NOTEMPTY as u32 != 0 {
-            if mdb_col_get_prop(&*col, b"AllowZeroLength").is_some_and(|pv| pv.first() == Some(&b'n')) {
+            if mdb_col_get_prop(c, b"AllowZeroLength").is_some_and(|pv| pv.first() == Some(&b'n')) {
                 write_cprintf_args(
                     outfile,
-                    (*backend_ptr).constaint_not_empty_statement,
+                    constaint_not_empty_statement,
                     &[&quoted_table_name, &quoted_name],
                 );
             }
         }
 
-        if (*backend_ptr).column_comment_statement.is_some()
+        if column_comment_statement.is_some()
             && export_options & MDB_SHEXP_COMMENTS as u32 != 0
         {
-            if let Some(pv) = mdb_col_get_prop(&*col, b"Description") {
+            if let Some(pv) = mdb_col_get_prop(c, b"Description") {
                 let comment = quote_with_squotes(&pv);
                 write_cprintf_args(
                     outfile,
-                    (*backend_ptr).column_comment_statement,
+                    column_comment_statement,
                     &[&quoted_table_name, &quoted_name, &comment],
                 );
             }
@@ -2013,14 +2007,14 @@ unsafe fn generate_table_schema(
     }
 
     /* Add the constraints on table */
-    if (*backend_ptr).table_comment_statement.is_some()
+    if table_comment_statement.is_some()
         && export_options & MDB_SHEXP_COMMENTS as u32 != 0
     {
         if let Some(prop_value) = mdb_table_get_prop(&*table, b"Description") {
             let comment = quote_with_squotes(&prop_value);
             write_cprintf_args(
                 outfile,
-                (*backend_ptr).table_comment_statement,
+                table_comment_statement,
                 &[&quoted_table_name, &comment],
             );
         }
@@ -2035,7 +2029,7 @@ unsafe fn generate_table_schema(
     mdb_free_tabledef(table);
 }
 
-/// int mdb_print_schema(MdbHandle *mdb, FILE *outfile, char *tabname, char *dbnamespace, guint32 export_options)
+/// int mdb_print_schema(MdbHandle *mdb, FILE *outfile, char *tabname, char *dbnamespace, u32 export_options)
 pub unsafe fn mdb_print_schema(
     mdb: &mut MdbHandle,
     outfile: &mut dyn Write,
@@ -2047,10 +2041,13 @@ pub unsafe fn mdb_print_schema(
     let mut success = tabname.is_none() as i32;
     let ns = dbnamespace;
     let tab = tabname;
-    let backend_ptr: *const MdbBackend = (*mdb).default_backend_ptr();
+    // Copy the (Copy) backend fields we need before the `&mut *mdb` calls.
+    let backend = mdb.default_backend().unwrap();
+    let capabilities = backend.capabilities;
+    let charset_statement = backend.charset_statement;
 
     /* clear unsupported options */
-    export_options &= (*backend_ptr).capabilities;
+    export_options &= capabilities;
 
     /* Print out a little message to show that this came from mdb-tools.
     I like to know how something is generated. DW */
@@ -2066,11 +2063,7 @@ pub unsafe fn mdb_print_schema(
 
     let charset = mdb_target_charset(mdb);
     if !charset.is_empty() {
-        write_cprintf_args(
-            outfile,
-            (*backend_ptr).charset_statement,
-            &[charset],
-        );
+        write_cprintf_args(outfile, charset_statement, &[charset]);
         let _ = outfile.write_all(b"\n");
     }
 
