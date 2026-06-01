@@ -96,7 +96,7 @@ pub fn run(args: Args) -> i32 {
 
         let mut found = 0;
         while mdb_fetch_row(mdb, table) != 0 {
-            if name.cstr_slice() == object_name {
+            if name.cstr_slice(table) == object_name {
                 found = 1;
                 break;
             }

@@ -54,10 +54,8 @@ unsafe fn put_bytes(mdb: *mut MdbHandle, start: usize, bytes: &[u8]) {
 #[test]
 fn test_money_known_values() {
     unsafe {
-        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed")
-            .as_ptr();
-        assert!(!mdb.is_null());
+        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed");
 
         // (scaled-by-10000 i64 value, expected exact string)
         // The currency is stored as an 8-byte little-endian signed integer
@@ -80,7 +78,7 @@ fn test_money_known_values() {
         let start = 16usize; // arbitrary in-page offset
         for &(val, expected) in cases {
             let raw = val.to_le_bytes();
-            put_bytes(mdb, start, &raw);
+            put_bytes(&mut *mdb, start, &raw);
             let got =
                 String::from_utf8_lossy(&mdb_money_to_string(&*mdb, start as c_int)).into_owned();
             eprintln!("money {val} -> {got:?} (expected {expected:?})");
@@ -118,10 +116,8 @@ fn numeric_layout(magnitude: u128, neg: bool) -> [u8; 17] {
 #[test]
 fn test_numeric_known_values() {
     unsafe {
-        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed")
-            .as_ptr();
-        assert!(!mdb.is_null());
+        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed");
 
         // (magnitude, neg, scale (unused by impl), prec, expected)
         // prec is the number of fraction digits. The '.' is inserted before
@@ -142,7 +138,7 @@ fn test_numeric_known_values() {
         let start = 24usize;
         for &(mag, neg, scale, prec, expected) in cases {
             let raw = numeric_layout(mag, neg);
-            put_bytes(mdb, start, &raw);
+            put_bytes(&mut *mdb, start, &raw);
             let got =
                 String::from_utf8_lossy(&mdb_numeric_to_string(&*mdb, start as c_int, scale, prec))
                     .into_owned();
@@ -161,13 +157,11 @@ fn test_numeric_known_values() {
 // 3. Real-data cross-check against Northwind currency columns
 // ---------------------------------------------------------------------------
 
-unsafe fn open_table(mdb: *mut MdbHandle, name: &str) -> *mut MdbTableDef {
+unsafe fn open_table(mdb: *mut MdbHandle, name: &str) -> Box<MdbTableDef> {
     let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
     let tname = CString::new(name).unwrap();
-    let table = mdb_read_table_by_name(&mut *(mdb), tname.to_bytes(), MDB_TABLE)
-        .expect("table not found")
-        .as_ptr();
-    assert!(!table.is_null(), "table `{name}` not found");
+    let mut table = mdb_read_table_by_name(&mut *(mdb), tname.to_bytes(), MDB_TABLE)
+        .expect("table not found");
     assert!(
         mdb_read_columns(&mut *mdb, &mut *table),
         "columns for `{name}` not read"
@@ -207,23 +201,23 @@ unsafe fn check_money_column(
     col_name: &str,
     expect_first: Option<&str>,
 ) {
-    let table = open_table(mdb, table_name);
-    let ci = col_index(table, col_name).unwrap_or_else(|| panic!("{col_name} column"));
+    let mut table = open_table(mdb, table_name);
+    let ci = col_index(&mut *table, col_name).unwrap_or_else(|| panic!("{col_name} column"));
     assert_eq!(
-        (*col_at(table, ci)).col_type,
+        (*col_at(&mut *table, ci)).col_type,
         MDB_MONEY,
         "{table_name}.{col_name} should be MDB_MONEY"
     );
 
     mdb_rewind_table(&mut *table);
-    bind_all(table);
+    bind_all(&mut *table);
 
     // Collect the bound strings first. We must NOT write into pg_buf while the
     // fetch loop is live, since mdb_fetch_row reads/cracks rows straight out of
     // pg_buf and corrupting it derails the row parser.
     let mut values: Vec<String> = Vec::new();
     while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
-        let s = cstr(mdb_col_bound_ptr(&*col_at(table, ci)));
+        let s = cstr(mdb_col_bound_ptr(&*col_at(&mut *table, ci)));
         if s.is_empty() {
             continue;
         }
@@ -290,12 +284,10 @@ unsafe fn check_money_column(
 #[test]
 fn test_real_currency_products_unitprice() {
     unsafe {
-        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed")
-            .as_ptr();
-        assert!(!mdb.is_null());
+        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed");
         // Northwind Products row 1 (Chai) has UnitPrice 18.0000.
-        check_money_column(mdb, "Products", "UnitPrice", Some("18.0000"));
+        check_money_column(&mut *mdb, "Products", "UnitPrice", Some("18.0000"));
         mdb_close(mdb);
     }
 }
@@ -303,12 +295,10 @@ fn test_real_currency_products_unitprice() {
 #[test]
 fn test_real_currency_orders_freight() {
     unsafe {
-        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed")
-            .as_ptr();
-        assert!(!mdb.is_null());
+        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed");
         // Don't pin the exact first Freight value; just enforce format + round-trip.
-        check_money_column(mdb, "Orders", "Freight", None);
+        check_money_column(&mut *mdb, "Orders", "Freight", None);
         mdb_close(mdb);
     }
 }

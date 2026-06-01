@@ -75,17 +75,13 @@ unsafe fn open_table(
     path: &PathBuf,
     flags: MdbFileFlags,
     tname: &str,
-) -> (*mut MdbHandle, *mut MdbTableDef) {
-    let mdb = mdb_open(cstr_path(path).to_bytes(), flags)
-        .expect("mdb_open failed")
-        .as_ptr();
-    assert!(!mdb.is_null(), "mdb_open({:?}) returned NULL", path);
+) -> (Box<MdbHandle>, Box<MdbTableDef>) {
+    let mut mdb = mdb_open(cstr_path(path).to_bytes(), flags)
+        .expect("mdb_open failed");
     let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
     let tn = cstr(tname);
-    let table = mdb_read_table_by_name(&mut *(mdb), tn.to_bytes(), MDB_TABLE)
-        .expect("table not found")
-        .as_ptr();
-    assert!(!table.is_null(), "mdb_read_table_by_name({tname}) NULL");
+    let mut table = mdb_read_table_by_name(&mut *(mdb), tn.to_bytes(), MDB_TABLE)
+        .expect("table not found");
     let _ = mdb_read_columns(&mut *mdb, &mut *table);
     let _ = mdb_read_indices(&mut *mdb, &mut *table);
     (mdb, table)
@@ -97,7 +93,7 @@ unsafe fn open_table(
 fn test_crack_row_roundtrip_real_rows() {
     unsafe {
         let copy = make_writable_copy("crack");
-        let (mdb, table) = open_table(&copy, MdbFileFlags::MDB_WRITABLE, "Customers");
+        let (mut mdb, mut table) = open_table(&copy, MdbFileFlags::MDB_WRITABLE, "Customers");
         let ncols = (*table).num_cols as usize;
         assert!(ncols > 0);
 
@@ -170,7 +166,7 @@ fn test_crack_row_roundtrip_real_rows() {
 fn test_pack_then_crack_roundtrip() {
     unsafe {
         let copy = make_writable_copy("pack");
-        let (mdb, table) = open_table(&copy, MdbFileFlags::MDB_WRITABLE, "Customers");
+        let (mut mdb, mut table) = open_table(&copy, MdbFileFlags::MDB_WRITABLE, "Customers");
         let ncols = (*table).num_cols as usize;
 
         mdb_rewind_table(&mut *table);
@@ -257,7 +253,7 @@ fn test_pack_then_crack_roundtrip() {
 fn test_pg_get_freespace() {
     unsafe {
         let copy = make_writable_copy("free");
-        let (mdb, table) = open_table(&copy, MdbFileFlags::MDB_WRITABLE, "Customers");
+        let (mut mdb, mut table) = open_table(&copy, MdbFileFlags::MDB_WRITABLE, "Customers");
 
         mdb_rewind_table(&mut *table);
         assert!(mdb_fetch_row(&mut *mdb, &mut *table) != 0, "no rows fetched");
@@ -275,7 +271,7 @@ fn test_pg_get_freespace() {
 
 /// Helper: read the ContactName of the first Customers row (read-only open).
 unsafe fn read_first_contactname(path: &PathBuf) -> String {
-    let (mdb, table) = open_table(path, MdbFileFlags::MDB_NOFLAGS, "Customers");
+    let (mut mdb, mut table) = open_table(path, MdbFileFlags::MDB_NOFLAGS, "Customers");
     let ncols = (*table).num_cols as usize;
     let cols = &(*table).columns;
     let mut ci_idx = 0usize;
@@ -324,7 +320,7 @@ fn test_replace_row_persists() {
         assert_ne!(new_value, original_value);
 
         {
-            let (mdb, table) = open_table(&copy, MdbFileFlags::MDB_WRITABLE, "Customers");
+            let (mut mdb, mut table) = open_table(&copy, MdbFileFlags::MDB_WRITABLE, "Customers");
             let ncols = (*table).num_cols as usize;
             let cols = &(*table).columns;
             let mut ci_idx = usize::MAX;
@@ -401,7 +397,7 @@ fn test_update_row_guard_does_not_corrupt() {
         let original_value = read_first_contactname(&copy);
 
         {
-            let (mdb, table) = open_table(&copy, MdbFileFlags::MDB_WRITABLE, "Customers");
+            let (mut mdb, mut table) = open_table(&copy, MdbFileFlags::MDB_WRITABLE, "Customers");
             let colnum = mdb_bind_column_by_name(&mut *table, b"ContactName", 256);
             assert!(colnum > 0, "bind ContactName failed");
             let col = mdb_column(&(*table).columns, (colnum - 1) as usize);

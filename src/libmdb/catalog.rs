@@ -128,7 +128,7 @@ pub fn mdb_catalog_entry_ref(cat: &[MdbCatalogEntry], i: usize) -> &MdbCatalogEn
 
 /// Read catalog entries for `objtype` into `mdb.catalog`.
 pub fn mdb_read_catalog(mdb: &mut MdbHandle, objtype: i32) -> bool {
-    let mut table: Option<NonNull<MdbTableDef>> = None;
+    let mut table: Option<Box<MdbTableDef>> = None;
     let mut msysobj = MdbCatalogEntry::default();
 
     if !mdb.catalog.is_empty() {
@@ -164,11 +164,10 @@ pub fn mdb_read_catalog(mdb: &mut MdbHandle, objtype: i32) -> bool {
             mdb_free_catalog(mdb);
             break 'cleanup;
         };
-        // SAFETY: `mdb_read_table` returns a fresh `Box::into_raw` allocation;
-        // re-own it as a `Box` for safe-reference access in the body. The
-        // `table = None` clears the cleanup ownership so it isn't double-freed.
+        // Move the read table into `table_box`; clearing `table` to `None`
+        // ensures the cleanup path below doesn't try to free it again.
         table = None;
-        let mut table_box = unsafe { Box::from_raw(table_ptr.as_ptr()) };
+        let mut table_box = table_ptr;
 
         if !mdb_read_columns(&mut *mdb, &mut table_box) {
             let n = msysobj.name_str();
@@ -253,9 +252,9 @@ pub fn mdb_read_catalog(mdb: &mut MdbHandle, objtype: i32) -> bool {
         break 'cleanup;
     }
 
-    // cleanup: only reached when `table` allocation was never re-owned as a Box.
+    // cleanup: only reached when the read table was never moved into `table_box`.
     if let Some(table) = table {
-        unsafe { mdb_free_tabledef(table.as_ptr()); }
+        mdb_free_tabledef(table);
     }
 
     true

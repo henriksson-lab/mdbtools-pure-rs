@@ -195,21 +195,17 @@ unsafe fn find_col(table: *mut MdbTableDef, name: &str) -> *mut MdbColumn {
 #[test]
 fn test_sarg_filter_country_germany() {
     unsafe {
-        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed")
-            .as_ptr();
-        assert!(!mdb.is_null());
+        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed");
         let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
 
         let tname = CString::new("Customers").unwrap();
-        let table = mdb_read_table_by_name(&mut *mdb, tname.to_bytes(), MDB_TABLE)
-            .expect("table not found")
-            .as_ptr();
-        assert!(!table.is_null());
+        let mut table = mdb_read_table_by_name(&mut *mdb, tname.to_bytes(), MDB_TABLE)
+            .expect("table not found");
         let _ = mdb_read_columns(&mut *mdb, &mut *table);
         let ncols = (*table).num_cols as usize;
 
-        let country = find_col(table, "Country");
+        let country = find_col(&mut *table, "Country");
         assert!(!country.is_null(), "Country column not found");
         assert_eq!((*country).col_type, MDB_TEXT, "Country should be text");
 
@@ -283,17 +279,13 @@ fn test_sarg_filter_country_germany() {
 #[test]
 fn test_money_unitprice_stringifies() {
     unsafe {
-        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed")
-            .as_ptr();
-        assert!(!mdb.is_null());
+        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed");
         let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
 
         let tname = CString::new("Products").unwrap();
-        let table = mdb_read_table_by_name(&mut *mdb, tname.to_bytes(), MDB_TABLE)
-            .expect("table not found")
-            .as_ptr();
-        assert!(!table.is_null());
+        let mut table = mdb_read_table_by_name(&mut *mdb, tname.to_bytes(), MDB_TABLE)
+            .expect("table not found");
         let _ = mdb_read_columns(&mut *mdb, &mut *table);
         let ncols = (*table).num_cols as usize;
 

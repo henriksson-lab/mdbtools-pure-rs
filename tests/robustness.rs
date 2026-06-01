@@ -40,16 +40,14 @@ unsafe fn cstr(p: *const c_char) -> String {
 /// Open Customers (catalog populated as a side effect) and read its columns.
 /// Returns (mdb, table). Caller must `mdb_close(mdb)`.
 unsafe fn open_customers() -> (*mut MdbHandle, *mut MdbTableDef) {
-    let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-        .expect("mdb_open failed")
-        .as_ptr();
-    assert!(!mdb.is_null(), "mdb_open(nwind.mdb) returned NULL");
+    let mdb = Box::into_raw(
+        mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed"),
+    );
     let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
     let tname = CString::new("Customers").unwrap();
-    let table = mdb_read_table_by_name(&mut *(mdb), tname.to_bytes(), MDB_TABLE)
-        .expect("table not found")
-        .as_ptr();
-    assert!(!table.is_null(), "mdb_read_table_by_name(Customers) NULL");
+    let table = Box::into_raw(
+        mdb_read_table_by_name(&mut *(mdb), tname.to_bytes(), MDB_TABLE).expect("table not found"),
+    );
     assert!(
         mdb_read_columns(&mut *mdb, &mut *table),
         "mdb_read_columns(Customers) NULL"
@@ -128,7 +126,7 @@ fn test_open_garbage_and_short_files() {
 /// 3. `mdb_open_buffer` with tiny/garbage buffers -> NULL or graceful, no crash.
 #[test]
 fn test_open_buffer_garbage() {
-    unsafe {
+    {
         // (a) tiny buffer (1 byte, non-zero first byte)
         let mut tiny = vec![0xAAu8];
         let mdb_t = mdb_open_buffer(
@@ -154,7 +152,6 @@ fn test_open_buffer_garbage() {
         // all-zeros buffer is indistinguishable from an empty Jet3 header. The
         // robustness guarantee that holds is "no crash, and clean close".
         if let Some(mdb_e) = mdb_e {
-            let mdb_e = mdb_e.as_ptr();
             eprintln!("zero-len buffer -> non-NULL handle (all-zero page == empty Jet3)");
             assert_eq!(
                 (*mdb_e).f.as_ref().unwrap().borrow().jet_version,
@@ -183,7 +180,6 @@ fn test_open_buffer_garbage() {
         // at the `pg_buf[0]!=0` gate and returns NULL. The hard guarantee is
         // no crash + clean close regardless of which validation gate fires.
         if let Some(mdb_g) = mdb_g {
-            let mdb_g = mdb_g.as_ptr();
             eprintln!("4K garbage buffer -> non-NULL handle (passed header gates)");
             mdb_close(mdb_g);
         } else {
@@ -195,11 +191,9 @@ fn test_open_buffer_garbage() {
 /// 4. `mdb_read_table_by_name` with a bogus table name -> NULL.
 #[test]
 fn test_read_table_by_name_bogus() {
-    unsafe {
-        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed")
-            .as_ptr();
-        assert!(!mdb.is_null());
+    {
+        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed");
         let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
 
         let bogus = CString::new("NoSuchTable_zzz_42").unwrap();
@@ -215,11 +209,9 @@ fn test_read_table_by_name_bogus() {
 ///    asking for table "Orders" as an MDB_FORM filters it out of the catalog.
 #[test]
 fn test_read_table_wrong_objtype() {
-    unsafe {
-        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed")
-            .as_ptr();
-        assert!(!mdb.is_null());
+    {
+        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed");
 
         // "Orders" exists as a table but is requested as a form.
         let name = CString::new("Orders").unwrap();
@@ -276,7 +268,7 @@ fn test_bind_out_of_range_column() {
         assert!(rows > 0, "fetch after bad binds should still read rows");
         eprintln!("test_bind_out_of_range: fetched {rows} rows after bad binds");
 
-        mdb_close(mdb);
+        mdb_close(Box::from_raw(mdb));
     }
 }
 
@@ -298,7 +290,7 @@ fn test_fetch_without_binding() {
         eprintln!("test_fetch_without_binding: fetched {rows} unbound rows");
         assert!(rows > 0, "should iterate rows even with no columns bound");
 
-        mdb_close(mdb);
+        mdb_close(Box::from_raw(mdb));
     }
 }
 
@@ -349,7 +341,7 @@ fn test_fetch_past_end() {
         }
         assert_eq!(rows2, rows, "row count after rewind must match first scan");
 
-        mdb_close(mdb);
+        mdb_close(Box::from_raw(mdb));
     }
 }
 
@@ -400,7 +392,7 @@ fn test_rewind_idempotent() {
             "rewind should yield the identical first row"
         );
 
-        mdb_close(mdb);
+        mdb_close(Box::from_raw(mdb));
     }
 }
 
@@ -409,11 +401,9 @@ fn test_rewind_idempotent() {
 ///     the C original and this translation.)
 #[test]
 fn test_single_open_close_clean() {
-    unsafe {
-        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed")
-            .as_ptr();
-        assert!(!mdb.is_null(), "fresh open should succeed");
+    {
+        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed");
         assert!((*mdb).f.is_some(), "MdbFile should be allocated");
         mdb_close(mdb);
         // No assertion after close: the point is simply that this returns

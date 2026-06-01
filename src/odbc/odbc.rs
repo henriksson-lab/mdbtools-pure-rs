@@ -922,7 +922,7 @@ pub unsafe fn SQLAllocConnect(henv: SQLHENV, phdbc: *mut SQLHDBC) -> SQLRETURN {
         let d: &mut _hdbc = &mut *dbc;
         (*env).connections.push(dbc);
         d.params = NewConnectParams();
-        d.sqlconn = mdb_sql_init();
+        d.sqlconn = Box::into_raw(mdb_sql_init());
         // The original C used newlocale("C.UTF-8") to scope mbstowcs/wcstombs
         // (which we no longer call). We keep the field non-null as a sentinel so
         // any caller that previously checked `dbc->locale != NULL` still sees
@@ -965,9 +965,9 @@ pub unsafe fn SQLAllocStmt(hdbc: SQLHDBC, phstmt: *mut SQLHSTMT) -> SQLRETURN {
     {
         let s: &mut _hstmt = &mut *stmt;
         (*dbc).statements.push(stmt);
-        s.sql = mdb_sql_init();
+        s.sql = Box::into_raw(mdb_sql_init());
         (*s.sql).mdb =
-            sql_mdb_ptr((*dbc).sqlconn).and_then(|mdb| NonNull::new(mdb_clone_handle(&*mdb))).map(|nn| Box::from_raw(nn.as_ptr()));
+            sql_mdb_ptr((*dbc).sqlconn).map(|mdb| mdb_clone_handle(&*mdb));
     }
 
     *phstmt = stmt as SQLHSTMT;
@@ -1436,7 +1436,7 @@ pub unsafe fn SQLFreeConnect(hdbc: SQLHDBC) -> SQLRETURN {
     (&mut (*env).connections).remove(pos);
 
     FreeConnectParams(params);
-    mdb_sql_exit(sqlconn);
+    mdb_sql_exit(Box::from_raw(sqlconn));
     // dbc->locale is now an opaque non-null sentinel — nothing to free.
     // `0 as mdb_locale_t` is the zero/null value under either typedef form
     // (`*mut c_void` or `usize`).
@@ -1476,7 +1476,7 @@ pub unsafe fn SQLFreeStmt(hstmt: SQLHSTMT, fOption: SQLUSMALLINT) -> SQLRETURN {
         };
         (&mut (*dbc).statements).remove(pos);
         let sql = (*stmt).sql;
-        mdb_sql_exit(sql);
+        mdb_sql_exit(Box::from_raw(sql));
         unbind_columns(&mut *stmt);
         drop(Box::from_raw(stmt));
     } else if fOption == SQL_CLOSE {
@@ -1638,7 +1638,7 @@ pub unsafe fn SQLColumns(
 
     mdb_read_catalog(&mut *(mdb), MDB_ANY);
 
-    ttable = mdb_create_temp_table(&mut *mdb, b"#columns");
+    ttable = Box::into_raw(mdb_create_temp_table(&mut *mdb, b"#columns"));
     mdb_sql_add_temp_col(
         &mut *sql,
         &mut *ttable,
@@ -1820,7 +1820,7 @@ pub unsafe fn SQLColumns(
             log_statement_error(&mut *stmt, &format!("Could not read table '{}'", s));
             return SQL_ERROR;
         };
-        table = table_ptr.as_ptr();
+        table = Box::into_raw(table_ptr);
         if !mdb_read_columns(&mut *mdb, &mut *table) {
             let s = String::from_utf8_lossy(c_str_bytes(szTableName as *const c_char));
             log_statement_error(&mut *stmt, &format!("Could not read columns of table '{}'", s));
@@ -1878,7 +1878,7 @@ pub unsafe fn SQLColumns(
             mdb_add_row_to_pg(&mut *mdb, &mut *ttable, &row_buffer[..row_size as usize], row_size);
             (*ttable).num_rows += 1;
         }
-        mdb_free_tabledef(table);
+        mdb_free_tabledef(Box::from_raw(table));
     }
     (*sql).cur_table = Some(Box::from_raw(ttable));
 
@@ -2674,7 +2674,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
 
     TRACE!("SQLGetTypeInfo");
 
-    ttable = mdb_create_temp_table(&mut *mdb, b"#typeinfo");
+    ttable = Box::into_raw(mdb_create_temp_table(&mut *mdb, b"#typeinfo"));
     mdb_sql_add_temp_col(
         &mut *sql,
         &mut *ttable,
@@ -3069,7 +3069,7 @@ pub unsafe fn SQLTables(
 
     mdb_read_catalog(&mut *(mdb), MDB_ANY);
 
-    ttable = mdb_create_temp_table(&mut *mdb, b"#tables");
+    ttable = Box::into_raw(mdb_create_temp_table(&mut *mdb, b"#tables"));
     mdb_sql_add_temp_col(
         &mut *sql,
         &mut *ttable,

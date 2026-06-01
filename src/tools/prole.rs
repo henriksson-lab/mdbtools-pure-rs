@@ -87,8 +87,8 @@ fn dump_ole(
     let mut out = std::io::stdout().lock();
     // SAFETY: `mdb`/`table` are live; the bound `ole_data` buffer stays valid.
     while { mdb_fetch_row(mdb, table) } != 0 {
-        let len = ole_data.bound_len() as usize;
-        mdb_buffer_dump(&mut out, &ole_data.as_bytes()[..len], 0, len);
+        let len = ole_data.bound_len(table) as usize;
+        mdb_buffer_dump(&mut out, &ole_data.as_bytes(table)[..len], 0, len);
         let _ = out.write_all(b"---\n");
     }
 }

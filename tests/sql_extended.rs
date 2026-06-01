@@ -96,13 +96,12 @@ unsafe fn assert_query_fails(sql: *mut MdbSQL, query: &str) {
 }
 
 unsafe fn open() -> *mut MdbSQL {
-    let sql = mdb_sql_init();
-    assert!(!sql.is_null());
+    let mut sql = mdb_sql_init();
     let h = mdb_sql_open(&mut *sql, db_path_c().to_bytes())
         .expect("mdb_sql_open failed")
         .as_ptr();
     assert!(!h.is_null(), "mdb_sql_open failed");
-    sql
+    Box::into_raw(sql)
 }
 
 // -------------------- LIMIT / TOP --------------------
@@ -123,7 +122,7 @@ fn test_limit_caps_rows() {
         let (_c, rows) = run_query(sql, "select CustomerID from Customers limit 1000");
         assert_eq!(rows.len(), 91);
 
-        mdb_sql_exit(sql);
+        mdb_sql_exit(Box::from_raw(sql));
     }
 }
 
@@ -139,7 +138,7 @@ fn test_top_caps_rows() {
         let (_c, rows) = run_query(sql, "select top 3 OrderID from Orders");
         assert_eq!(rows.len(), 3);
 
-        mdb_sql_exit(sql);
+        mdb_sql_exit(Box::from_raw(sql));
     }
 }
 
@@ -154,7 +153,7 @@ fn test_top_percent() {
         let (_c, rows) = run_query(sql, "select top 10 percent ProductName from Products");
         assert_eq!(rows.len(), 7, "TOP 10 PERCENT of 77 rows should be 7");
 
-        mdb_sql_exit(sql);
+        mdb_sql_exit(Box::from_raw(sql));
     }
 }
 
@@ -179,7 +178,7 @@ fn test_top_and_limit_conflict_reports_error() {
             "unexpected error message: `{msg}`"
         );
         mdb_sql_reset(&mut *sql);
-        mdb_sql_exit(sql);
+        mdb_sql_exit(Box::from_raw(sql));
     }
 }
 
@@ -215,7 +214,7 @@ fn test_like_pattern() {
             .iter()
             .all(|r| r[0].len() == 5 && r[0].starts_with("ALFK")));
 
-        mdb_sql_exit(sql);
+        mdb_sql_exit(Box::from_raw(sql));
     }
 }
 
@@ -248,7 +247,7 @@ fn test_ilike_is_case_insensitive() {
             "ILIKE 'a%' should match the same set as case-sensitive LIKE 'A%'"
         );
 
-        mdb_sql_exit(sql);
+        mdb_sql_exit(Box::from_raw(sql));
     }
 }
 
@@ -280,7 +279,7 @@ fn test_and_predicate() {
         );
         assert!(rows.len() <= germany.len());
 
-        mdb_sql_exit(sql);
+        mdb_sql_exit(Box::from_raw(sql));
     }
 }
 
@@ -311,7 +310,7 @@ fn test_or_predicate() {
             "OR returned a row outside Germany/France"
         );
 
-        mdb_sql_exit(sql);
+        mdb_sql_exit(Box::from_raw(sql));
     }
 }
 
@@ -338,7 +337,7 @@ fn test_not_predicate() {
             "Germany + not-Germany should equal total"
         );
 
-        mdb_sql_exit(sql);
+        mdb_sql_exit(Box::from_raw(sql));
     }
 }
 
@@ -375,7 +374,7 @@ fn test_parenthesized_predicate() {
         );
         assert_eq!(plain.len(), paren.len());
 
-        mdb_sql_exit(sql);
+        mdb_sql_exit(Box::from_raw(sql));
     }
 }
 
@@ -425,7 +424,7 @@ fn test_is_null_and_is_not_null_parse_and_run() {
         // The two predicates are disjoint and cannot together exceed the total.
         assert!(null_rows.len() + notnull_rows.len() <= all.len());
 
-        mdb_sql_exit(sql);
+        mdb_sql_exit(Box::from_raw(sql));
     }
 }
 
@@ -489,7 +488,7 @@ fn test_numeric_comparison() {
             "= 0 and <> 0 should partition products"
         );
 
-        mdb_sql_exit(sql);
+        mdb_sql_exit(Box::from_raw(sql));
     }
 }
 
@@ -506,7 +505,7 @@ fn test_count_star() {
         let (_c, cnt) = run_query(sql, "select count(*) from Orders");
         assert_eq!(cnt[0][0], "830", "count(*) of Orders should be 830");
 
-        mdb_sql_exit(sql);
+        mdb_sql_exit(Box::from_raw(sql));
     }
 }
 
@@ -536,7 +535,7 @@ fn test_multiple_tables() {
         let (_c, suppliers) = run_query(sql, "select * from Suppliers");
         assert!(suppliers.len() > 0, "Suppliers should have rows");
 
-        mdb_sql_exit(sql);
+        mdb_sql_exit(Box::from_raw(sql));
     }
 }
 
@@ -557,7 +556,7 @@ fn test_select_star_vs_explicit_columns() {
             vec!["ShipperID".to_string(), "CompanyName".to_string()]
         );
 
-        mdb_sql_exit(sql);
+        mdb_sql_exit(Box::from_raw(sql));
     }
 }
 
@@ -591,7 +590,7 @@ fn test_describe_table() {
         assert!(names.contains(&"CompanyName"));
         assert!(names.contains(&"Region"));
 
-        mdb_sql_exit(sql);
+        mdb_sql_exit(Box::from_raw(sql));
     }
 }
 
@@ -618,7 +617,7 @@ fn test_list_tables() {
             );
         }
 
-        mdb_sql_exit(sql);
+        mdb_sql_exit(Box::from_raw(sql));
     }
 }
 
@@ -638,7 +637,7 @@ fn test_malformed_queries_fail() {
         assert!(!res, "selecting a nonexistent column should fail");
         assert_ne!(mdb_sql_has_error(&*sql), 0);
         mdb_sql_reset(&mut *sql);
-        mdb_sql_exit(sql);
+        mdb_sql_exit(Box::from_raw(sql));
     }
 }
 
@@ -656,6 +655,6 @@ fn test_bracketed_identifier() {
             "bracketed identifiers should resolve normally"
         );
 
-        mdb_sql_exit(sql);
+        mdb_sql_exit(Box::from_raw(sql));
     }
 }

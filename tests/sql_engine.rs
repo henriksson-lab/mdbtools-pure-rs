@@ -44,9 +44,8 @@ unsafe fn cstr(p: *const c_char) -> String {
     }
 }
 
-unsafe fn open() -> *mut MdbSQL {
-    let sql = mdb_sql_init();
-    assert!(!sql.is_null());
+unsafe fn open() -> Box<MdbSQL> {
+    let mut sql = mdb_sql_init();
     let h = mdb_sql_open(&mut *sql, db_path_c().to_bytes())
         .expect("mdb_sql_open failed")
         .as_ptr();
@@ -59,15 +58,15 @@ unsafe fn open() -> *mut MdbSQL {
 /// `mdb_sql_eval_expr` returns 0 on success / 1 on error, and on success
 /// pushes an `MDB_EQUAL` node whose `value.i` is the 0/1 comparison result.
 /// We pop that node back off the stack to read the answer.
-unsafe fn eval(sql: *mut MdbSQL, a: &str, op: i32, b: &str) -> i32 {
+unsafe fn eval(sql: &mut MdbSQL, a: &str, op: i32, b: &str) -> i32 {
     let ca = CString::new(a).unwrap();
     let cb = CString::new(b).unwrap();
-    let rc = mdb_sql_eval_expr_bytes(&mut *sql, ca.to_bytes(), op, cb.to_bytes());
+    let rc = mdb_sql_eval_expr_bytes(sql, ca.to_bytes(), op, cb.to_bytes());
     assert_eq!(
         rc, 0,
         "mdb_sql_eval_expr({a:?},{op},{b:?}) returned error rc={rc}"
     );
-    let node = mdb_sql_pop_node(&mut *sql).expect("eval_expr pushed no node");
+    let node = mdb_sql_pop_node(sql).expect("eval_expr pushed no node");
     assert_eq!(
         node.op,
         MDB_EQUAL,
@@ -81,26 +80,26 @@ unsafe fn eval(sql: *mut MdbSQL, a: &str, op: i32, b: &str) -> i32 {
 #[test]
 fn test_eval_expr_numeric() {
     unsafe {
-        let sql = mdb_sql_init();
+        let mut sql = mdb_sql_init();
 
         // Both operands unquoted -> numeric (atol) path.
-        assert_eq!(eval(sql, "5", MDB_GT, "3"), 1, "5 > 3 is true");
-        assert_eq!(eval(sql, "3", MDB_GT, "5"), 0, "3 > 5 is false");
-        assert_eq!(eval(sql, "3", MDB_LT, "5"), 1, "3 < 5 is true");
-        assert_eq!(eval(sql, "5", MDB_LT, "3"), 0, "5 < 3 is false");
-        assert_eq!(eval(sql, "5", MDB_EQUAL, "5"), 1, "5 == 5 is true");
-        assert_eq!(eval(sql, "5", MDB_EQUAL, "6"), 0, "5 == 6 is false");
-        assert_eq!(eval(sql, "5", MDB_NEQ, "6"), 1, "5 <> 6 is true");
-        assert_eq!(eval(sql, "5", MDB_NEQ, "5"), 0, "5 <> 5 is false");
-        assert_eq!(eval(sql, "5", MDB_GTEQ, "5"), 1, "5 >= 5 is true");
-        assert_eq!(eval(sql, "4", MDB_GTEQ, "5"), 0, "4 >= 5 is false");
-        assert_eq!(eval(sql, "5", MDB_LTEQ, "5"), 1, "5 <= 5 is true");
-        assert_eq!(eval(sql, "6", MDB_LTEQ, "5"), 0, "6 <= 5 is false");
+        assert_eq!(eval(&mut *sql, "5", MDB_GT, "3"), 1, "5 > 3 is true");
+        assert_eq!(eval(&mut *sql, "3", MDB_GT, "5"), 0, "3 > 5 is false");
+        assert_eq!(eval(&mut *sql, "3", MDB_LT, "5"), 1, "3 < 5 is true");
+        assert_eq!(eval(&mut *sql, "5", MDB_LT, "3"), 0, "5 < 3 is false");
+        assert_eq!(eval(&mut *sql, "5", MDB_EQUAL, "5"), 1, "5 == 5 is true");
+        assert_eq!(eval(&mut *sql, "5", MDB_EQUAL, "6"), 0, "5 == 6 is false");
+        assert_eq!(eval(&mut *sql, "5", MDB_NEQ, "6"), 1, "5 <> 6 is true");
+        assert_eq!(eval(&mut *sql, "5", MDB_NEQ, "5"), 0, "5 <> 5 is false");
+        assert_eq!(eval(&mut *sql, "5", MDB_GTEQ, "5"), 1, "5 >= 5 is true");
+        assert_eq!(eval(&mut *sql, "4", MDB_GTEQ, "5"), 0, "4 >= 5 is false");
+        assert_eq!(eval(&mut *sql, "5", MDB_LTEQ, "5"), 1, "5 <= 5 is true");
+        assert_eq!(eval(&mut *sql, "6", MDB_LTEQ, "5"), 0, "6 <= 5 is false");
 
         // Per the C source: an unquoted "abc" goes through atol -> 0, so
         // "abc" EQUAL "abc" compares 0 == 0 -> true (NOT a string compare).
         assert_eq!(
-            eval(sql, "abc", MDB_EQUAL, "abc"),
+            eval(&mut *sql, "abc", MDB_EQUAL, "abc"),
             1,
             "unquoted abc == abc -> atol(0)==atol(0) -> true per C eval_expr"
         );
@@ -112,41 +111,41 @@ fn test_eval_expr_numeric() {
 #[test]
 fn test_eval_expr_string() {
     unsafe {
-        let sql = mdb_sql_init();
+        let mut sql = mdb_sql_init();
 
         // Both operands quoted -> strcoll string path.
         // strcoll('abc','abc') == 0 -> EQUAL true, GT/LT false.
-        assert_eq!(eval(sql, "'abc'", MDB_EQUAL, "'abc'"), 1, "'abc' == 'abc'");
+        assert_eq!(eval(&mut *sql, "'abc'", MDB_EQUAL, "'abc'"), 1, "'abc' == 'abc'");
         assert_eq!(
-            eval(sql, "'abc'", MDB_NEQ, "'abc'"),
+            eval(&mut *sql, "'abc'", MDB_NEQ, "'abc'"),
             0,
             "'abc' <> 'abc' is false"
         );
         assert_eq!(
-            eval(sql, "'abc'", MDB_GT, "'abc'"),
+            eval(&mut *sql, "'abc'", MDB_GT, "'abc'"),
             0,
             "'abc' > 'abc' is false"
         );
         assert_eq!(
-            eval(sql, "'abc'", MDB_GTEQ, "'abc'"),
+            eval(&mut *sql, "'abc'", MDB_GTEQ, "'abc'"),
             1,
             "'abc' >= 'abc' is true"
         );
         assert_eq!(
-            eval(sql, "'abc'", MDB_LTEQ, "'abc'"),
+            eval(&mut *sql, "'abc'", MDB_LTEQ, "'abc'"),
             1,
             "'abc' <= 'abc' is true"
         );
 
         // 'abc' < 'abd' (strcoll < 0).
-        assert_eq!(eval(sql, "'abc'", MDB_LT, "'abd'"), 1, "'abc' < 'abd'");
+        assert_eq!(eval(&mut *sql, "'abc'", MDB_LT, "'abd'"), 1, "'abc' < 'abd'");
         assert_eq!(
-            eval(sql, "'abc'", MDB_GT, "'abd'"),
+            eval(&mut *sql, "'abc'", MDB_GT, "'abd'"),
             0,
             "'abc' > 'abd' is false"
         );
-        assert_eq!(eval(sql, "'abd'", MDB_GT, "'abc'"), 1, "'abd' > 'abc'");
-        assert_eq!(eval(sql, "'abc'", MDB_NEQ, "'abd'"), 1, "'abc' <> 'abd'");
+        assert_eq!(eval(&mut *sql, "'abd'", MDB_GT, "'abc'"), 1, "'abd' > 'abc'");
+        assert_eq!(eval(&mut *sql, "'abc'", MDB_NEQ, "'abd'"), 1, "'abc' <> 'abd'");
 
         mdb_sql_exit(sql);
     }
@@ -154,8 +153,8 @@ fn test_eval_expr_string() {
 
 #[test]
 fn test_eval_expr_mixed_is_error() {
-    unsafe {
-        let sql = mdb_sql_init();
+    {
+        let mut sql = mdb_sql_init();
 
         // One quoted, one not -> "Comparison of strings and numbers not allowed",
         // returns 1 and sets the error state.
@@ -182,8 +181,8 @@ fn test_eval_expr_mixed_is_error() {
 
 #[test]
 fn test_strptime_valid_parse() {
-    unsafe {
-        let sql = mdb_sql_init();
+    {
+        let mut sql = mdb_sql_init();
 
         // data and format must each be a quoted string literal (leading and
         // trailing '\''); the function strips the quotes itself.
@@ -223,8 +222,8 @@ fn test_strptime_valid_parse() {
 
 #[test]
 fn test_strptime_unquoted_is_error() {
-    unsafe {
-        let sql = mdb_sql_init();
+    {
+        let mut sql = mdb_sql_init();
 
         // Missing surrounding quotes on the data argument -> error, null return.
         let data = CString::new("2000-01-01").unwrap();
@@ -246,8 +245,8 @@ fn test_strptime_unquoted_is_error() {
 
 #[test]
 fn test_limit_get_set() {
-    unsafe {
-        let sql = mdb_sql_init();
+    {
+        let mut sql = mdb_sql_init();
 
         // Plain count limit.
         let ten = CString::new("10").unwrap();
@@ -273,7 +272,7 @@ fn test_limit_get_set() {
 #[test]
 fn test_limit_caps_fetch() {
     unsafe {
-        let sql = open();
+        let mut sql = open();
 
         // Run a query, then install a limit and fetch through mdb_sql_fetch_row
         // (the path that enforces LIMIT).
@@ -323,7 +322,7 @@ fn test_limit_caps_fetch() {
 #[test]
 fn test_programmatic_build_all_columns() {
     unsafe {
-        let sql = open();
+        let mut sql = open();
 
         // Build "select * from Customers" with no SQL text.
         let tbl = CString::new("Customers").unwrap();
@@ -368,7 +367,7 @@ fn test_programmatic_build_all_columns() {
 #[test]
 fn test_programmatic_build_specific_columns() {
     unsafe {
-        let sql = open();
+        let mut sql = open();
 
         let tbl = CString::new("Customers").unwrap();
         let c1 = CString::new("CustomerID").unwrap();
@@ -428,7 +427,7 @@ fn test_programmatic_build_specific_columns() {
 fn test_programmatic_matches_run_query() {
     unsafe {
         // run_query path row count.
-        let sql = open();
+        let mut sql = open();
         let q = CString::new("select * from Customers").unwrap();
         let res = mdb_sql_run_query(&mut *sql, q.to_bytes());
         assert!(res);
@@ -445,7 +444,7 @@ fn test_programmatic_matches_run_query() {
         mdb_sql_exit(sql);
 
         // programmatic path row count.
-        let sql = open();
+        let mut sql = open();
         let tbl = CString::new("Customers").unwrap();
         mdb_sql_add_table_bytes(&mut *sql, tbl.to_bytes());
         mdb_sql_all_columns(&mut *sql);
@@ -474,7 +473,7 @@ fn test_programmatic_matches_run_query() {
 #[test]
 fn test_error_state_nonexistent_column() {
     unsafe {
-        let sql = open();
+        let mut sql = open();
 
         // A column that doesn't exist -> mdb_sql_select records an error and
         // resets the builder state.
@@ -525,7 +524,7 @@ fn test_error_state_nonexistent_column() {
 #[test]
 fn test_error_state_nonexistent_table() {
     unsafe {
-        let sql = open();
+        let mut sql = open();
 
         let bad = CString::new("NoSuchTable").unwrap();
         mdb_sql_add_table_bytes(&mut *sql, bad.to_bytes());

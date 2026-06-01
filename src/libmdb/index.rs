@@ -153,8 +153,7 @@ pub fn mdb_read_indices(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> bool {
             mdb_free_indices(&mut table.indices);
             return false;
         }
-        // `g_new0` allocated zeroed memory; `zeroed()` is the value-equivalent.
-        let mut idx_val: MdbIndex = unsafe { std::mem::zeroed() };
+        let mut idx_val: MdbIndex = MdbIndex::default();
         idx_val.index_num = mdb_get_int16(&tmpbuf, 4);
         idx_val.index_type = tmpbuf[type_offset as usize] as u8;
         let index_type = idx_val.index_type;
@@ -1109,7 +1108,7 @@ pub fn mdb_index_scan_init(mdb: &mut MdbHandle, table: &mut MdbTableDef) {
         table.strategy = MdbStrategy::MDB_INDEX_SCAN;
         table.scan_idx = Some(i as usize);
         table.chain = Some(Box::new(MdbIndexChain::default()));
-        table.mdbidx = Some(unsafe { Box::from_raw(mdb_clone_handle(mdb)) });
+        table.mdbidx = Some(mdb_clone_handle(mdb));
         let first_pg = table.indices[i as usize].first_pg;
         mdb_read_pg(table.mdbidx.as_deref_mut().unwrap(), first_pg as u64);
     }
@@ -1121,7 +1120,7 @@ pub fn mdb_index_scan_free(table: &mut MdbTableDef) {
     if let Some(idxh) = table.mdbidx.take() {
         // Free via mdb_close (not a plain drop): it also frees the handle's
         // catalog/iconv/backends, matching the original raw-pointer teardown.
-        unsafe { mdb_close(Box::into_raw(idxh)); }
+        mdb_close(idxh);
     }
 }
 

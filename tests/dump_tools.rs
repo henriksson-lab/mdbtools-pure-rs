@@ -108,10 +108,8 @@ unsafe fn capture_dump<F: FnOnce(&mut Vec<u8>)>(_tag: &str, f: F) -> String {
 fn test_dump_catalog_table() {
     let _io = io_guard();
     unsafe {
-        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed")
-            .as_ptr();
-        assert!(!mdb.is_null(), "mdb_open returned NULL");
+        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed");
 
         let out = capture_dump("cat_table", |w| mdb_dump_catalog(&mut *(mdb), w, MDB_TABLE));
         eprintln!("--- mdb_dump_catalog(MDB_TABLE) ---\n{out}");
@@ -173,10 +171,8 @@ fn test_dump_catalog_table() {
 fn test_dump_catalog_any() {
     let _io = io_guard();
     unsafe {
-        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed")
-            .as_ptr();
-        assert!(!mdb.is_null());
+        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed");
 
         let table_out = capture_dump("cat_t", |w| mdb_dump_catalog(&mut *(mdb), w, MDB_TABLE));
         let any_out = capture_dump("cat_any", |w| mdb_dump_catalog(&mut *(mdb), w, MDB_ANY));
@@ -232,10 +228,8 @@ fn test_dump_catalog_any() {
 fn test_table_dump_customers() {
     let _io = io_guard();
     unsafe {
-        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed")
-            .as_ptr();
-        assert!(!mdb.is_null());
+        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed");
 
         // Populate the catalog and locate the Customers entry.
         let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);

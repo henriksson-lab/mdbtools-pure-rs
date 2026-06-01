@@ -65,20 +65,13 @@ fn db_path() -> CString {
 }
 
 /// Open nwind, read the named table (after populating the catalog) and its columns.
-unsafe fn open_table(name: &str) -> (*mut MdbHandle, *mut MdbTableDef) {
-    let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-        .expect("mdb_open failed")
-        .as_ptr();
-    assert!(!mdb.is_null(), "mdb_open returned NULL");
+unsafe fn open_table(name: &str) -> (Box<MdbHandle>, Box<MdbTableDef>) {
+    let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
+        .expect("mdb_open failed");
     let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
     let tname = CString::new(name).unwrap();
-    let table = mdb_read_table_by_name(&mut *(mdb), tname.to_bytes(), MDB_TABLE)
-        .expect("table not found")
-        .as_ptr();
-    assert!(
-        !table.is_null(),
-        "mdb_read_table_by_name({name}) returned NULL"
-    );
+    let mut table = mdb_read_table_by_name(&mut *(mdb), tname.to_bytes(), MDB_TABLE)
+        .expect("table not found");
     assert!(
         mdb_read_columns(&mut *mdb, &mut *table),
         "mdb_read_columns({name}) returned NULL"
@@ -117,7 +110,7 @@ unsafe fn capture_dump<F: FnOnce(&mut Vec<u8>)>(f: F) -> String {
 fn test_stats_counts_page_reads() {
     let _io = io_guard();
     unsafe {
-        let (mdb, table) = open_table("Orders");
+        let (mut mdb, mut table) = open_table("Orders");
 
         mdb_stats_on(&mut *mdb);
         assert!(
@@ -130,7 +123,7 @@ fn test_stats_counts_page_reads() {
             "collect flag not set after mdb_stats_on"
         );
 
-        let rows = scan_all_rows(mdb, table, 1000);
+        let rows = scan_all_rows(&mut *mdb, &mut *table, 1000);
         eprintln!("Orders: fetched {rows} rows");
         assert!(rows > 0, "fetched zero rows from Orders");
 
@@ -164,7 +157,7 @@ fn test_stats_counts_page_reads() {
         let reads_at_off = (*mdb).stats.as_ref().unwrap().pg_reads;
 
         // Re-scan: this forces fresh page reads, but counting is disabled.
-        let rows2 = scan_all_rows(mdb, table, 1000);
+        let rows2 = scan_all_rows(&mut *mdb, &mut *table, 1000);
         assert!(rows2 > 0, "second scan fetched zero rows");
         let reads_after_off = (*mdb).stats.as_ref().unwrap().pg_reads;
         eprintln!("pg_reads after stats_off + rescan = {reads_after_off} (was {reads_at_off})");
@@ -181,11 +174,9 @@ fn test_stats_counts_page_reads() {
 #[test]
 fn test_dump_stats_without_collection_is_noop() {
     let _io = io_guard();
-    unsafe {
-        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed")
-            .as_ptr();
-        assert!(!mdb.is_null());
+    {
+        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed");
         assert!(
             (*mdb).stats.is_none(),
             "stats should be NULL on a fresh handle"
@@ -206,7 +197,7 @@ fn test_dump_stats_without_collection_is_noop() {
 fn test_free_map_walk() {
     let _io = io_guard();
     unsafe {
-        let (mdb, table) = open_table("Customers");
+        let (mut mdb, mut table) = open_table("Customers");
 
         let map: &[u8] = &(*table).free_usage_map;
         let map_sz = (*table).freemap_sz;
@@ -278,7 +269,7 @@ fn test_free_map_walk() {
 fn test_pg_get_freespace_sane() {
     let _io = io_guard();
     unsafe {
-        let (mdb, table) = open_table("Customers");
+        let (mut mdb, mut table) = open_table("Customers");
 
         let pg_size = (*(*mdb).fmt).pg_size as c_int;
         let first_dpg = (*table).first_data_pg;

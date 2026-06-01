@@ -32,11 +32,9 @@ unsafe fn cstr_to_string(p: *const c_char) -> String {
 /// Open the database and confirm we get a handle with the expected jet version.
 #[test]
 fn test_open_close() {
-    unsafe {
-        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed")
-            .as_ptr();
-        assert!(!mdb.is_null(), "mdb_open returned NULL");
+    {
+        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed");
         assert!((*mdb).f.is_some(), "MdbFile is NULL");
         let ver = (*mdb).f.as_ref().unwrap().borrow().jet_version;
         // nwind.mdb is a Jet 3 (Access 97) database.
@@ -49,10 +47,8 @@ fn test_open_close() {
 #[test]
 fn test_catalog_table_names() {
     unsafe {
-        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed")
-            .as_ptr();
-        assert!(!mdb.is_null());
+        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed");
 
         assert!(
             mdb_read_catalog(&mut *(mdb), MDB_TABLE),
@@ -84,18 +80,14 @@ fn test_catalog_table_names() {
 #[test]
 fn test_read_columns() {
     unsafe {
-        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed")
-            .as_ptr();
-        assert!(!mdb.is_null());
+        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed");
         // populate the catalog first (mdb_read_table_by_name relies on it)
         let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
 
         let tname = CString::new("Customers").unwrap();
-        let table = mdb_read_table_by_name(&mut *(mdb), tname.to_bytes(), MDB_TABLE)
-            .expect("table not found")
-            .as_ptr();
-        assert!(!table.is_null(), "mdb_read_table_by_name(Customers) NULL");
+        let mut table = mdb_read_table_by_name(&mut *(mdb), tname.to_bytes(), MDB_TABLE)
+            .expect("table not found");
 
         assert!(
             mdb_read_columns(&mut *mdb, &mut *table),
@@ -123,17 +115,13 @@ fn test_read_columns() {
 #[test]
 fn test_fetch_rows() {
     unsafe {
-        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed")
-            .as_ptr();
-        assert!(!mdb.is_null());
+        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed");
         let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
 
         let tname = CString::new("Customers").unwrap();
-        let table = mdb_read_table_by_name(&mut *(mdb), tname.to_bytes(), MDB_TABLE)
-            .expect("table not found")
-            .as_ptr();
-        assert!(!table.is_null());
+        let mut table = mdb_read_table_by_name(&mut *(mdb), tname.to_bytes(), MDB_TABLE)
+            .expect("table not found");
         let _ = mdb_read_columns(&mut *mdb, &mut *table);
         let ncols = (*table).num_cols as usize;
 

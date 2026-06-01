@@ -34,11 +34,7 @@ fn jet4_path() -> CString {
 }
 
 unsafe fn open(path: &CString) -> *mut MdbHandle {
-    let mdb = mdb_open(path.to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-        .expect("mdb_open failed")
-        .as_ptr();
-    assert!(!mdb.is_null(), "mdb_open returned NULL for {:?}", path);
-    mdb
+    Box::into_raw(mdb_open(path.to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed"))
 }
 
 unsafe fn jet_version(mdb: *mut MdbHandle) -> u32 {
@@ -87,7 +83,7 @@ fn test_target_charset() {
             assert!(!cs.is_empty(), "mdb_target_charset returned empty");
             let s = String::from_utf8_lossy(cs).into_owned();
             assert_eq!(s, "UTF-8", "unexpected target charset");
-            mdb_close(mdb);
+            mdb_close(Box::from_raw(mdb));
         }
     }
 }
@@ -129,7 +125,7 @@ fn test_ascii_roundtrip_jet4() {
         assert_eq!(rec2, "Hi");
         assert_eq!(enc2, 4, "2-char ASCII should be 4 UCS-2LE bytes on Jet4");
 
-        mdb_close(mdb);
+        mdb_close(Box::from_raw(mdb));
     }
 }
 
@@ -154,7 +150,7 @@ fn test_ascii_roundtrip_jet3() {
             "Jet3 ASCII should encode 1 byte per char"
         );
 
-        mdb_close(mdb);
+        mdb_close(Box::from_raw(mdb));
     }
 }
 
@@ -173,7 +169,7 @@ fn test_nonascii_roundtrip() {
             assert_eq!(recovered, s, "Jet4 non-ASCII round-trip failed for {s:?}");
             assert!(enc_len > 0, "empty Jet4 encoding for {s:?}");
         }
-        mdb_close(mdb4);
+        mdb_close(Box::from_raw(mdb4));
 
         // Jet3: nwind.mdb uses code page 1252 (WINDOWS-1252), which covers
         // Latin-1 accented letters, so these also round-trip losslessly.
@@ -187,7 +183,7 @@ fn test_nonascii_roundtrip() {
             assert_eq!(recovered, s, "Jet3 non-ASCII round-trip failed for {s:?}");
             assert!(enc_len > 0, "empty Jet3 encoding for {s:?}");
         }
-        mdb_close(mdb3);
+        mdb_close(Box::from_raw(mdb3));
     }
 }
 
@@ -207,7 +203,7 @@ fn test_empty_string() {
             let dec_len = mdb_unicode2ascii(&mut *mdb, &enc[..enc_len as usize], &mut dec);
             assert_eq!(dec_len, 0, "empty unicode2ascii should write 0 bytes");
             assert_eq!(dec[0], 0, "result must be NUL-terminated");
-            mdb_close(mdb);
+            mdb_close(Box::from_raw(mdb));
         }
     }
 }
@@ -226,7 +222,7 @@ fn test_null_and_zero_guards() {
         // empty src -> 0 (the slice API makes NULL impossible by construction).
         assert_eq!(mdb_ascii2unicode(&mut *mdb, &[], &mut buf), 0);
         assert_eq!(mdb_unicode2ascii(&mut *mdb, &[], &mut buf), 0);
-        mdb_close(mdb);
+        mdb_close(Box::from_raw(mdb));
     }
 }
 
@@ -253,6 +249,6 @@ fn test_exact_sized_dest() {
         assert_eq!(dec[4], 0, "missing NUL terminator at dlen-1");
         assert_eq!(dec[5], 0xAA, "wrote past the destination buffer!");
 
-        mdb_close(mdb);
+        mdb_close(Box::from_raw(mdb));
     }
 }

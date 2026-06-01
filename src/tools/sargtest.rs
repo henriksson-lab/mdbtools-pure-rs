@@ -85,10 +85,10 @@ fn print_table(mdb: &mut MdbHandle, table: &mut MdbTableDef, column_names: &[Str
     while { mdb_fetch_row(mdb, table) } != 0 {
         let stdout = std::io::stdout();
         let mut stdout = stdout.lock();
-        write_cstr_bytes(&mut stdout, bound_values.value_bytes(0));
+        write_cstr_bytes(&mut stdout, bound_values.value_bytes(table, 0));
         for j in 1..num_cols {
             let _ = stdout.write_all(DELIMETER);
-            write_cstr_bytes(&mut stdout, bound_values.value_bytes(j as usize));
+            write_cstr_bytes(&mut stdout, bound_values.value_bytes(table, j as usize));
         }
         let _ = stdout.write_all(b"\n");
     }

@@ -41,10 +41,9 @@ unsafe fn cstr(p: *const c_char) -> String {
 unsafe fn open_table(mdb: *mut MdbHandle, name: &str) -> *mut MdbTableDef {
     let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
     let tname = CString::new(name).unwrap();
-    let table = mdb_read_table_by_name(&mut *(mdb), tname.to_bytes(), MDB_TABLE)
-        .expect("table not found")
-        .as_ptr();
-    assert!(!table.is_null(), "table `{name}` not found");
+    let table = Box::into_raw(
+        mdb_read_table_by_name(&mut *(mdb), tname.to_bytes(), MDB_TABLE).expect("table not found"),
+    );
     assert!(
         mdb_read_columns(&mut *mdb, &mut *table),
         "columns for `{name}` not read"
@@ -120,11 +119,9 @@ fn test_col_size_helpers() {
         }
 
         // Cross-check against real Orders columns where we know the type.
-        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed")
-            .as_ptr();
-        assert!(!mdb.is_null());
-        let table = open_table(mdb, "Orders");
+        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed");
+        let table = open_table(&mut *mdb, "Orders");
         let ncols = (*table).num_cols as usize;
         for i in 0..ncols {
             let col = col_at(table, i);
@@ -165,11 +162,9 @@ fn test_col_size_helpers() {
 fn test_datetime_custom_format() {
     unsafe {
         // --- default format pass ---
-        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed")
-            .as_ptr();
-        assert!(!mdb.is_null());
-        let table = open_table(mdb, "Orders");
+        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed");
+        let table = open_table(&mut *mdb, "Orders");
         let od = col_index(table, "OrderDate").expect("OrderDate column");
         assert_eq!((*col_at(table, od)).col_type, MDB_DATETIME);
 
@@ -194,12 +189,10 @@ fn test_datetime_custom_format() {
         mdb_close(mdb);
 
         // --- custom %Y-%m-%d pass on a fresh handle ---
-        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed")
-            .as_ptr();
-        assert!(!mdb.is_null());
+        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed");
         mdb_set_date_fmt(&mut *mdb, b"%Y-%m-%d");
-        let table = open_table(mdb, "Orders");
+        let table = open_table(&mut *mdb, "Orders");
         let od = col_index(table, "OrderDate").unwrap();
         mdb_rewind_table(&mut *table);
         bind_all(table);
@@ -253,12 +246,10 @@ fn test_datetime_custom_format() {
 fn test_boolean_format() {
     unsafe {
         // Collect WORD renderings.
-        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed")
-            .as_ptr();
-        assert!(!mdb.is_null());
+        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed");
         mdb_set_boolean_fmt_words(&mut *mdb);
-        let table = open_table(mdb, "Products");
+        let table = open_table(&mut *mdb, "Products");
         let di = col_index(table, "Discontinued").expect("Discontinued column");
         assert_eq!(
             (*col_at(table, di)).col_type,
@@ -289,12 +280,10 @@ fn test_boolean_format() {
         }
 
         // Collect NUMBER renderings on a fresh handle.
-        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed")
-            .as_ptr();
-        assert!(!mdb.is_null());
+        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed");
         mdb_set_boolean_fmt_numbers(&mut *mdb);
-        let table = open_table(mdb, "Products");
+        let table = open_table(&mut *mdb, "Products");
         let di = col_index(table, "Discontinued").unwrap();
         mdb_rewind_table(&mut *table);
         bind_all(table);
@@ -341,11 +330,9 @@ fn test_boolean_format() {
 fn test_ole_chunked_equals_full() {
     unsafe {
         // ---- full read ----
-        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed")
-            .as_ptr();
-        assert!(!mdb.is_null());
-        let table = open_table(mdb, "Employees");
+        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed");
+        let table = open_table(&mut *mdb, "Employees");
         let pi = col_index(table, "Photo").expect("Photo column");
         assert_eq!((*col_at(table, pi)).col_type, MDB_OLE, "Photo is OLE");
 
@@ -365,11 +352,9 @@ fn test_ole_chunked_equals_full() {
         mdb_close(mdb);
 
         // ---- chunked read on a fresh handle / fresh fetch ----
-        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed")
-            .as_ptr();
-        assert!(!mdb.is_null());
-        let table = open_table(mdb, "Employees");
+        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed");
+        let table = open_table(&mut *mdb, "Employees");
         let pi = col_index(table, "Photo").unwrap();
         mdb_rewind_table(&mut *table);
         bind_all(table);
@@ -424,11 +409,9 @@ fn test_ole_chunked_equals_full() {
 #[test]
 fn test_find_pg_row_in_page() {
     unsafe {
-        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed")
-            .as_ptr();
-        assert!(!mdb.is_null());
-        let table = open_table(mdb, "Employees");
+        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed");
+        let table = open_table(&mut *mdb, "Employees");
         let pi = col_index(table, "Photo").unwrap();
 
         mdb_rewind_table(&mut *table);

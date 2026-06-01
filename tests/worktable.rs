@@ -34,12 +34,10 @@ unsafe fn cstr(p: *const c_char) -> String {
     }
 }
 
-unsafe fn open_handle() -> *mut MdbHandle {
+unsafe fn open_handle() -> Box<MdbHandle> {
     let path = db_path_c();
     let mdb = mdb_open(path.to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-        .expect("mdb_open failed")
-        .as_ptr();
-    assert!(!mdb.is_null(), "mdb_open returned NULL");
+        .expect("mdb_open failed");
     mdb
 }
 
@@ -49,11 +47,10 @@ unsafe fn open_handle() -> *mut MdbHandle {
 #[test]
 fn test_create_temp_table_and_columns() {
     unsafe {
-        let mdb = open_handle();
+        let mut mdb = open_handle();
 
         let name = CString::new("mytemp").unwrap();
-        let table = mdb_create_temp_table(&mut *mdb, name.to_bytes());
-        assert!(!table.is_null(), "mdb_create_temp_table returned NULL");
+        let mut table = mdb_create_temp_table(&mut *mdb, name.to_bytes());
 
         // is_temp_table flag set, columns array allocated, no cols yet.
         assert_eq!((*table).is_temp_table, 1, "is_temp_table not set");
@@ -168,9 +165,9 @@ fn test_create_temp_table_and_columns() {
 #[test]
 fn test_temp_columns_end_fixed_offsets() {
     unsafe {
-        let mdb = open_handle();
+        let mut mdb = open_handle();
         let name = CString::new("fixedtemp").unwrap();
-        let table = mdb_create_temp_table(&mut *mdb, name.to_bytes());
+        let mut table = mdb_create_temp_table(&mut *mdb, name.to_bytes());
 
         // col0: fixed INT (size 2), col1: fixed LONGINT (size 4).
         let a = CString::new("a").unwrap();
@@ -240,8 +237,7 @@ fn test_fill_temp_field() {
 #[test]
 fn test_sql_list_tables() {
     unsafe {
-        let sql = mdb_sql_init();
-        assert!(!sql.is_null());
+        let mut sql = mdb_sql_init();
         let h = mdb_sql_open(&mut *sql, db_path_c().to_bytes())
             .expect("mdb_sql_open failed")
             .as_ptr();
@@ -291,8 +287,7 @@ fn test_sql_list_tables() {
 #[test]
 fn test_sql_describe_table() {
     unsafe {
-        let sql = mdb_sql_init();
-        assert!(!sql.is_null());
+        let mut sql = mdb_sql_init();
         let h = mdb_sql_open(&mut *sql, db_path_c().to_bytes())
             .expect("mdb_sql_open failed")
             .as_ptr();

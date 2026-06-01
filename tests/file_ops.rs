@@ -223,16 +223,15 @@ fn test_open_buffer_reads_catalog() {
         // fmemopen keeps the pointer; keep `data` alive for the handle's lifetime.
         let mut data = data;
         let len = data.len();
-        let mdb = mdb_open_buffer(
+        let mut mdb = mdb_open_buffer(
             &data,
             MdbFileFlags::MDB_NOFLAGS,
         )
-        .expect("mdb_open_buffer returned NULL")
-        .as_ptr();
+        .expect("mdb_open_buffer returned NULL");
         assert!((*mdb).f.is_some());
         assert_eq!((*mdb).f.as_ref().unwrap().borrow().jet_version, MDB_VER_JET3 as u32);
 
-        let names = catalog_table_names(mdb);
+        let names = catalog_table_names(&mut *mdb);
         eprintln!("buffer-open catalog ({}): {:?}", names.len(), names);
         for expected in ["Customers", "Orders"] {
             assert!(
@@ -252,19 +251,20 @@ fn test_open_buffer_reads_catalog() {
 #[test]
 fn test_clone_handle_independent_and_shared_state() {
     unsafe {
-        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed")
-            .as_ptr();
-        assert!(!mdb.is_null());
+        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed");
         // populate the original's catalog so the clone copies entries.
-        let names_orig = catalog_table_names(mdb);
+        let names_orig = catalog_table_names(&mut *mdb);
         assert!(names_orig.iter().any(|n| n == "Customers"));
 
         let refs_before = std::rc::Rc::strong_count((*mdb).f.as_ref().unwrap());
 
-        let clone = mdb_clone_handle(&*(mdb));
-        assert!(!clone.is_null(), "mdb_clone_handle returned NULL");
-        assert_ne!(clone, mdb, "clone must be a distinct allocation");
+        let mut clone = mdb_clone_handle(&*(mdb));
+        assert_ne!(
+            &*clone as *const MdbHandle,
+            &*mdb as *const MdbHandle,
+            "clone must be a distinct allocation"
+        );
 
         // Cloneable state copied: same jet_version, same fmt pointer (shared
         // static), same file pointer (shared fd), bumped refcount.
@@ -324,7 +324,7 @@ fn test_clone_handle_independent_and_shared_state() {
         );
 
         // Original still usable after the clone is closed.
-        let names_after = catalog_table_names(mdb);
+        let names_after = catalog_table_names(&mut *mdb);
         assert!(names_after.iter().any(|n| n == "Orders"));
 
         mdb_close(mdb);
@@ -337,11 +337,9 @@ fn test_clone_handle_independent_and_shared_state() {
 
 #[test]
 fn test_swap_pgbuf_exchanges_buffers() {
-    unsafe {
-        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed")
-            .as_ptr();
-        assert!(!mdb.is_null());
+    {
+        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed");
 
         // Find two pages with different content. Page 0 (db header) differs from
         // most data/table pages; read page 0 into pg_buf and page 1 into alt.

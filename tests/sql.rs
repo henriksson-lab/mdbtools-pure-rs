@@ -63,14 +63,13 @@ unsafe fn run_query(sql: *mut MdbSQL, query: &str) -> (Vec<String>, Vec<Vec<Stri
 #[test]
 fn test_sql_select_star() {
     unsafe {
-        let sql = mdb_sql_init();
-        assert!(!sql.is_null());
+        let mut sql = mdb_sql_init();
         let h = mdb_sql_open(&mut *sql, db_path_c().to_bytes())
             .expect("mdb_sql_open failed")
             .as_ptr();
         assert!(!h.is_null(), "mdb_sql_open failed");
 
-        let (cols, rows) = run_query(sql, "select * from Customers");
+        let (cols, rows) = run_query(&mut *sql, "select * from Customers");
         eprintln!(
             "select * from Customers -> {} cols, {} rows",
             cols.len(),
@@ -87,10 +86,10 @@ fn test_sql_select_star() {
 #[test]
 fn test_sql_projection() {
     unsafe {
-        let sql = mdb_sql_init();
+        let mut sql = mdb_sql_init();
         let _ = mdb_sql_open(&mut *sql, db_path_c().to_bytes());
 
-        let (cols, rows) = run_query(sql, "select CustomerID, City from Customers");
+        let (cols, rows) = run_query(&mut *sql, "select CustomerID, City from Customers");
         assert_eq!(cols, vec!["CustomerID".to_string(), "City".to_string()]);
         assert_eq!(rows.len(), 91);
         // first customer ALFKI is in Berlin
@@ -104,11 +103,11 @@ fn test_sql_projection() {
 #[test]
 fn test_sql_where_clause() {
     unsafe {
-        let sql = mdb_sql_init();
+        let mut sql = mdb_sql_init();
         let _ = mdb_sql_open(&mut *sql, db_path_c().to_bytes());
 
         let (_cols, rows) = run_query(
-            sql,
+            &mut *sql,
             "select CustomerID, Country from Customers where Country = 'Germany'",
         );
         eprintln!("Germany customers: {}", rows.len());
@@ -126,10 +125,10 @@ fn test_sql_where_clause() {
 #[test]
 fn test_sql_count_star() {
     unsafe {
-        let sql = mdb_sql_init();
+        let mut sql = mdb_sql_init();
         let _ = mdb_sql_open(&mut *sql, db_path_c().to_bytes());
 
-        let (_cols, rows) = run_query(sql, "select count(*) from Customers");
+        let (_cols, rows) = run_query(&mut *sql, "select count(*) from Customers");
         eprintln!("count(*) -> {:?}", rows);
         assert_eq!(rows.len(), 1, "count(*) should return one row");
         assert_eq!(rows[0][0], "91", "count(*) should be 91");
@@ -140,8 +139,8 @@ fn test_sql_count_star() {
 
 #[test]
 fn test_sql_parse_error_is_reported() {
-    unsafe {
-        let sql = mdb_sql_init();
+    {
+        let mut sql = mdb_sql_init();
         let _ = mdb_sql_open(&mut *sql, db_path_c().to_bytes());
 
         let q = CString::new("this is not valid sql").unwrap();

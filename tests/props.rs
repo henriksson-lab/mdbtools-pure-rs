@@ -61,16 +61,12 @@ fn hash_to_pairs(hash: &std::collections::HashMap<Vec<u8>, Vec<u8>>) -> Vec<(Str
 #[test]
 fn test_kkd_to_props_customers_lvprop() {
     unsafe {
-        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed")
-            .as_ptr();
-        assert!(!mdb.is_null(), "mdb_open returned NULL");
+        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed");
 
         // Open MSysObjects directly (as mdb-prop does), bind Name + LvProp.
-        let table = mdb_read_table_by_name(&mut *mdb, b"MSysObjects", MDB_ANY)
-            .expect("table not found")
-            .as_ptr();
-        assert!(!table.is_null(), "could not read MSysObjects");
+        let mut table = mdb_read_table_by_name(&mut *mdb, b"MSysObjects", MDB_ANY)
+            .expect("table not found");
         mdb_read_columns(&mut *mdb, &mut *table);
         mdb_rewind_table(&mut *table);
 
@@ -163,18 +159,14 @@ fn test_kkd_to_props_customers_lvprop() {
 #[test]
 fn test_table_and_column_props_well_formed() {
     unsafe {
-        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed")
-            .as_ptr();
-        assert!(!mdb.is_null());
+        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed");
         // mdb_read_catalog parses every object's LvProp into entry->props,
         // which mdb_read_table / mdb_read_columns then propagate.
         assert!(mdb_read_catalog(&mut *(mdb), MDB_TABLE));
 
-        let table = mdb_read_table_by_name(&mut *mdb, b"Customers", MDB_TABLE)
-            .expect("table not found")
-            .as_ptr();
-        assert!(!table.is_null(), "mdb_read_table_by_name(Customers) NULL");
+        let mut table = mdb_read_table_by_name(&mut *mdb, b"Customers", MDB_TABLE)
+            .expect("table not found");
         assert!(mdb_read_columns(&mut *mdb, &mut *table), "mdb_read_columns failed");
         let cols = &(*table).columns;
 
@@ -260,15 +252,11 @@ fn test_table_and_column_props_well_formed() {
 #[test]
 fn test_concrete_description_property_value() {
     unsafe {
-        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed")
-            .as_ptr();
-        assert!(!mdb.is_null());
+        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed");
 
-        let table = mdb_read_table_by_name(&mut *mdb, b"MSysObjects", MDB_ANY)
-            .expect("table not found")
-            .as_ptr();
-        assert!(!table.is_null());
+        let mut table = mdb_read_table_by_name(&mut *mdb, b"MSysObjects", MDB_ANY)
+            .expect("table not found");
         mdb_read_columns(&mut *mdb, &mut *table);
         mdb_rewind_table(&mut *table);
 

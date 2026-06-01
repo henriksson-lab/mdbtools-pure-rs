@@ -254,7 +254,7 @@ pub(crate) fn mdb_sql_set_error(sql: &mut MdbSQL, msg: &str) {
 }
 
 /// MdbSQL *mdb_sql_init()
-pub fn mdb_sql_init() -> *mut MdbSQL {
+pub fn mdb_sql_init() -> Box<MdbSQL> {
     let mut boxed = Box::new(MdbSQL {
         mdb: None,
         all_columns: 0,
@@ -279,7 +279,7 @@ pub fn mdb_sql_init() -> *mut MdbSQL {
     boxed.limit = -1;
     boxed.limit_percent = 0;
 
-    Box::into_raw(boxed)
+    boxed
 }
 
 /// Parse and run a SQL query.
@@ -387,9 +387,7 @@ pub fn mdb_sql_close(sql: &mut MdbSQL) {
     if let Some(mdb) = sql.mdb.take() {
         // SAFETY: `mdb_close` reclaims the box (it calls `Box::from_raw`), so we
         // hand it `Box::into_raw`.
-        unsafe {
-            mdb_close(Box::into_raw(mdb));
-        }
+        mdb_close(mdb);
     } else {
         mdb_sql_set_error(sql, "Not connected.");
     }
@@ -407,14 +405,12 @@ pub fn mdb_sql_open(sql: &mut MdbSQL, db_name: &[u8]) -> Option<NonNull<MdbHandl
     // SAFETY: libmdb file open; the returned `NonNull` points at a freshly
     // heap-allocated handle (via `Box::into_raw` inside `mdb_open`), which we
     // reclaim here as an owned `Box`.
-    let mut opened = { mdb_open(db_name, MdbFileFlags::MDB_NOFLAGS) }
-        .map(|nn| unsafe { Box::from_raw(nn.as_ptr()) });
+    let mut opened = mdb_open(db_name, MdbFileFlags::MDB_NOFLAGS);
     let has_mdb_suffix = db_name.windows(4).any(|w| w == b".mdb");
     if opened.is_none() && !has_mdb_suffix {
         let mut with_suffix = db_name.to_vec();
         with_suffix.extend_from_slice(b".mdb");
-        opened = { mdb_open(&with_suffix, MdbFileFlags::MDB_NOFLAGS) }
-            .map(|nn| unsafe { Box::from_raw(nn.as_ptr()) });
+        opened = mdb_open(&with_suffix, MdbFileFlags::MDB_NOFLAGS);
     }
     sql.mdb = opened;
     if sql.mdb.is_none() {
@@ -973,17 +969,12 @@ pub fn mdb_sql_dump(sql: &mut MdbSQL) {
 
 /// void mdb_sql_exit(MdbSQL *sql)
 ///
-/// Takes ownership of the heap `MdbSQL` (reclaims the `Box::into_raw` from
-/// `mdb_sql_init`); the caller must not use `sql` afterwards.
-pub fn mdb_sql_exit(sql: *mut MdbSQL) {
-    // SAFETY: `sql` is the live handle from `mdb_sql_init`; reclaim it as a box.
-    let mut sql = unsafe { Box::from_raw(sql) };
+/// Takes ownership of the heap `MdbSQL` `Box`; the caller must not use `sql`
+/// afterwards (it drops when this returns).
+pub fn mdb_sql_exit(mut sql: Box<MdbSQL>) {
     mdb_sql_free(&mut sql);
     if let Some(mdb) = sql.mdb.take() {
-        // SAFETY: `mdb_close` reclaims the box (calls `Box::from_raw`).
-        unsafe {
-            mdb_close(Box::into_raw(mdb));
-        }
+        mdb_close(mdb);
     }
 
     /* Cleanup the SQL engine object: `sql` box drops here. */
@@ -1053,7 +1044,7 @@ pub fn mdb_sql_listtables(sql: &mut MdbSQL) {
         let mdb = sql.mdb.as_deref_mut().unwrap();
         mdb_read_catalog(mdb, MDB_TABLE);
         // SAFETY: `mdb_create_temp_table` returns a fresh `Box::into_raw` ptr we own.
-        unsafe { Box::from_raw(mdb_create_temp_table(mdb, b"#listtables")) }
+        mdb_create_temp_table(mdb, b"#listtables")
     };
     mdb_sql_add_temp_col(sql, &mut ttable, 0, b"Tables", MDB_TEXT, 30, false);
 
@@ -1126,7 +1117,7 @@ pub fn mdb_sql_describe_table(sql: &mut MdbSQL) {
         let mdb = sql.mdb.as_deref_mut().unwrap();
         match mdb_read_table_by_name(mdb, &tab_name, MDB_TABLE) {
             // SAFETY: fresh heap allocation from `mdb_read_table_by_name`.
-            Some(t) => unsafe { Box::from_raw(t.as_ptr()) },
+            Some(t) => t,
             None => {
                 mdb_sql_set_error(
                     sql,
@@ -1159,7 +1150,7 @@ pub fn mdb_sql_describe_table(sql: &mut MdbSQL) {
     // SAFETY: `mdb_create_temp_table` returns a fresh `Box::into_raw` ptr we own.
     let mut ttable: Box<MdbTableDef> = {
         let mdb = sql.mdb.as_deref_mut().unwrap();
-        unsafe { Box::from_raw(mdb_create_temp_table(mdb, b"#describe")) }
+        mdb_create_temp_table(mdb, b"#describe")
     };
 
     mdb_sql_add_temp_col(sql, &mut ttable, 0, b"Column Name", MDB_TEXT, 30, false);
@@ -1268,7 +1259,7 @@ pub fn mdb_sql_select(sql: &mut MdbSQL) {
         let mdb = sql.mdb.as_deref_mut().unwrap();
         match mdb_read_table_by_name(mdb, &tab_name, MDB_TABLE) {
             // SAFETY: fresh heap allocation from `mdb_read_table_by_name`.
-            Some(t) => unsafe { Box::from_raw(t.as_ptr()) },
+            Some(t) => t,
             None => {
                 mdb_sql_set_error(
                     sql,
@@ -1298,7 +1289,7 @@ pub fn mdb_sql_select(sql: &mut MdbSQL) {
         // SAFETY: `mdb_create_temp_table` returns a fresh `Box::into_raw` ptr we own.
         let mut ttable: Box<MdbTableDef> = {
             let mdb = sql.mdb.as_deref_mut().unwrap();
-            unsafe { Box::from_raw(mdb_create_temp_table(mdb, b"#count")) }
+            mdb_create_temp_table(mdb, b"#count")
         };
         let mut tmpstr: [u8; 32] = [0; 32];
         let mut row_cnt: [u8; 32] = [0; 32];

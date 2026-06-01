@@ -28,11 +28,9 @@ fn col_str(v: Vec<u8>) -> String {
 
 /// Open a real handle so that fields like `date_fmt`, `bind_size`, `repid_fmt`
 /// and `pg_buf` are initialized exactly as in production.
-unsafe fn open() -> *mut MdbHandle {
+unsafe fn open() -> Box<MdbHandle> {
     let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-        .expect("mdb_open failed")
-        .as_ptr();
-    assert!(!mdb.is_null(), "mdb_open failed");
+        .expect("mdb_open failed");
     mdb
 }
 
@@ -249,7 +247,7 @@ fn test_uuid_formats() {
 #[test]
 fn test_col_to_string_scalars() {
     unsafe {
-        let mdb = open();
+        let mut mdb = open();
 
         // We pass our own buffer to mdb_col_to_string (the `buf` argument), so
         // its contents are independent of the file's page buffer.
@@ -373,7 +371,7 @@ fn test_col_to_string_scalars() {
 #[test]
 fn test_bool_format_strings() {
     unsafe {
-        let mdb = open();
+        let mut mdb = open();
         // mdb_open installs mdb_set_boolean_fmt_numbers by default.
         let f = String::from_utf8_lossy((*mdb).boolean_false_value.unwrap_or(b"")).into_owned();
         let t = String::from_utf8_lossy((*mdb).boolean_true_value.unwrap_or(b"")).into_owned();
@@ -394,7 +392,7 @@ fn test_bool_format_strings() {
 #[test]
 fn test_money_to_string() {
     unsafe {
-        let mdb = open();
+        let mut mdb = open();
 
         unsafe fn money(mdb: *mut MdbHandle, raw: i64) -> String {
             let bytes = raw.to_le_bytes();
@@ -404,15 +402,15 @@ fn test_money_to_string() {
         }
 
         // 1.0000  (10000)
-        assert_eq!(money(mdb, 10_000), "1.0000");
+        assert_eq!(money(&mut *mdb, 10_000), "1.0000");
         // 0 -> array_to_string keeps the 4 scale digits: "0.0000"
-        assert_eq!(money(mdb, 0), "0.0000");
+        assert_eq!(money(&mut *mdb, 0), "0.0000");
         // 12.3450 (123450)
-        assert_eq!(money(mdb, 123_450), "12.3450");
+        assert_eq!(money(&mut *mdb, 123_450), "12.3450");
         // negative: -1.5000 (-15000)
-        assert_eq!(money(mdb, -15_000), "-1.5000");
+        assert_eq!(money(&mut *mdb, -15_000), "-1.5000");
         // a larger value 1234567.8900
-        assert_eq!(money(mdb, 12_345_678_900), "1234567.8900");
+        assert_eq!(money(&mut *mdb, 12_345_678_900), "1234567.8900");
 
         mdb_close(mdb);
     }
@@ -425,7 +423,7 @@ fn test_money_to_string() {
 #[test]
 fn test_numeric_to_string() {
     unsafe {
-        let mdb = open();
+        let mut mdb = open();
 
         // Helper: write sign byte + 16 magnitude bytes laid out as four 32-bit
         // little-endian groups (matching the idx = 12 - 4*(i/4) + i%4 reorder),
@@ -453,16 +451,16 @@ fn test_numeric_to_string() {
         }
 
         // value 0
-        assert_eq!(numeric(mdb, false, 0, 0, 0), "0");
+        assert_eq!(numeric(&mut *mdb, false, 0, 0, 0), "0");
 
         // 12345 with prec(scale)=0 -> "12345"
-        assert_eq!(numeric(mdb, false, 12345, 0, 0), "12345");
+        assert_eq!(numeric(&mut *mdb, false, 12345, 0, 0), "12345");
 
         // 12345 with decimal point at position 2 -> "123.45"
-        assert_eq!(numeric(mdb, false, 12345, 2, 2), "123.45");
+        assert_eq!(numeric(&mut *mdb, false, 12345, 2, 2), "123.45");
 
         // negative 100 with point at 2 -> "-1.00"
-        assert_eq!(numeric(mdb, true, 100, 2, 2), "-1.00");
+        assert_eq!(numeric(&mut *mdb, true, 100, 2, 2), "-1.00");
 
         mdb_close(mdb);
     }
@@ -478,13 +476,11 @@ fn test_real_products_unitprice() {
     use mdbtools::libmdb::table::{mdb_column, mdb_read_columns, mdb_read_table_by_name};
 
     unsafe {
-        let mdb = open();
+        let mut mdb = open();
         let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
         let tname = CString::new("Products").unwrap();
-        let table = mdb_read_table_by_name(&mut *mdb, tname.to_bytes(), MDB_TABLE)
-            .expect("table not found")
-            .as_ptr();
-        assert!(!table.is_null(), "Products table not found");
+        let mut table = mdb_read_table_by_name(&mut *mdb, tname.to_bytes(), MDB_TABLE)
+            .expect("table not found");
         assert!(mdb_read_columns(&mut *mdb, &mut *table), "mdb_read_columns failed");
         let cols = &(*table).columns;
         let ncols = (*table).num_cols as usize;

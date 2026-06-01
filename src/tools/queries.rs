@@ -7,7 +7,7 @@ use std::ffi::CString;
 use crate::libmdb::data::*;
 use crate::mdbtools::*;
 use crate::safe::{Catalog, Db};
-use crate::tools::util::{cstr_append, cstr_copy, RawBuffer};
+use crate::tools::util::{cstr_append, cstr_copy, RawBuffer, ScratchBuf};
 
 const QUERY_BIND_SIZE: usize = 200000;
 
@@ -63,21 +63,21 @@ impl QueryFields {
 }
 
 struct SqlParts {
-    tables: RawBuffer,
-    predicate: RawBuffer,
-    columns: RawBuffer,
-    where_clause: RawBuffer,
-    sorting: RawBuffer,
+    tables: ScratchBuf,
+    predicate: ScratchBuf,
+    columns: ScratchBuf,
+    where_clause: ScratchBuf,
+    sorting: ScratchBuf,
 }
 
 impl SqlParts {
     fn new(size: usize) -> Self {
         Self {
-            tables: RawBuffer::new(size),
-            predicate: RawBuffer::new(size),
-            columns: RawBuffer::new(size),
-            where_clause: RawBuffer::new(size),
-            sorting: RawBuffer::new(size),
+            tables: ScratchBuf::new(size),
+            predicate: ScratchBuf::new(size),
+            columns: ScratchBuf::new(size),
+            where_clause: ScratchBuf::new(size),
+            sorting: ScratchBuf::new(size),
         }
     }
 }
@@ -224,15 +224,15 @@ pub fn run(args: Args) -> i32 {
             mdb_rewind_table(table);
 
             while mdb_fetch_row(mdb, table) != 0 {
-                if query_id.as_slice() == fields.objectid.cstr_slice() {
-                    flagint = catoi(fields.flag.cstr_slice());
+                if query_id.as_slice() == fields.objectid.cstr_slice(table) {
+                    flagint = catoi(fields.flag.cstr_slice(table));
                     //we have a row for our query
-                    match catoi(fields.attribute.cstr_slice()) {
+                    match catoi(fields.attribute.cstr_slice(table)) {
                         3 => {
                             // predicate
                             if flagint & 0x30 != 0 {
                                 cstr_copy(sql.predicate.as_mut_bytes(), b" TOP ");
-                                cstr_append(sql.predicate.as_mut_bytes(), fields.name1.cstr_slice());
+                                cstr_append(sql.predicate.as_mut_bytes(), fields.name1.cstr_slice(table));
                                 if flagint & 0x20 != 0 {
                                     cstr_append(sql.predicate.as_mut_bytes(), b" PERCENT");
                                 }
@@ -248,16 +248,16 @@ pub fn run(args: Args) -> i32 {
                                 cstr_append(sql.tables.as_mut_bytes(), b",");
                             }
                             cstr_append(sql.tables.as_mut_bytes(), b"[");
-                            cstr_append(sql.tables.as_mut_bytes(), fields.name1.cstr_slice());
+                            cstr_append(sql.tables.as_mut_bytes(), fields.name1.cstr_slice(table));
                             cstr_append(sql.tables.as_mut_bytes(), b"]");
                         }
                         6 => {
                             // column name
                             if sql.columns.is_empty_cstr() {
-                                cstr_copy(sql.columns.as_mut_bytes(), fields.expression.cstr_slice());
+                                cstr_copy(sql.columns.as_mut_bytes(), fields.expression.cstr_slice(table));
                             } else {
                                 cstr_append(sql.columns.as_mut_bytes(), b",");
-                                cstr_append(sql.columns.as_mut_bytes(), fields.expression.cstr_slice());
+                                cstr_append(sql.columns.as_mut_bytes(), fields.expression.cstr_slice(table));
                             }
                         }
                         7 => {
@@ -265,14 +265,14 @@ pub fn run(args: Args) -> i32 {
                         }
                         8 => {
                             // where clause
-                            cstr_copy(sql.where_clause.as_mut_bytes(), fields.expression.cstr_slice());
+                            cstr_copy(sql.where_clause.as_mut_bytes(), fields.expression.cstr_slice(table));
                         }
                         11 => {
                             // sorting
                             if sql.sorting.is_empty_cstr() {
                                 cstr_copy(sql.sorting.as_mut_bytes(), b"ORDER BY ");
-                                cstr_append(sql.sorting.as_mut_bytes(), fields.expression.cstr_slice());
-                                if fields.name1.cstr_slice() == b"D" {
+                                cstr_append(sql.sorting.as_mut_bytes(), fields.expression.cstr_slice(table));
+                                if fields.name1.cstr_slice(table) == b"D" {
                                     cstr_append(sql.sorting.as_mut_bytes(), b" DESCENDING");
                                 }
                             }
@@ -340,8 +340,8 @@ fn mdb_get_query_id(db: &mut Db, query: &[u8]) -> Option<Vec<u8>> {
     mdb_rewind_table(table);
 
     while mdb_fetch_row(mdb, table) != 0 {
-        if query == name.cstr_slice() {
-            result = Some(id.cstr_slice().to_vec());
+        if query == name.cstr_slice(table) {
+            result = Some(id.cstr_slice(table).to_vec());
             break;
         }
     }

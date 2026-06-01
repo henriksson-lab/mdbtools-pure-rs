@@ -808,6 +808,25 @@ pub struct mdbindex {
     pub flags: u8,
 }
 
+impl Default for mdbindex {
+    // Manual (not derived): the `name` array is larger than 32 elements, which
+    // the `Default` derive macro doesn't cover. Value-equivalent to the old
+    // `g_new0` / `std::mem::zeroed()` all-zero initialisation.
+    fn default() -> Self {
+        Self {
+            index_num: 0,
+            name: [0; MDB_MAX_OBJ_NAME + 1],
+            index_type: 0,
+            first_pg: 0,
+            num_rows: 0,
+            num_keys: 0,
+            key_col_num: [0; MDB_MAX_IDX_COLS],
+            key_col_order: [0; MDB_MAX_IDX_COLS],
+            flags: 0,
+        }
+    }
+}
+
 
 #[derive(Default, Clone)]
 pub struct MdbField {

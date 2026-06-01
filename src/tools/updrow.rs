@@ -102,13 +102,13 @@ pub fn run(args: Args) -> i32 {
             let _ = stdout.write_all(b"current value of ");
             let _ = stdout.write_all(colname);
             let _ = stdout.write_all(b" is ");
-            let _ = stdout.write_all(data.cstr_slice());
+            let _ = stdout.write_all(data.cstr_slice(table));
             let _ = stdout.write_all(b", changing to ");
             let _ = stdout.write_all(colval);
             let _ = stdout.write_all(b"\n");
         }
 
-        data.set_value(colval);
+        data.set_value(table, colval);
         mdb_update_row(mdb, table);
     }
 

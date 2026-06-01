@@ -57,7 +57,7 @@ fn is_jet3(mdb: &mut MdbHandle) -> bool {
 // an idiomatic Rust closure, so the `extern "C"` / `*const c_void` shim is gone.)
 
 /// MdbTableDef *mdb_alloc_tabledef(MdbCatalogEntry *entry)
-pub fn mdb_alloc_tabledef(entry: &mut MdbCatalogEntry) -> *mut MdbTableDef {
+pub fn mdb_alloc_tabledef(entry: &mut MdbCatalogEntry) -> Box<MdbTableDef> {
     // Box-allocated (not `g_new0`-zeroed) because `MdbTableDef` now owns a
     // `Vec` field (`temp_table_pages`); a zeroed `Vec` would be UB.
     let mut t = Box::new(MdbTableDef::default());
@@ -75,30 +75,26 @@ pub fn mdb_alloc_tabledef(entry: &mut MdbCatalogEntry) -> *mut MdbTableDef {
     let dst = &mut t.name[..];
     copy_cstr_into(dst, Some(entry_ref.name().to_bytes()));
 
-    Box::into_raw(t)
+    t
 }
 
 /// void mdb_free_tabledef(MdbTableDef *table)
-pub unsafe fn mdb_free_tabledef(table: *mut MdbTableDef) {
-    if table.is_null() {
-        return;
-    }
-    {
-        let t = &mut *table;
-        // `entry` is now an owned `Box<MdbCatalogEntry>` (a clone) — it drops
-        // with the table for both real and temp tables; no manual free.
-        mdb_free_columns(&mut t.columns);
-        mdb_free_indices(&mut t.indices);
-        // usage_map / free_usage_map are owned `Vec<u8>` — dropped with the Box.
-    }
-    drop(Box::from_raw(table));
+///
+/// Takes ownership of the table `Box` and drops it (the `entry`/`usage_map`/
+/// `free_usage_map` owned fields drop with it). `mdb_free_columns`/`_indices`
+/// just `.clear()` their `Vec`s, which the `Box` drop would do anyway — kept
+/// for parity with the C teardown order.
+pub fn mdb_free_tabledef(mut table: Box<MdbTableDef>) {
+    mdb_free_columns(&mut table.columns);
+    mdb_free_indices(&mut table.indices);
+    // `table` drops here.
 }
 
 /// Read a table definition from a catalog entry.
 pub fn mdb_read_table(
     mdb: &mut MdbHandle,
     entry: &mut MdbCatalogEntry,
-) -> Option<NonNull<MdbTableDef>> {
+) -> Option<Box<MdbTableDef>> {
     let mut table: Box<MdbTableDef>;
     let fmt: &'static MdbFormatConstants = mdb.fmt;
     let mut row_start: i32 = 0;
@@ -122,10 +118,7 @@ pub fn mdb_read_table(
         );
         return None;
     }
-    // SAFETY: `mdb_alloc_tabledef` returns a fresh `Box::into_raw` allocation;
-    // re-own it as a `Box` so the body can use safe references, and only hand
-    // back a raw `NonNull` at the very end.
-    table = unsafe { Box::from_raw(mdb_alloc_tabledef(entry)) };
+    table = mdb_alloc_tabledef(entry);
 
     mdb_get_int16(&mdb.pg_buf, 8); /* len */
 
@@ -215,7 +208,7 @@ pub fn mdb_read_table(
         }
     }
 
-    Some(unsafe { NonNull::new_unchecked(Box::into_raw(table)) })
+    Some(table)
 }
 
 /// Read a table definition by table name.
@@ -223,7 +216,7 @@ pub fn mdb_read_table_by_name(
     mdb: &mut MdbHandle,
     table_name: &[u8],
     obj_type: i32,
-) -> Option<NonNull<MdbTableDef>> {
+) -> Option<Box<MdbTableDef>> {
     mdb_read_catalog(mdb, obj_type);
 
     // Don't hold a shared `&*mdb` across the loop: `mdb_read_table` now needs
@@ -489,13 +482,9 @@ pub fn mdb_table_dump(
     let mut coln: i32;
     let mut pgnum: u32;
 
-    let Some(table) = mdb_read_table(&mut *mdb, entry) else {
+    let Some(mut table) = mdb_read_table(&mut *mdb, entry) else {
         return;
     };
-    // SAFETY: `mdb_read_table` returns a fresh `Box::into_raw` allocation; re-own
-    // it as a `Box` so the body uses safe references. (As in the C original this
-    // table def is intentionally not freed here — leak it back via `into_raw`.)
-    let mut table = unsafe { Box::from_raw(table.as_ptr()) };
 
     let entry_ref = &*entry;
     let _ = writeln!(outfile, "definition page     = {}", entry_ref.table_pg);
@@ -560,8 +549,9 @@ pub fn mdb_table_dump(
         let _ = writeln!(outfile);
     }
 
-    // Match the C original, which never frees this table def: leak it.
-    let _ = Box::into_raw(table);
+    // `table` drops here (the C original leaked it; dropping is observably
+    // equivalent for this dump path and avoids the leak).
+    drop(table);
 }
 
 /// int mdb_is_user_table(MdbCatalogEntry *entry)

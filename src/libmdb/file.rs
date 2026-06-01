@@ -117,10 +117,10 @@ fn mdb_find_file(file_name: &[u8]) -> Option<Vec<u8>> {
 fn mdb_handle_from_stream(
     stream: MdbStream,
     flags: MdbFileFlags,
-) -> Option<NonNull<MdbHandle>> {
-    // The under-construction handle is owned as a `Box` so the body uses safe
-    // references; the error paths re-raw it (`Box::into_raw`) for `mdb_close`
-    // (a raw-pointer free) and success hands back a raw `NonNull`.
+) -> Option<Box<MdbHandle>> {
+    // The handle is owned as a `Box` end-to-end: the body uses safe references,
+    // the error paths hand it to `mdb_close` (which now consumes the `Box`), and
+    // success returns it directly.
     let mut mdb = Box::new(MdbHandle::default());
     mdb_set_default_backend(&mut mdb, b"access");
     mdb_set_date_fmt(&mut mdb, b"%x %X");
@@ -151,11 +151,11 @@ fn mdb_handle_from_stream(
 
     if mdb_read_pg(&mut mdb, 0) == 0 {
         // fprintf(stderr,"Couldn't read first page.\n");
-        unsafe { mdb_close(Box::into_raw(mdb)); }
+        mdb_close(mdb);
         return None;
     }
     if mdb.pg_buf[0] != 0 {
-        unsafe { mdb_close(Box::into_raw(mdb)); }
+        mdb_close(mdb);
         return None;
     }
     let jet_version = mdb_get_byte(&mdb.pg_buf, 0x14) as u32;
@@ -169,7 +169,7 @@ fn mdb_handle_from_stream(
         }
         _ => {
             eprintln!("Unknown Jet version: {:x}", jet_version);
-            unsafe { mdb_close(Box::into_raw(mdb)); }
+            mdb_close(mdb);
             return None;
         }
     }
@@ -209,7 +209,7 @@ fn mdb_handle_from_stream(
 
     mdb_iconv_init(&mut mdb);
 
-    NonNull::new(Box::into_raw(mdb))
+    Some(mdb)
 }
 
 /// MdbHandle *mdb_open_buffer(void *buffer, size_t len, MdbFileFlags flags)
@@ -221,13 +221,13 @@ fn mdb_handle_from_stream(
 pub fn mdb_open_buffer(
     buffer: &[u8],
     flags: MdbFileFlags,
-) -> Option<NonNull<MdbHandle>> {
+) -> Option<Box<MdbHandle>> {
     let owned: Box<[u8]> = buffer.to_vec().into_boxed_slice();
     mdb_handle_from_stream(MdbStream::Mem(std::io::Cursor::new(owned)), flags)
 }
 
 /// Open an MDB file from disk.
-pub fn mdb_open(filename: &[u8], flags: MdbFileFlags) -> Option<NonNull<MdbHandle>> {
+pub fn mdb_open(filename: &[u8], flags: MdbFileFlags) -> Option<Box<MdbHandle>> {
     let Some(filepath) = mdb_find_file(filename) else {
         eprintln!("File not found");
         return None;
@@ -254,27 +254,27 @@ pub fn mdb_open(filename: &[u8], flags: MdbFileFlags) -> Option<NonNull<MdbHandl
 }
 
 /// void mdb_close(MdbHandle *mdb)
-pub unsafe fn mdb_close(mdb: *mut MdbHandle) {
-    if mdb.is_null() {
-        return;
-    }
-    mdb_free_catalog(&mut *(mdb));
+///
+/// Takes ownership of the handle `Box` and tears it down. The `Box` (and every
+/// owned field) drops when this returns — no raw pointer / `Box::from_raw`.
+pub fn mdb_close(mut mdb: Box<MdbHandle>) {
+    mdb_free_catalog(&mut mdb);
     // `stats` is an `Option<MdbStatistics>`; it drops with the handle below.
     // `backend_name` is an owned `Vec<u8>`; it drops with the handle below.
 
     // Dropping the handle's `Rc<RefCell<MdbFile>>` decrements the shared
     // refcount; the `MdbFile` (and its owned `MdbStream`) is freed when the
     // last cloned handle releases it. Replaces the manual `refs`/`g_free`.
-    (*mdb).f = None;
+    mdb.f = None;
 
-    mdb_iconv_close(&mut *mdb);
-    mdb_remove_backends(&mut *mdb);
+    mdb_iconv_close(&mut mdb);
+    mdb_remove_backends(&mut mdb);
 
-    drop(Box::from_raw(mdb));
+    // `mdb` drops here.
 }
 
 /// MdbHandle *mdb_clone_handle(MdbHandle *mdb)
-pub fn mdb_clone_handle(mdb: &MdbHandle) -> *mut MdbHandle {
+pub fn mdb_clone_handle(mdb: &MdbHandle) -> Box<MdbHandle> {
     // Box-allocate a fresh handle and copy only the "cloneable" prefix fields
     // (everything before `catalog`); the rest start at their `Default` and are
     // re-initialised below. (Replaces the old whole-struct `g_memdup2` +
@@ -312,7 +312,7 @@ pub fn mdb_clone_handle(mdb: &MdbHandle) -> *mut MdbHandle {
     // (The shared `MdbFile` refcount was already bumped by the `Rc::clone`
     // of `(*mdb).f` above.)
 
-    Box::into_raw(newmdb)
+    newmdb
 }
 
 /*

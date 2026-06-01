@@ -57,13 +57,12 @@ unsafe fn open_table(
     mdb: *mut MdbHandle,
     catalog: &[MdbCatalogEntry],
     name: &str,
-) -> *mut MdbTableDef {
+) -> Box<MdbTableDef> {
     for i in 0..catalog.len() {
         let entry = mdb_catalog_entry(catalog, i);
         if (*entry).name_str() == name {
-            let table = mdb_read_table(&mut *mdb, &mut *entry)
-                .unwrap_or_else(|| panic!("read_table failed for `{name}`"))
-                .as_ptr();
+            let mut table = mdb_read_table(&mut *mdb, &mut *entry)
+                .unwrap_or_else(|| panic!("read_table failed for `{name}`"));
             assert!(
                 mdb_read_columns(&mut *mdb, &mut *table),
                 "read_columns failed for `{name}`"
@@ -90,10 +89,9 @@ unsafe fn typestr(mdb: *mut MdbHandle, col: *mut MdbColumn) -> String {
 #[test]
 fn test_per_backend_type_mapping() {
     unsafe {
-        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed")
-            .as_ptr();
-        assert!(!mdb.is_null());
+        let mut mdb_box = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed");
+        let mdb: *mut MdbHandle = &mut *mdb_box;
         assert!(mdb_read_catalog(&mut *(mdb), MDB_TABLE));
         let catalog = &(*mdb).catalog;
 
@@ -220,7 +218,7 @@ fn test_per_backend_type_mapping() {
             "bogus backend should be rejected"
         );
 
-        mdb_close(mdb);
+        mdb_close(mdb_box);
     }
 }
 
@@ -363,10 +361,9 @@ fn test_print_col_text_quoting() {
 #[test]
 fn test_normalise_and_replace() {
     unsafe {
-        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed")
-            .as_ptr();
-        assert!(!mdb.is_null());
+        let mut mdb_box = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed");
+        let mdb: *mut MdbHandle = &mut *mdb_box;
         let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
 
         // access -> passthrough_unchanged: bytes returned unchanged.
@@ -382,6 +379,6 @@ fn test_normalise_and_replace() {
         let r2 = mdb_normalise_and_replace(&mut *mdb, b"MixedCase".to_vec());
         assert_eq!(r2, b"mixedcase", "postgres normalise should lower-case");
 
-        mdb_close(mdb);
+        mdb_close(mdb_box);
     }
 }

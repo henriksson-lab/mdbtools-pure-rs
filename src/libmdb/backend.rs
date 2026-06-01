@@ -1593,7 +1593,7 @@ fn mdb_get_relationships(
     if mdb.relationships_table.is_none() {
         mdb.relationships_table =
             match mdb_read_table_by_name(mdb, b"MSysRelationships", MDB_TABLE) {
-                Some(table) => Some(unsafe { Box::from_raw(table.as_ptr()) }),
+                Some(table) => Some(table),
                 None => None,
             };
         let empty = mdb
@@ -1859,11 +1859,9 @@ fn generate_table_schema(
         eprintln!("Error: Table {} does not exist", String::from_utf8_lossy(&entry_name));
         return;
     };
-    // Re-own the freshly read table as a `Box` so the body reads it via safe
-    // references; dropped at the end (equivalent to `mdb_free_tabledef`, which
-    // only `.clear()`s the table's Vecs).
-    // SAFETY: `table` is the fresh heap allocation from `mdb_read_table`.
-    let mut table: Box<MdbTableDef> = unsafe { Box::from_raw(table.as_ptr()) };
+    // `table` is the owned `Box` from `mdb_read_table`; dropped at the end
+    // (equivalent to `mdb_free_tabledef`, which only `.clear()`s its Vecs).
+    let mut table = table;
 
     /* get the columns */
     mdb_read_columns(&mut *mdb, &mut table);

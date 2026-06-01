@@ -82,10 +82,9 @@ fn test_objtype_strings() {
 #[test]
 fn test_read_catalog_any_vs_tables() {
     unsafe {
-        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed")
-            .as_ptr();
-        assert!(!mdb.is_null(), "mdb_open returned NULL");
+        let mut mdb_box = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed");
+        let mdb: *mut MdbHandle = &mut *mdb_box;
 
         // --- MDB_ANY: all objects ---
         assert!(
@@ -194,7 +193,7 @@ fn test_read_catalog_any_vs_tables() {
             );
         }
 
-        mdb_close(mdb);
+        mdb_close(mdb_box);
     }
 }
 
@@ -203,10 +202,9 @@ fn test_read_catalog_any_vs_tables() {
 #[test]
 fn test_get_catalogentry_by_name() {
     unsafe {
-        let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed")
-            .as_ptr();
-        assert!(!mdb.is_null());
+        let mut mdb_box = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed");
+        let mdb: *mut MdbHandle = &mut *mdb_box;
         // Populate with tables only. mdb_get_catalogentry_by_name returns the
         // first by-name match regardless of type (matching the C), and Northwind
         // has a *form* also named "Customers" (object_type 0) which would
@@ -242,7 +240,7 @@ fn test_get_catalogentry_by_name() {
         let none = mdb_get_catalogentry_by_name(&mut *(mdb), bogus.as_bytes());
         assert!(none.is_none(), "bogus name should return NULL");
 
-        mdb_close(mdb);
+        mdb_close(mdb_box);
     }
 }
 

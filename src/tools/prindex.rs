@@ -198,7 +198,7 @@ pub fn walk_index(mdb: &mut MdbHandle, idx: &mut MdbIndex, table: &mut MdbTableD
      * the data */
     // `mdb_clone_handle` returns a fresh Box::into_raw'ed clone, which
     // `Db::from_raw` takes ownership of (closed on drop).
-    let mut idx_db = Db::from_raw(mdb_clone_handle(mdb));
+    let mut idx_db = Db::from_box(mdb_clone_handle(mdb));
     let mdbidx = idx_db.handle_mut();
     mdb_read_pg(mdbidx, first_pg as u64);
     //printf("page type %02x %s\n", mdbidx->pg_buf[0], page_name(mdbidx->pg_buf[0]));

@@ -409,7 +409,7 @@ pub fn run(args: Args) -> i32 {
                         if _i > 0 {
                             write_cstr_bytes(&mut outfile, delimiter);
                         }
-                        if bound.is_null(_i) {
+                        if bound.is_null(table, _i) {
                             if insert_dialect.is_some() {
                                 outfile.write_all(b"NULL").ok();
                             } else {
@@ -434,8 +434,8 @@ pub fn run(args: Args) -> i32 {
                             } else {
                                 format_value(
                                     &mut outfile,
-                                    bound.value_bytes(_i),
-                                    bound.len(_i) as usize,
+                                    bound.value_bytes(table, _i),
+                                    bound.len(table, _i) as usize,
                                     quote_text,
                                     col.col_type(),
                                     escape_char,
@@ -480,7 +480,7 @@ pub fn run(args: Args) -> i32 {
                         if _i > 0 {
                             write_cstr_bytes(&mut outfile, delimiter);
                         }
-                        if bound.is_null(_i) {
+                        if bound.is_null(table, _i) {
                             if insert_dialect.is_some() {
                                 outfile.write_all(b"NULL").ok();
                             } else {
@@ -505,8 +505,8 @@ pub fn run(args: Args) -> i32 {
                             } else {
                                 format_value(
                                     &mut outfile,
-                                    bound.value_bytes(_i),
-                                    bound.len(_i) as usize,
+                                    bound.value_bytes(table, _i),
+                                    bound.len(table, _i) as usize,
                                     quote_text,
                                     col.col_type(),
                                     escape_char,

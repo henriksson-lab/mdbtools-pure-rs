@@ -40,16 +40,14 @@ unsafe fn cstr(p: *const c_char) -> String {
 
 /// Open db, read catalog, read a table by name with its columns + indices.
 unsafe fn open_table(name: &str) -> (*mut MdbHandle, *mut MdbTableDef) {
-    let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-        .expect("mdb_open failed")
-        .as_ptr();
-    assert!(!mdb.is_null(), "mdb_open failed");
+    let mdb = Box::into_raw(
+        mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed"),
+    );
     let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
     let tname = CString::new(name).unwrap();
-    let table = mdb_read_table_by_name(&mut *mdb, tname.to_bytes(), MDB_TABLE)
-        .expect("table not found")
-        .as_ptr();
-    assert!(!table.is_null(), "table {name} not found");
+    let table = Box::into_raw(
+        mdb_read_table_by_name(&mut *mdb, tname.to_bytes(), MDB_TABLE).expect("table not found"),
+    );
     let _ = mdb_read_columns(&mut *mdb, &mut *table);
     mdb_read_indices(&mut *mdb, &mut *table);
     (mdb, table)
@@ -153,7 +151,7 @@ fn test_read_indices_metadata() {
             // mdb_index_dump must not crash on a real index.
             mdb_index_dump(&mut *table, &mut *pk);
 
-            mdb_close(mdb);
+            mdb_close(Box::from_raw(mdb));
         }
     }
 }
@@ -167,7 +165,7 @@ fn test_customers_primarykey_is_customerid() {
         assert!(!pk.is_null());
         let col = mdb_column(&(*table).columns, ((*pk).key_col_num[0] - 1) as usize);
         assert_eq!((*col).name_str(), "CustomerID");
-        mdb_close(mdb);
+        mdb_close(Box::from_raw(mdb));
     }
 }
 
@@ -185,7 +183,7 @@ fn test_index_walk_customers_primarykey() {
 
         // setup matches prindex.c walk_index()
         let mut chain: MdbIndexChain = std::mem::zeroed();
-        let mdbidx = mdb_clone_handle(&*mdb);
+        let mut mdbidx = mdb_clone_handle(&*mdb);
         mdb_read_pg(&mut *mdbidx, (*idx).first_pg as std::os::raw::c_ulong);
 
         let mut pg: u32 = 0;
@@ -223,7 +221,7 @@ fn test_index_walk_customers_primarykey() {
         }
 
         mdb_close(mdbidx);
-        mdb_close(mdb);
+        mdb_close(Box::from_raw(mdb));
     }
 }
 
@@ -236,7 +234,7 @@ fn test_index_walk_products_primarykey() {
         assert!(!idx.is_null());
 
         let mut chain: MdbIndexChain = std::mem::zeroed();
-        let mdbidx = mdb_clone_handle(&*mdb);
+        let mut mdbidx = mdb_clone_handle(&*mdb);
         mdb_read_pg(&mut *mdbidx, (*idx).first_pg as std::os::raw::c_ulong);
 
         let mut pg: u32 = 0;
@@ -252,7 +250,7 @@ fn test_index_walk_products_primarykey() {
         );
 
         mdb_close(mdbidx);
-        mdb_close(mdb);
+        mdb_close(Box::from_raw(mdb));
     }
 }
 
@@ -376,7 +374,7 @@ fn test_index_scan_vs_table_scan_with_text_sarg() {
         (*table_b).strategy = MdbStrategy::MDB_INDEX_SCAN;
         (*table_b).scan_idx = find_index_num(table_b, "PrimaryKey");
         (*table_b).chain = Some(Box::new(MdbIndexChain::default()));
-        (*table_b).mdbidx = Some(Box::from_raw(mdb_clone_handle(&*mdb_b)));
+        (*table_b).mdbidx = Some(mdb_clone_handle(&*mdb_b));
         mdb_read_pg((&mut (*table_b).mdbidx).as_deref_mut().unwrap(), (*pk).first_pg as std::os::raw::c_ulong);
 
         let idx_rows = fetch_all(mdb_b, table_b);
@@ -411,8 +409,8 @@ fn test_index_scan_vs_table_scan_with_text_sarg() {
              (if this now returns 1, libmswstr hashing works -- tighten to == scan_rows)"
         );
 
-        mdb_close(mdb_a);
-        mdb_close(mdb_b);
+        mdb_close(Box::from_raw(mdb_a));
+        mdb_close(Box::from_raw(mdb_b));
     }
 }
 
@@ -436,7 +434,7 @@ fn test_index_scan_full_table_equivalence() {
         (*table_b).strategy = MdbStrategy::MDB_INDEX_SCAN;
         (*table_b).scan_idx = find_index_num(table_b, "PrimaryKey");
         (*table_b).chain = Some(Box::new(MdbIndexChain::default()));
-        (*table_b).mdbidx = Some(Box::from_raw(mdb_clone_handle(&*mdb_b)));
+        (*table_b).mdbidx = Some(mdb_clone_handle(&*mdb_b));
         mdb_read_pg((&mut (*table_b).mdbidx).as_deref_mut().unwrap(), (*pk).first_pg as std::os::raw::c_ulong);
 
         let idx_rows = fetch_all(mdb_b, table_b);
@@ -450,7 +448,7 @@ fn test_index_scan_full_table_equivalence() {
             "index scan visited a different row set than table scan"
         );
 
-        mdb_close(mdb_a);
-        mdb_close(mdb_b);
+        mdb_close(Box::from_raw(mdb_a));
+        mdb_close(Box::from_raw(mdb_b));
     }
 }

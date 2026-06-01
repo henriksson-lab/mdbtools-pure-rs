@@ -673,7 +673,7 @@ pub fn mdb_init_index_chain(mdb: &mut MdbHandle, table: &mut MdbTableDef, idx: &
         .iter()
         .position(|e| e as *const MdbIndex == idx_ptr);
     table.chain = Some(Box::new(MdbIndexChain::default()));
-    table.mdbidx = Some(unsafe { Box::from_raw(mdb_clone_handle(&*mdb)) });
+    table.mdbidx = Some(mdb_clone_handle(&*mdb));
     let first_pg = idx.first_pg;
     mdb_read_pg(table.mdbidx.as_deref_mut().unwrap(), first_pg as u64);
 

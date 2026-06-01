@@ -530,7 +530,7 @@ pub fn run(args: Args) -> i32 {
         // initialize the SQL engine. `mdb_sql_init` hands back a raw box pointer;
         // reclaim it as an owned Box so the rest of `run` is safe.
         // SAFETY: `mdb_sql_init` returns a freshly `Box::into_raw`-ed handle.
-        let mut sql: Box<MdbSQL> = unsafe { Box::from_raw(mdb_sql_init()) };
+        let mut sql: Box<MdbSQL> = mdb_sql_init();
         if argc == 2 {
             mdb_sql_open(&mut sql, args.file.as_ref().unwrap().as_bytes());
         }
@@ -642,7 +642,7 @@ pub fn run(args: Args) -> i32 {
             }
         }
         // Hand ownership back to `mdb_sql_exit`, which reclaims the box.
-        mdb_sql_exit(Box::into_raw(sql));
+        mdb_sql_exit(sql);
 
         // Drop the in_lines source if any (closes the underlying file).
         drop(in_lines);

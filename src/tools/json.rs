@@ -223,7 +223,7 @@ pub fn run(args: Args) -> i32 {
                 outfile.write_all(ROW_START).ok();
                 let mut add_delimiter = false;
                 for (i, col) in columns.iter().enumerate() {
-                    if bound.is_null(i) {
+                    if bound.is_null(table, i) {
                         continue;
                     }
                     if add_delimiter {
@@ -245,9 +245,9 @@ pub fn run(args: Args) -> i32 {
                         print_col(
                             &mut outfile,
                             col.name_bytes(),
-                            bound.value_bytes(i),
+                            bound.value_bytes(table, i),
                             col.col_type(),
-                            bound.len(i),
+                            bound.len(table, i),
                             drop_nonascii,
                         );
                     }

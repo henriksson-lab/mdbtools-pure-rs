@@ -71,21 +71,19 @@ pub fn mdb_fill_temp_field(
 }
 
 /// MdbTableDef *mdb_create_temp_table(MdbHandle *mdb, char *name)
-pub fn mdb_create_temp_table(_mdb: &mut MdbHandle, name: &[u8]) -> *mut MdbTableDef {
+pub fn mdb_create_temp_table(_mdb: &mut MdbHandle, name: &[u8]) -> Box<MdbTableDef> {
     /* dummy up a catalog entry (local; mdb_alloc_tabledef clones it) */
     let mut entry = MdbCatalogEntry::default();
     entry.object_type = MDB_TABLE;
     entry.table_pg = 0;
     copy_cstr_bounded(&mut entry.object_name, name);
 
-    // SAFETY: `mdb_alloc_tabledef` returns a fresh `Box::into_raw` allocation;
-    // re-own it to set the field via a safe reference, then hand the raw ptr back.
-    let mut table = unsafe { Box::from_raw(mdb_alloc_tabledef(&mut entry)) };
+    let mut table = mdb_alloc_tabledef(&mut entry);
     // `columns` defaults to an empty `Vec` (see `MdbTableDef::default`).
     table.is_temp_table = 1;
     // `temp_table_pages` defaults to an empty `Vec` (see `MdbTableDef::default`).
 
-    Box::into_raw(table)
+    table
 }
 
 /// void mdb_temp_table_add_col(MdbTableDef *table, MdbColumn *col)

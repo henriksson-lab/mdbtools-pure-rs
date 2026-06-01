@@ -231,24 +231,14 @@ impl Db {
         })?;
         let cpath = CString::new(s)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL byte"))?;
-        let raw = mdb_open(cpath.to_bytes(), flags)
+        let mdb = mdb_open(cpath.to_bytes(), flags)
             .ok_or_else(|| io::Error::other(format!("mdb_open failed for `{}`", p.display())))?;
-        // SAFETY: `mdb_open` returned a freshly allocated, non-null handle that
-        // we now take sole ownership of.
-        let mdb = unsafe { Box::from_raw(raw.as_ptr()) };
         Ok(Db { mdb: Some(mdb) })
     }
 
-    /// Wrap an already-opened raw handle.
-    ///
-    /// # Safety
-    /// `raw` must be a non-null pointer obtained from a `mdb_*` call and not
-    /// already owned by another `Db`. On drop, `mdb_close` will be called.
-    pub fn from_raw(raw: *mut MdbHandle) -> Self {
-        assert!(!raw.is_null(), "Db::from_raw received NULL");
-        // SAFETY: caller contract — `raw` is a valid `mdb_*`-allocated handle
-        // not owned elsewhere; we take sole ownership of it here.
-        let mdb = unsafe { Box::from_raw(raw) };
+    /// Wrap an already-opened owned handle (e.g. from `mdb_clone_handle`). On
+    /// drop, `mdb_close` will be called.
+    pub fn from_box(mdb: Box<MdbHandle>) -> Self {
         Db { mdb: Some(mdb) }
     }
 
@@ -333,18 +323,13 @@ impl Db {
         let cname = CString::new(name).map_err(|_| {
             io::Error::new(io::ErrorKind::InvalidInput, "table name contains NUL byte")
         })?;
-        let raw = mdb_read_table_by_name(self.handle_box_mut(), cname.to_bytes(), MDB_TABLE)
+        let mut tabledef = mdb_read_table_by_name(self.handle_box_mut(), cname.to_bytes(), MDB_TABLE)
             .ok_or_else(|| {
                 io::Error::new(io::ErrorKind::NotFound, format!("table `{name}` not found"))
             })?;
-        // SAFETY: `mdb_read_table_by_name` returned a freshly allocated table
-        // def that we now take sole ownership of (freed in `Table`'s `Drop`).
-        let mut tabledef = unsafe { Box::from_raw(raw.as_ptr()) };
         if !mdb_read_columns(self.handle_box_mut(), &mut tabledef) {
             // free the partial table so we don't leak
-            // SAFETY: `tabledef` is the sole owner of this allocation; we
-            // surrender it to `mdb_free_tabledef` and never touch it again.
-            unsafe { mdb_free_tabledef(Box::into_raw(tabledef)) };
+            mdb_free_tabledef(tabledef);
             return Err(io::Error::other(format!(
                 "failed to read columns for table `{name}`"
             )));
@@ -407,9 +392,7 @@ impl Db {
 impl Drop for Db {
     fn drop(&mut self) {
         if let Some(b) = self.mdb.take() {
-            // SAFETY: we surrender the uniquely-owned handle to `mdb_close`,
-            // which frees it; `take` guarantees this runs at most once.
-            unsafe { mdb_close(Box::into_raw(b)) };
+            mdb_close(b);
         }
     }
 }
@@ -745,10 +728,7 @@ impl<'a, 'b> IntoIterator for &'b Table<'a> {
 impl<'a> Drop for Table<'a> {
     fn drop(&mut self) {
         if let Some(b) = self.tabledef.take() {
-            // SAFETY: we surrender the uniquely-owned table-def to
-            // `mdb_free_tabledef`, which frees it; `take` guarantees this runs
-            // at most once.
-            unsafe { mdb_free_tabledef(Box::into_raw(b)) };
+            mdb_free_tabledef(b);
         }
     }
 }
@@ -1061,17 +1041,11 @@ impl Sql {
         })?;
         let cpath = CString::new(s)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL byte"))?;
-        let raw = mdb_sql_init();
-        if raw.is_null() {
-            return Err(io::Error::other("mdb_sql_init returned NULL"));
-        }
-        // SAFETY: `mdb_sql_init` returned a freshly allocated, non-null state
-        // that we now take sole ownership of.
-        let mut boxed = unsafe { Box::from_raw(raw) };
+        let mut boxed = mdb_sql_init();
         let h = mdb_sql_open(&mut boxed, cpath.to_bytes());
         if h.is_none() {
             // `mdb_sql_exit` frees the state; surrender ownership to it.
-            mdb_sql_exit(Box::into_raw(boxed));
+            mdb_sql_exit(boxed);
             return Err(io::Error::other(format!(
                 "mdb_sql_open failed for `{}`",
                 p.display()
@@ -1129,7 +1103,7 @@ impl Drop for Sql {
         // the rest. mdb_sql_exit also calls mdb_close internally when
         // mdb is non-null, so just call exit.
         if let Some(b) = self.sql.take() {
-            mdb_sql_exit(Box::into_raw(b));
+            mdb_sql_exit(b);
         }
     }
 }
