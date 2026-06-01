@@ -36,11 +36,11 @@ fn r_strcpy_bytes(dst: &mut [u8], src: &[u8]) {
 }
 
 unsafe fn sql_mdb_ptr(sql: *mut MdbSQL) -> Option<*mut MdbHandle> {
-    (*sql).mdb.map(NonNull::as_ptr)
+    (*sql).mdb.as_deref_mut().map(|m| m as *mut MdbHandle)
 }
 
 unsafe fn sql_cur_table_ptr(sql: *mut MdbSQL) -> Option<*mut MdbTableDef> {
-    (*sql).cur_table.map(NonNull::as_ptr)
+    (*sql).cur_table.as_deref_mut().map(|t| t as *mut MdbTableDef)
 }
 
 /// FFI-boundary shim: invoke `r_strcpy_bytes` with raw pointers, treating the
@@ -679,7 +679,6 @@ pub unsafe fn SQLExtendedFetch(
     rgfRowStatus: *mut SQLUSMALLINT,
 ) -> SQLRETURN {
     let stmt = hstmt as *mut _hstmt;
-    let mut cur = (*stmt).bind_head;
 
     TRACE!("SQLExtendedFetch");
     if fFetchType != SQL_FETCH_NEXT {
@@ -696,29 +695,39 @@ pub unsafe fn SQLExtendedFetch(
     let Some(cur_table) = sql_cur_table_ptr((*stmt).sql) else {
         return SQL_NO_DATA_FOUND;
     };
-    let mdb: *mut MdbHandle = (*(*stmt).sql).mdb.map_or(std::ptr::null_mut(), |h| h.as_ptr());
+    let mdb: *mut MdbHandle = (*(*stmt).sql).mdb.as_deref_mut().map_or(std::ptr::null_mut(), |m| m as *mut MdbHandle);
     if mdb_fetch_row(&mut *mdb, &mut *cur_table) != 0 {
         let mut final_retval: SQLRETURN = SQL_SUCCESS;
-        while !cur.is_null()
+        // Iterate by index: SQLGetData(hstmt, ...) may re-borrow stmt.bind_columns,
+        // so copy out the (Copy) fields of each binding before the call rather than
+        // holding a borrow across it.
+        let mut i = 0;
+        while i < (&(*stmt).bind_columns).len()
             && (final_retval == SQL_SUCCESS || final_retval == SQL_SUCCESS_WITH_INFO)
         {
             /* log error ? */
+            let c = &(&(*stmt).bind_columns)[i];
+            let column_number = c.column_number;
+            let column_bindtype = c.column_bindtype;
+            let varaddr = c.varaddr;
+            let column_bindlen = c.column_bindlen;
+            let column_lenbind = c.column_lenbind;
             let mut lenbind: SQLLEN = 0;
             let this_retval = SQLGetData(
                 hstmt,
-                (*cur).column_number as SQLUSMALLINT,
-                (*cur).column_bindtype as SQLSMALLINT,
-                (*cur).varaddr as SQLPOINTER,
-                (*cur).column_bindlen,
+                column_number as SQLUSMALLINT,
+                column_bindtype as SQLSMALLINT,
+                varaddr as SQLPOINTER,
+                column_bindlen,
                 &mut lenbind,
             );
-            if !(*cur).column_lenbind.is_null() {
-                *(*cur).column_lenbind = lenbind;
+            if !column_lenbind.is_null() {
+                *column_lenbind = lenbind;
             }
             if this_retval != SQL_SUCCESS {
                 final_retval = this_retval;
             }
-            cur = (*cur).next;
+            i += 1;
         }
         (*stmt).rows_affected += 1;
         final_retval
@@ -948,7 +957,7 @@ pub unsafe fn SQLAllocStmt(hdbc: SQLHDBC, phstmt: *mut SQLHSTMT) -> SQLRETURN {
         sqlState: [0; 6],
         ole_str: std::ptr::null_mut(),
         ole_len: 0,
-        bind_head: std::ptr::null_mut(),
+        bind_columns: Vec::new(),
         rows_affected: 0,
         icol: 0,
         pos: 0,
@@ -958,7 +967,7 @@ pub unsafe fn SQLAllocStmt(hdbc: SQLHDBC, phstmt: *mut SQLHSTMT) -> SQLRETURN {
         (*dbc).statements.push(stmt);
         s.sql = mdb_sql_init();
         (*s.sql).mdb =
-            sql_mdb_ptr((*dbc).sqlconn).and_then(|mdb| NonNull::new(mdb_clone_handle(&*mdb)));
+            sql_mdb_ptr((*dbc).sqlconn).and_then(|mdb| NonNull::new(mdb_clone_handle(&*mdb))).map(|nn| Box::from_raw(nn.as_ptr()));
     }
 
     *phstmt = stmt as SQLHSTMT;
@@ -1000,42 +1009,27 @@ pub unsafe fn SQLBindCol(
     let stmt = hstmt as *mut _hstmt;
 
     TRACE!("SQLBindCol");
+    let stmt: &mut _hstmt = &mut *stmt;
     /* find available item in list */
-    let mut cur: *mut _sql_bind_info = (*stmt).bind_head;
-    while !cur.is_null() {
-        if (*cur).column_number == icol as i32 {
-            break;
-        }
-        cur = (*cur).next;
-    }
-    /* if this is a repeat */
-    if !cur.is_null() {
-        let c: &mut _sql_bind_info = &mut *cur;
+    if let Some(c) = stmt
+        .bind_columns
+        .iter_mut()
+        .find(|c| c.column_number == icol as i32)
+    {
+        /* if this is a repeat */
         c.column_bindtype = fCType as i32;
         c.column_lenbind = pcbValue;
         c.column_bindlen = cbValueMax;
         c.varaddr = rgbValue as *mut c_char;
     } else {
         /* didn't find it create a new one */
-        let newitem: *mut _sql_bind_info = Box::into_raw(Box::new(_sql_bind_info {
+        stmt.bind_columns.push(_sql_bind_info {
             column_number: icol as i32,
             column_bindtype: fCType as i32,
             column_bindlen: cbValueMax,
             column_lenbind: pcbValue,
             varaddr: rgbValue as *mut c_char,
-            next: std::ptr::null_mut(),
-        }));
-        /* if there's no head yet */
-        if (*stmt).bind_head.is_null() {
-            (*stmt).bind_head = newitem;
-        } else {
-            /* find the tail of the list */
-            cur = (*stmt).bind_head;
-            while !(*cur).next.is_null() {
-                cur = (*cur).next;
-            }
-            (*cur).next = newitem;
-        }
+        });
     }
 
     SQL_SUCCESS
@@ -1099,7 +1093,7 @@ pub unsafe fn SQLDescribeCol(
         return SQL_ERROR;
     }
     let sqlcol: &MdbSQLColumn = &*sql_ref.columns[(icol - 1) as usize];
-    let Some(table) = sql_ref.cur_table.map(NonNull::as_ptr) else {
+    let Some(table) = sql_ref.cur_table.as_deref().map(|t| t as *const MdbTableDef as *mut MdbTableDef) else {
         return SQL_ERROR;
     };
     let table_ref: &MdbTableDef = &*table;
@@ -1186,7 +1180,7 @@ pub unsafe fn SQLColAttributes(
 
     /* find the column */
     let sqlcol: &MdbSQLColumn = &*sql_ref.columns[(icol - 1) as usize];
-    let Some(table) = sql_ref.cur_table.map(NonNull::as_ptr) else {
+    let Some(table) = sql_ref.cur_table.as_deref().map(|t| t as *const MdbTableDef as *mut MdbTableDef) else {
         return SQL_ERROR;
     };
     let table_ref: &MdbTableDef = &*table;
@@ -1338,7 +1332,7 @@ pub unsafe fn SQLExecute(hstmt: SQLHSTMT) -> SQLRETURN {
     let query_ptr = (*stmt).query.as_ptr();
     mdb_sql_reset(&mut *sql);
 
-    mdb_sql_run_query(sql, c_str_bytes(query_ptr));
+    mdb_sql_run_query(&mut *sql, c_str_bytes(query_ptr));
     if mdb_sql_has_error(&*sql) != 0 {
         log_statement_error(&mut *stmt, "Couldn't parse SQL\n");
         mdb_sql_reset(&mut *sql);
@@ -1359,16 +1353,10 @@ pub unsafe fn SQLExecDirect(
 }
 
 /// static void unbind_columns(struct _hstmt *stmt);
-unsafe fn unbind_columns(stmt: &mut _hstmt) {
+fn unbind_columns(stmt: &mut _hstmt) {
     TRACE!("unbind_columns");
-    //Free the memory allocated for bound columns
-    let mut cur: *mut _sql_bind_info = stmt.bind_head;
-    while !cur.is_null() {
-        let next: *mut _sql_bind_info = (*cur).next;
-        drop(Box::from_raw(cur));
-        cur = next;
-    }
-    stmt.bind_head = std::ptr::null_mut();
+    //Free the memory allocated for bound columns (Vec drops its contents).
+    stmt.bind_columns.clear();
 }
 
 /// SQLRETURN SQLFetch(SQLHSTMT hstmt);
@@ -1376,7 +1364,6 @@ pub unsafe fn SQLFetch(hstmt: SQLHSTMT) -> SQLRETURN {
     TRACE!("SQLFetch");
     let stmt: *mut _hstmt = hstmt as *mut _hstmt;
     let sql = (*stmt).sql;
-    let mut cur: *mut _sql_bind_info = (*stmt).bind_head;
 
     if (*sql).limit >= 0 && (*stmt).rows_affected == (*sql).limit {
         return SQL_NO_DATA_FOUND;
@@ -1384,30 +1371,39 @@ pub unsafe fn SQLFetch(hstmt: SQLHSTMT) -> SQLRETURN {
     let Some(cur_table) = sql_cur_table_ptr(sql) else {
         return SQL_NO_DATA_FOUND;
     };
-    let mdb: *mut MdbHandle = (*sql).mdb.map_or(std::ptr::null_mut(), |h| h.as_ptr());
+    let mdb: *mut MdbHandle = (*sql).mdb.as_deref_mut().map_or(std::ptr::null_mut(), |m| m as *mut MdbHandle);
     if mdb_fetch_row(&mut *mdb, &mut *cur_table) != 0 {
         let mut final_retval: SQLRETURN = SQL_SUCCESS;
-        while !cur.is_null()
+        // Iterate by index: SQLGetData(hstmt, ...) may re-borrow stmt.bind_columns,
+        // so copy out the (Copy) fields of each binding before the call rather than
+        // holding a borrow across it.
+        let mut i = 0;
+        while i < (&(*stmt).bind_columns).len()
             && (final_retval == SQL_SUCCESS || final_retval == SQL_SUCCESS_WITH_INFO)
         {
             /* log error ? */
+            let c = &(&(*stmt).bind_columns)[i];
+            let column_number = c.column_number;
+            let column_bindtype = c.column_bindtype;
+            let varaddr = c.varaddr;
+            let column_bindlen = c.column_bindlen;
+            let column_lenbind = c.column_lenbind;
             let mut lenbind: SQLLEN = 0;
-            let c: &_sql_bind_info = &*cur;
             let this_retval = SQLGetData(
                 hstmt,
-                c.column_number as SQLUSMALLINT,
-                c.column_bindtype as SQLSMALLINT,
-                c.varaddr as SQLPOINTER,
-                c.column_bindlen,
+                column_number as SQLUSMALLINT,
+                column_bindtype as SQLSMALLINT,
+                varaddr as SQLPOINTER,
+                column_bindlen,
                 &mut lenbind,
             );
-            if !c.column_lenbind.is_null() {
-                *c.column_lenbind = lenbind;
+            if !column_lenbind.is_null() {
+                *column_lenbind = lenbind;
             }
             if this_retval != SQL_SUCCESS {
                 final_retval = this_retval;
             }
-            cur = c.next;
+            i += 1;
         }
         (*stmt).rows_affected += 1;
         (*stmt).pos = 0;
@@ -1881,7 +1877,7 @@ pub unsafe fn SQLColumns(
         }
         mdb_free_tabledef(table);
     }
-    (*sql).cur_table = NonNull::new(ttable);
+    (*sql).cur_table = Some(Box::from_raw(ttable));
 
     SQL_SUCCESS
 }
@@ -1921,7 +1917,7 @@ pub unsafe fn SQLGetData(
     }
 
     let sqlcol: &MdbSQLColumn = &*sql_ref.columns[(icol - 1) as usize];
-    let Some(table) = sql_ref.cur_table.map(NonNull::as_ptr) else {
+    let Some(table) = sql_ref.cur_table.as_deref().map(|t| t as *const MdbTableDef as *mut MdbTableDef) else {
         return SQL_ERROR;
     };
     let table_ref: &MdbTableDef = &*table;
@@ -1991,17 +1987,13 @@ pub unsafe fn SQLGetData(
 
     if fCType == SQL_ARD_TYPE {
         // Get _sql_bind_info
-        let mut cur = (*stmt).bind_head;
-        let mut found = false;
-        while !cur.is_null() {
-            if (*cur).column_number == icol as i32 {
-                fCType = (*cur).column_bindtype as SQLSMALLINT;
-                found = true;
-                break;
-            }
-            cur = (*cur).next;
-        }
-        if !found {
+        if let Some(c) = (*stmt)
+            .bind_columns
+            .iter()
+            .find(|c| c.column_number == icol as i32)
+        {
+            fCType = c.column_bindtype as SQLSMALLINT;
+        } else {
             r_strcpy((*stmt).sqlState.as_mut_ptr(), c"07009".as_ptr());
             return SQL_ERROR;
         }
@@ -2969,7 +2961,7 @@ pub unsafe fn SQLGetTypeInfo(hstmt: SQLHSTMT, fSqlType: SQLSMALLINT) -> SQLRETUR
         mdb_add_row_to_pg(&mut *mdb, &mut *ttable, &row_buffer[..row_size as usize], row_size);
         (*ttable).num_rows += 1;
     }
-    (*sql).cur_table = NonNull::new(ttable);
+    (*sql).cur_table = Some(Box::from_raw(ttable));
 
     /* return SQLExecute(hstmt); */
     SQL_SUCCESS
@@ -3153,7 +3145,7 @@ pub unsafe fn SQLTables(
         mdb_add_row_to_pg(&mut *mdb, &mut *ttable, &row_buffer[..row_size as usize], row_size as i32);
         (*ttable).num_rows += 1;
     }
-    (*sql).cur_table = NonNull::new(ttable);
+    (*sql).cur_table = Some(Box::from_raw(ttable));
 
     SQL_SUCCESS
 }

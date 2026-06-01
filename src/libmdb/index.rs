@@ -117,8 +117,7 @@ pub fn mdb_index_ref(idxs: &[MdbIndex], i: usize) -> &MdbIndex {
 /// Returns `true` on success, `false` on read failure (no caller inspects the
 /// result; the old C API returned the index array pointer / NULL).
 pub unsafe fn mdb_read_indices(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> bool {
-    let fmt: *const MdbFormatConstants = (*mdb).fmt;
-    let mut pidx: *mut MdbIndex = std::ptr::null_mut();
+    let fmt: &'static MdbFormatConstants = (*mdb).fmt;
     let mut j: u32;
     let mut key_num;
     let mut col_num: i32;
@@ -173,7 +172,6 @@ pub unsafe fn mdb_read_indices(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> 
     /* Pick up the names of each index */
     i = 0;
     while i < table.num_idxs {
-        pidx = mdb_index(&table.indices, i as usize);
         if IS_JET3(&*mdb) {
             name_sz = read_pg_if_8(&mut *mdb, &mut cur_pos) as i32;
         } else {
@@ -181,7 +179,8 @@ pub unsafe fn mdb_read_indices(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> 
         }
         let mut namebuf: Vec<u8> = vec![0u8; name_sz as usize];
         if read_pg_if_n(&mut *mdb, Some(&mut namebuf), &mut cur_pos, name_sz as usize) {
-            mdb_unicode2ascii(&mut *mdb, &namebuf, &mut (*pidx).name);
+            let name = &mut table.indices[i as usize].name;
+            mdb_unicode2ascii(&mut *mdb, &namebuf, name);
         }
         i += 1;
     }
@@ -202,8 +201,8 @@ pub unsafe fn mdb_read_indices(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> 
         /* look for index number i */
         j = 0;
         while j < table.num_idxs {
-            pidx = mdb_index(&table.indices, j as usize);
-            if (*pidx).index_type != 2 && (*pidx).index_num as u32 == i {
+            let idx_ref = mdb_index_ref(&table.indices, j as usize);
+            if idx_ref.index_type != 2 && idx_ref.index_num as u32 == i {
                 break;
             }
             j += 1;
@@ -213,11 +212,12 @@ pub unsafe fn mdb_read_indices(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> 
             i += 1;
             continue;
         }
+        let pidx_i = j as usize;
 
-        (*pidx).num_rows = mdb_get_int32(
+        table.indices[pidx_i].num_rows = mdb_get_int32(
             &(*mdb).alt_pg_buf,
-            (*fmt).tab_cols_start_offset as i32
-                + ((*pidx).index_num * (*fmt).tab_ridx_entry_size as i32),
+            fmt.tab_cols_start_offset as i32
+                + (table.indices[pidx_i].index_num * fmt.tab_ridx_entry_size as i32),
         ) as i32;
 
         /* Read columns in each index */
@@ -245,32 +245,34 @@ pub unsafe fn mdb_read_indices(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> 
                     eprintln!(
                         "CRITICAL: can't find column with internal id {} in index {}",
                         col_num,
-                        (*pidx).name_str()
+                        table.indices[pidx_i].name_str()
                     );
                     cur_pos += 1;
                     continue;
                 }
                 /* set column number to a 1 based column number and store */
-                (*pidx).key_col_num[kn] = (cleaned_col_num + 1) as std::os::raw::c_short;
-                (*pidx).key_col_order[kn] = if read_pg_if_8(&mut *mdb, &mut cur_pos) != 0 {
-                    MDB_ASC as u8
-                } else {
-                    MDB_DESC as u8
-                };
+                table.indices[pidx_i].key_col_num[kn] =
+                    (cleaned_col_num + 1) as std::os::raw::c_short;
+                table.indices[pidx_i].key_col_order[kn] =
+                    if read_pg_if_8(&mut *mdb, &mut cur_pos) != 0 {
+                        MDB_ASC as u8
+                    } else {
+                        MDB_DESC as u8
+                    };
                 kn += 1;
             }
             kn
         };
-        (*pidx).num_keys = key_num as u32;
+        table.indices[pidx_i].num_keys = key_num as u32;
 
         cur_pos += 4; // Skip Usage map information
-        (*pidx).first_pg = read_pg_if_32(&mut *mdb, &mut cur_pos);
+        table.indices[pidx_i].first_pg = read_pg_if_32(&mut *mdb, &mut cur_pos);
 
         if !IS_JET3(&*mdb) {
             cur_pos += 4;
         }
 
-        (*pidx).flags = read_pg_if_8(&mut *mdb, &mut cur_pos);
+        table.indices[pidx_i].flags = read_pg_if_8(&mut *mdb, &mut cur_pos);
         if !IS_JET3(&*mdb) {
             cur_pos += 5;
         }
@@ -376,10 +378,11 @@ pub unsafe fn mdb_index_test_sargs(
 
     let mut i: u32 = 0;
     while i < (*idx).num_keys {
-        col = mdb_column(
-            columns,
-            ((*idx).key_col_num[i as usize] - 1) as usize,
-        );
+        // LEFT RAW: `*col` is mutated below (`idx_sarg_cache.push`,
+        // `mdb_index_cache_sarg`) through the *immutable* `columns` slice —
+        // genuine aliasing (read a col while the same table's columns are
+        // mutated), so the raw `*mut MdbColumn` is load-bearing here.
+        col = mdb_column(columns, ((*idx).key_col_num[i as usize] - 1) as usize);
         /*
          * This will go away eventually
          */
@@ -731,8 +734,8 @@ pub unsafe fn mdb_index_find_next(
     idx: &mut MdbIndex,
     columns: &[Box<MdbColumn>],
     chain: &mut MdbIndexChain,
-    pg: *mut u32,
-    row: *mut u16,
+    pg: &mut u32,
+    row: &mut u16,
 ) -> i32 {
     let mut ipg: *mut MdbIndexPage;
     let mut passed: i32 = 0;
@@ -908,7 +911,7 @@ pub unsafe fn mdb_index_find_row(
 }
 
 /// void mdb_index_walk(MdbTableDef *table, MdbIndex *idx)
-pub fn mdb_index_walk(_table: &mut MdbTableDef, _idx: &mut MdbIndex) {
+pub fn mdb_index_walk(_table: &MdbTableDef, _idx: &MdbIndex) {
     /*
         MdbHandle *mdb = table->entry->mdb;
         int cur_pos = 0;
@@ -929,9 +932,9 @@ pub fn mdb_index_walk(_table: &mut MdbTableDef, _idx: &mut MdbIndex) {
 }
 
 /// void mdb_index_dump(MdbTableDef *table, MdbIndex *idx)
-pub fn mdb_index_dump(table: &mut MdbTableDef, idx: &mut MdbIndex) {
-    let idx_ref: &MdbIndex = &*idx;
-    let table_ref: &MdbTableDef = &*table;
+pub fn mdb_index_dump(table: &MdbTableDef, idx: &MdbIndex) {
+    let idx_ref: &MdbIndex = idx;
+    let table_ref: &MdbTableDef = table;
     println!("index number     {}", idx_ref.index_num);
     println!("index name       {}", idx_ref.name_str());
     println!("index first page {}", idx_ref.first_pg);

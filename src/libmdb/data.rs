@@ -204,11 +204,11 @@ pub fn mdb_col_bound_ptr(col: &MdbColumn) -> *const c_char {
  * Returns: 0 on success. -1 on failure.
  */
 /// int mdb_find_pg_row(MdbHandle *mdb, int pg_row, int *off, size_t *len)
-pub unsafe fn mdb_find_pg_row(
+pub fn mdb_find_pg_row(
     mdb: &mut MdbHandle,
     pg_row: i32,
-    off: *mut i32,
-    len: *mut usize,
+    off: &mut i32,
+    len: &mut usize,
 ) -> i32 {
     let pg: u32 = (pg_row >> 8) as u32;
     let row: u32 = (pg_row & 0xff) as u32;
@@ -224,7 +224,7 @@ pub unsafe fn mdb_find_pg_row(
 }
 
 /// int mdb_find_row(MdbHandle *mdb, int row, int *start, size_t *len)
-pub unsafe fn mdb_find_row(mdb: &mut MdbHandle, row: i32, start: *mut i32, len: *mut usize) -> i32 {
+pub fn mdb_find_row(mdb: &mut MdbHandle, row: i32, start: &mut i32, len: &mut usize) -> i32 {
     let fmt = &*mdb.fmt;
     let rco: i32 = fmt.row_count_offset as i32;
     let next_start: i32;
@@ -270,11 +270,11 @@ pub fn mdb_find_end_of_row(mdb: &mut MdbHandle, row: i32) -> i32 {
 }
 
 /// int mdb_is_null(unsigned char *null_mask, int col_num)
-pub unsafe fn mdb_is_null(null_mask: *mut u8, col_num: i32) -> i32 {
+pub fn mdb_is_null(null_mask: &[u8], col_num: i32) -> i32 {
     let byte_num: i32 = (col_num - 1) / 8;
     let bit_num: i32 = (col_num - 1) % 8;
 
-    (((1 << bit_num) & (*null_mask.offset(byte_num as isize) as i32)) == 0) as i32
+    (((1 << bit_num) & (null_mask[byte_num as usize] as i32)) == 0) as i32
 }
 
 /* bool has to be handled specially because it uses the null bit to store its
@@ -317,7 +317,7 @@ fn mdb_xfer_bound_ole(mdb: &MdbHandle, start: i32, col: &mut MdbColumn, len: i32
 }
 
 /// static size_t mdb_xfer_bound_data(MdbHandle *mdb, int start, MdbColumn *col, int len)
-unsafe fn mdb_xfer_bound_data(
+fn mdb_xfer_bound_data(
     mdb: &mut MdbHandle,
     start: i32,
     col: &mut MdbColumn,
@@ -436,7 +436,7 @@ pub unsafe fn mdb_read_row(mdb: &mut MdbHandle, table: &mut MdbTableDef, row: u3
 }
 
 /// static int _mdb_attempt_bind(MdbHandle *mdb, MdbColumn *col, unsigned char isnull, int offset, int len)
-unsafe fn _mdb_attempt_bind(
+fn _mdb_attempt_bind(
     mdb: &mut MdbHandle,
     col: &mut MdbColumn,
     isnull: u8,
@@ -528,7 +528,7 @@ pub fn mdb_rewind_table(table: &mut MdbTableDef) -> i32 {
 
 /// int mdb_fetch_row(MdbTableDef *table)
 pub unsafe fn mdb_fetch_row(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> i32 {
-    let fmt: *const MdbFormatConstants = (*mdb).fmt;
+    let fmt: &'static MdbFormatConstants = (*mdb).fmt;
     let mut rows: u32;
     let mut rc: i32;
     let mut pg: u32 = 0;
@@ -566,16 +566,28 @@ pub unsafe fn mdb_fetch_row(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> i32
             (*mdb).pg_buf[..n].copy_from_slice(&src[..n]);
         } else if table.strategy == MdbStrategy::MDB_INDEX_SCAN {
             let si = table.scan_idx.unwrap();
-            let idxh: *mut MdbHandle = table.mdbidx.as_deref_mut().unwrap();
-            if mdb_index_find_next(
-                &mut *idxh,
-                &mut table.indices[si],
-                &table.columns,
-                table.chain.as_deref_mut().unwrap(),
+            // Disjoint field borrows of `table` (mdbidx / indices / columns /
+            // chain) — no raw handle alias needed. The row is written into the
+            // low 16 bits of `cur_row` (the old `(u16*)&cur_row` type-pun),
+            // preserving the upper 16 bits exactly.
+            let mut row16: u16 = table.cur_row as u16;
+            let MdbTableDef {
+                mdbidx,
+                indices,
+                columns,
+                chain,
+                ..
+            } = &mut *table;
+            let found = mdb_index_find_next(
+                mdbidx.as_deref_mut().unwrap(),
+                &mut indices[si],
+                columns,
+                chain.as_deref_mut().unwrap(),
                 &mut pg,
-                &mut table.cur_row as *mut u32 as *mut u16,
-            ) == 0
-            {
+                &mut row16,
+            );
+            table.cur_row = (table.cur_row & 0xffff_0000) | (row16 as u32);
+            if found == 0 {
                 mdb_index_scan_free(table);
                 return 0;
             }
@@ -647,7 +659,7 @@ pub fn mdb_is_fixed_col(col: &MdbColumn) -> i32 {
 ///
 /// `ole` is the 12-byte OLE descriptor (was a `void *ole_ptr`); an empty slice
 /// stands in for the original NULL pointer.
-pub unsafe fn mdb_ole_read_next(mdb: &mut MdbHandle, col: &mut MdbColumn, ole: &[u8]) -> usize {
+pub fn mdb_ole_read_next(mdb: &mut MdbHandle, col: &mut MdbColumn, ole: &[u8]) -> usize {
     let ole_len: u32;
     let mut row_start: i32 = 0;
     let mut len: usize = 0;
@@ -693,7 +705,7 @@ pub unsafe fn mdb_ole_read_next(mdb: &mut MdbHandle, col: &mut MdbColumn, ole: &
 /// size_t mdb_ole_read(MdbHandle *mdb, MdbColumn *col, void *ole_ptr, size_t chunk_size)
 ///
 /// `ole` is the 12-byte OLE descriptor (was a `void *ole_ptr`).
-pub unsafe fn mdb_ole_read(
+pub fn mdb_ole_read(
     mdb: &mut MdbHandle,
     col: &mut MdbColumn,
     ole: &[u8],
@@ -790,7 +802,7 @@ pub unsafe fn mdb_ole_read(
  * Note that this function is not idempotent: It may be called only once per column after each bind.
  */
 /// void *mdb_ole_read_full(MdbHandle *mdb, MdbColumn *col, size_t *size)
-pub unsafe fn mdb_ole_read_full(mdb: &mut MdbHandle, col: &mut MdbColumn) -> Vec<u8> {
+pub fn mdb_ole_read_full(mdb: &mut MdbHandle, col: &mut MdbColumn) -> Vec<u8> {
     let mut ole_ptr: [u8; MDB_MEMO_OVERHEAD as usize] = [0; MDB_MEMO_OVERHEAD as usize];
     let mut result: Vec<u8> = Vec::new();
     let mut len: usize;
@@ -814,7 +826,7 @@ pub unsafe fn mdb_ole_read_full(mdb: &mut MdbHandle, col: &mut MdbColumn) -> Vec
 
 /// static size_t mdb_copy_ole(MdbHandle *mdb, void *dest, int start, int size)
 /// (only compiled with MDB_COPY_OLE; kept for completeness)
-unsafe fn mdb_copy_ole(mdb: &mut MdbHandle, dest: &mut [u8], start: i32, size: i32) -> usize {
+fn mdb_copy_ole(mdb: &mut MdbHandle, dest: &mut [u8], start: i32, size: i32) -> usize {
     let ole_len: u32;
     let mut row_start: i32 = 0;
     let mut pg_row: i32;
@@ -899,7 +911,7 @@ unsafe fn mdb_copy_ole(mdb: &mut MdbHandle, dest: &mut [u8], start: i32, size: i
 }
 
 /// static char *mdb_memo_to_string(MdbHandle *mdb, int start, int size)
-unsafe fn mdb_memo_to_string(mdb: &mut MdbHandle, start: i32, size: i32) -> Vec<u8> {
+fn mdb_memo_to_string(mdb: &mut MdbHandle, start: i32, size: i32) -> Vec<u8> {
     let memo_len: u32;
     let mut row_start: i32 = 0;
     let mut pg_row: i32;
@@ -984,7 +996,7 @@ part is the days from 12/30/1899 and the fractional
 part is the fractional part of one day. */
 
 /// void mdb_tm_to_date(struct tm *t, double *td)
-pub unsafe fn mdb_tm_to_date(t: *mut Tm, td: *mut f64) {
+pub fn mdb_tm_to_date(t: &Tm, td: &mut f64) {
     let yr: std::os::raw::c_short = ((*t).tm_year + 1900) as std::os::raw::c_short;
     let leap: c_char =
         (((yr & 3) == 0) && ((yr as i32 % 100) != 0 || (yr as i32 % 400) == 0)) as c_char;
@@ -1005,7 +1017,7 @@ pub unsafe fn mdb_tm_to_date(t: *mut Tm, td: *mut f64) {
 }
 
 /// void mdb_date_to_tm(double td, struct tm *t)
-pub unsafe fn mdb_date_to_tm(td: f64, t: *mut Tm) {
+pub fn mdb_date_to_tm(td: f64, t: &mut Tm) {
     let mut day: i64;
     let time: i64;
     let mut yr: i64;
@@ -1073,7 +1085,7 @@ pub unsafe fn mdb_date_to_tm(td: f64, t: *mut Tm) {
 /// body has always derived the format from `mdb.date_fmt()` directly, so the
 /// parameter was dead. Dropping it lets all three callers pass byte slices
 /// instead of `.as_ptr()`-ing a `CStr` whose pointer was discarded.
-unsafe fn mdb_date_to_string(mdb: &mut MdbHandle, buf: &[u8], start: i32) -> Vec<u8> {
+fn mdb_date_to_string(mdb: &mut MdbHandle, buf: &[u8], start: i32) -> Vec<u8> {
     let mut t: Tm = Tm::default();
     let mdb_ref = &*mdb;
     let bind_size = mdb_ref.bind_size;
@@ -1235,7 +1247,7 @@ pub fn mdb_uuid_to_string_fmt(
 }
 
 /// char *mdb_col_to_string(MdbHandle *mdb, void *buf, int start, int datatype, int size)
-pub unsafe fn mdb_col_to_string(
+pub fn mdb_col_to_string(
     mdb: &mut MdbHandle,
     buf: &[u8],
     start: i32,
@@ -1296,7 +1308,7 @@ pub unsafe fn mdb_col_to_string(
 
 /// Like `mdb_col_to_string`, but returns the formatted text as an owned Rust
 /// `String`. No `g_free` needed.
-pub unsafe fn mdb_col_string(
+pub fn mdb_col_string(
     mdb: &mut MdbHandle,
     buf: &[u8],
     start: i32,

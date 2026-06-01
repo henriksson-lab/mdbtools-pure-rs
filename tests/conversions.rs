@@ -50,7 +50,7 @@ unsafe fn open() -> *mut MdbHandle {
 /// So the Access serial for 1994-11-16 is 34654.0.
 #[test]
 fn test_tm_to_date_known_serial() {
-    unsafe {
+    {
         let mut t: Tm = Tm::default();
         t.tm_year = 1994 - 1900;
         t.tm_mon = 10; // November (0-based)
@@ -69,7 +69,7 @@ fn test_tm_to_date_known_serial() {
 /// Round-trip several broken-down times through serial and back.
 #[test]
 fn test_date_round_trip() {
-    unsafe {
+    {
         // (year, mon0, mday, hour, min, sec)
         // NOTE: mdbtools' two date routines are not perfect inverses in leap
         // years. mdb_tm_to_date's forward formula (yr*365 + yr/4 - yr/100 +
@@ -134,7 +134,7 @@ fn test_date_round_trip() {
 /// accidental change to either routine.
 #[test]
 fn test_date_leap_year_offset_is_faithful() {
-    unsafe {
+    {
         let mut t: Tm = Tm::default();
         t.tm_year = 1996 - 1900;
         t.tm_mon = 6; // July

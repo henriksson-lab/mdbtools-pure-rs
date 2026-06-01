@@ -48,7 +48,7 @@ unsafe fn cstr(p: *const c_char) -> String {
 /// raw `mdb_fetch_row`).
 unsafe fn run_query(sql: *mut MdbSQL, query: &str) -> (Vec<String>, Vec<Vec<String>>) {
     let q = CString::new(query).unwrap();
-    let res = mdb_sql_run_query(sql, q.to_bytes());
+    let res = mdb_sql_run_query(&mut *sql, q.to_bytes());
     assert!(
         res.is_some(),
         "query failed: `{query}` err=`{}`",
@@ -63,7 +63,7 @@ unsafe fn run_query(sql: *mut MdbSQL, query: &str) -> (Vec<String>, Vec<Vec<Stri
     }
 
     let mut rows = Vec::new();
-    let cur_table = (*sql).cur_table.expect("cur_table").as_ptr();
+    let cur_table = (*sql).cur_table.as_deref_mut().expect("cur_table") as *mut MdbTableDef;
     while mdb_sql_fetch_row(&mut *sql, &mut *cur_table) != 0 {
         let mut row = Vec::new();
         for j in 0..ncols {
@@ -82,7 +82,7 @@ unsafe fn run_query(sql: *mut MdbSQL, query: &str) -> (Vec<String>, Vec<Vec<Stri
 /// Assert that `query` fails to parse / run (used for malformed input).
 unsafe fn assert_query_fails(sql: *mut MdbSQL, query: &str) {
     let q = CString::new(query).unwrap();
-    let res = mdb_sql_run_query(sql, q.to_bytes());
+    let res = mdb_sql_run_query(&mut *sql, q.to_bytes());
     assert!(
         res.is_none(),
         "query should have failed but did not: `{query}`"
@@ -167,7 +167,7 @@ fn test_top_and_limit_conflict_reports_error() {
         // the parse, so the query still produces a result. We assert the error
         // message was recorded.
         let q = CString::new("select top 5 CustomerID from Customers limit 5").unwrap();
-        let _ = mdb_sql_run_query(sql, q.to_bytes());
+        let _ = mdb_sql_run_query(&mut *sql, q.to_bytes());
         assert_ne!(
             mdb_sql_has_error(&*sql),
             0,
@@ -634,7 +634,7 @@ fn test_malformed_queries_fail() {
         assert_query_fails(sql, "select * from Customers where");
         // unknown column should fail at mdb_sql_select
         let q = CString::new("select NoSuchColumn from Customers").unwrap();
-        let res = mdb_sql_run_query(sql, q.to_bytes());
+        let res = mdb_sql_run_query(&mut *sql, q.to_bytes());
         assert!(res.is_none(), "selecting a nonexistent column should fail");
         assert_ne!(mdb_sql_has_error(&*sql), 0);
         mdb_sql_reset(&mut *sql);

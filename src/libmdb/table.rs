@@ -1,19 +1,18 @@
 //! Translation of `src/libmdb/table.c`
 
 use crate::libmdb::backend::mdb_get_colbacktype_string;
-use crate::libmdb::catalog::{mdb_catalog_entry, mdb_read_catalog};
+use crate::libmdb::catalog::{mdb_catalog_entry, mdb_catalog_entry_ref, mdb_read_catalog};
 use crate::libmdb::data::mdb_find_pg_row;
 use crate::libmdb::dump::mdb_buffer_dump;
 use crate::libmdb::fakeglib::*;
 use crate::libmdb::file::{mdb_get_byte, mdb_get_int16, mdb_get_int32, mdb_read_pg};
 use crate::libmdb::iconv::mdb_unicode2ascii;
-use crate::libmdb::index::{mdb_free_indices, mdb_index, mdb_index_dump, mdb_read_indices};
+use crate::libmdb::index::{mdb_free_indices, mdb_index_dump, mdb_index_ref, mdb_read_indices};
 use crate::libmdb::options::mdb_get_option;
 use crate::libmdb::props::mdb_dump_props;
 use crate::mdb_debug;
 use crate::mdbtools::*;
 use std::io::Write;
-use std::ptr;
 use std::ptr::NonNull;
 
 /* ------------------------------------------------------------------ */
@@ -142,8 +141,8 @@ pub unsafe fn mdb_read_table(
     if mdb_find_pg_row(
         &mut *mdb,
         pg_row,
-        ptr::addr_of_mut!(row_start),
-        ptr::addr_of_mut!((*table).map_sz),
+        &mut row_start,
+        &mut (*table).map_sz,
     ) != 0
     {
         eprintln!("mdb_read_table: Unable to find page row {}", pg_row);
@@ -180,8 +179,8 @@ pub unsafe fn mdb_read_table(
     if mdb_find_pg_row(
         &mut *mdb,
         pg_row,
-        ptr::addr_of_mut!(row_start),
-        ptr::addr_of_mut!((*table).freemap_sz),
+        &mut row_start,
+        &mut (*table).freemap_sz,
     ) != 0
     {
         eprintln!("mdb_read_table: Unable to find page row {}", pg_row);
@@ -228,8 +227,15 @@ pub unsafe fn mdb_read_table_by_name(
     // borrow `mdb`.
     let num_catalog = (*mdb).num_catalog;
     for i in 0..num_catalog {
-        let entry = mdb_catalog_entry(&(*mdb).catalog, i as usize);
-        if ascii_str_eq_ignore_case((*entry).name().to_bytes(), table_name) {
+        let idx = i as usize;
+        if ascii_str_eq_ignore_case(
+            mdb_catalog_entry_ref(&(*mdb).catalog, idx).name().to_bytes(),
+            table_name,
+        ) {
+            // `mdb_read_table` needs `&mut *mdb` and a mutable alias of the
+            // catalog entry living inside it — genuine self-aliasing, so the
+            // entry handoff stays raw.
+            let entry = mdb_catalog_entry(&(*mdb).catalog, idx);
             return mdb_read_table(&mut *mdb, &mut *entry);
         }
     }
@@ -480,7 +486,6 @@ pub unsafe fn mdb_table_dump(
     outfile: &mut dyn Write,
 ) {
     let mut coln: i32;
-    let mut idx: *mut MdbIndex;
     let mut pgnum: u32;
 
     let Some(table) = mdb_read_table(&mut *mdb, entry) else {
@@ -521,8 +526,8 @@ pub unsafe fn mdb_table_dump(
     }
 
     for i in 0..t.num_idxs {
-        idx = mdb_index(&t.indices, i as usize);
-        mdb_index_dump(&mut *table, &mut *idx);
+        let idx = mdb_index_ref(&t.indices, i as usize);
+        mdb_index_dump(t, idx);
     }
     if !t.usage_map.is_empty() {
         let _ = writeln!(outfile, "pages reserved by this object");

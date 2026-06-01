@@ -32,7 +32,8 @@ use crate::libmdb::data::{
 };
 use crate::libmdb::file::{mdb_close, mdb_open, mdb_read_pg};
 use crate::libmdb::table::{
-    mdb_column, mdb_free_tabledef, mdb_is_system_table, mdb_read_columns, mdb_read_table_by_name,
+    mdb_column, mdb_column_ref, mdb_free_tabledef, mdb_is_system_table, mdb_read_columns,
+    mdb_read_table_by_name,
 };
 use crate::mdbtools::{
     MdbCatalogEntry, MdbColumn, MdbFileFlags, MdbHandle, MdbTableDef, MDB_BIND_SIZE, MDB_TABLE,
@@ -854,9 +855,9 @@ impl<'a> Row<'a> {
             return None;
         }
         unsafe {
-            let col = mdb_column(&(*self.raw.as_ptr()).columns, idx);
-            let len = mdb_col_bound_len(&*col) as usize;
-            let buf = mdb_col_bound_value(&*col);
+            let col = mdb_column_ref(&self.raw.as_ref().columns, idx);
+            let len = mdb_col_bound_len(col) as usize;
+            let buf = mdb_col_bound_value(col);
             // Some columns NUL-terminate within `len`; trim to the first NUL.
             let upper = std::cmp::min(len, buf.len());
             let slice = &buf[..upper];
@@ -951,13 +952,13 @@ impl Sql {
         })?;
         let cpath = CString::new(s)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL byte"))?;
-        let raw = unsafe { mdb_sql_init() };
+        let raw = mdb_sql_init();
         if raw.is_null() {
             return Err(io::Error::other("mdb_sql_init returned NULL"));
         }
         let h = unsafe { mdb_sql_open(&mut *raw, cpath.to_bytes()) };
         if h.is_none() {
-            unsafe { mdb_sql_exit(raw) };
+            mdb_sql_exit(raw);
             return Err(io::Error::other(format!(
                 "mdb_sql_open failed for `{}`",
                 p.display()
@@ -989,7 +990,7 @@ impl Sql {
         let q = CString::new(sql_text).map_err(|_| {
             io::Error::new(io::ErrorKind::InvalidInput, "SQL text contains NUL byte")
         })?;
-        let res = unsafe { mdb_sql_run_query(self.raw_ptr(), q.to_bytes()) };
+        let res = unsafe { mdb_sql_run_query(&mut *self.raw_ptr(), q.to_bytes()) };
         if res.is_none() {
             return Err(io::Error::other("mdb_sql_run_query returned NULL"));
         }
@@ -1017,7 +1018,7 @@ impl Drop for Sql {
         // mdb_sql_close closes the handle if open; mdb_sql_exit frees
         // the rest. mdb_sql_exit also calls mdb_close internally when
         // mdb is non-null, so just call exit.
-        unsafe { mdb_sql_exit(self.raw_ptr()) };
+        mdb_sql_exit(self.raw_ptr());
     }
 }
 
@@ -1064,12 +1065,16 @@ impl<'a> SqlRows<'a> {
         if self.exhausted {
             return None;
         }
-        let cur = self.sql().cur_table;
-        let Some(cur) = cur else {
-            self.exhausted = true;
-            return None;
+        // `cur_table` lives inside `*self.sql`; take a raw pointer to it (no live
+        // borrow) so the two `&mut` args of `mdb_sql_fetch_row` don't conflict.
+        let cur: *mut MdbTableDef = match unsafe { (*self.sql.as_ptr()).cur_table.as_deref_mut() } {
+            Some(t) => t,
+            None => {
+                self.exhausted = true;
+                return None;
+            }
         };
-        let rc = unsafe { mdb_sql_fetch_row(&mut *self.sql.as_ptr(), &mut *cur.as_ptr()) };
+        let rc = unsafe { mdb_sql_fetch_row(&mut *self.sql.as_ptr(), &mut *cur) };
         if rc == 0 {
             self.exhausted = true;
             None

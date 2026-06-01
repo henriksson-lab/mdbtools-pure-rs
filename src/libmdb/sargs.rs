@@ -160,7 +160,7 @@ pub fn mdb_find_indexable_sargs(table: &mut MdbTableDef, node: &mut MdbSargNode)
 }
 
 /// int mdb_test_sarg(MdbHandle *mdb, MdbColumn *col, MdbSargNode *node, MdbField *field)
-pub unsafe fn mdb_test_sarg(
+pub fn mdb_test_sarg(
     mdb: &mut MdbHandle,
     col: &MdbColumn,
     node: &mut MdbSargNode,

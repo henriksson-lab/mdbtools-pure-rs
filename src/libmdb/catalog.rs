@@ -6,7 +6,7 @@ use crate::libmdb::data::{
 };
 use crate::libmdb::fakeglib::*;
 use crate::libmdb::props::{mdb_free_props, mdb_kkd_to_props};
-use crate::libmdb::table::{mdb_column, mdb_free_tabledef, mdb_read_columns, mdb_read_table};
+use crate::libmdb::table::{mdb_column_ref, mdb_free_tabledef, mdb_read_columns, mdb_read_table};
 use crate::mdbtools::*;
 use std::io::Write;
 use std::ptr;
@@ -195,31 +195,38 @@ pub unsafe fn mdb_read_catalog(mdb: &mut MdbHandle, objtype: i32) -> bool {
             mdb_free_catalog(mdb);
             break 'cleanup;
         }
-        // Column pointers to read each bound value from after every fetch.
-        let cols = &(*table_raw).columns;
-        let col_id_p = mdb_column(cols, (col_id - 1) as usize);
-        let col_name_p = mdb_column(cols, (col_name - 1) as usize);
-        let col_type_p = mdb_column(cols, (col_type - 1) as usize);
-        let col_flags_p = mdb_column(cols, (col_flags - 1) as usize);
-        let col_props = mdb_column(cols, (i - 1) as usize);
+        // Column indices to read each bound value from after every fetch.
+        // (Re-borrowed each iteration via `mdb_column_ref` so we never hold a
+        // column borrow across the `mdb_fetch_row` mutation of the table.)
+        let col_id_i = (col_id - 1) as usize;
+        let col_name_i = (col_name - 1) as usize;
+        let col_type_i = (col_type - 1) as usize;
+        let col_flags_i = (col_flags - 1) as usize;
+        let col_props_i = (i - 1) as usize;
 
         mdb_rewind_table(&mut *table_raw);
 
         while mdb_fetch_row(&mut *mdb, &mut *table_raw) != 0 {
-            let type_ = c_atoi_bytes(nul_terminated_bytes(mdb_col_bound_value(&*col_type_p)));
+            let cols = &(*table_raw).columns;
+            let col_type_p = mdb_column_ref(cols, col_type_i);
+            let type_ = c_atoi_bytes(nul_terminated_bytes(mdb_col_bound_value(col_type_p)));
             if objtype == MDB_ANY || type_ == objtype {
                 //fprintf(stderr, "obj_id: %10ld objtype: %-3d (0x%04x) obj_name: %s\n",
                 //	(atol(obj_id) & 0x00FFFFFF), type, type, obj_name);
                 let mut entry_val = MdbCatalogEntry::default();
                 {
+                    let cols = &(*table_raw).columns;
+                    let col_name_p = mdb_column_ref(cols, col_name_i);
+                    let col_id_p = mdb_column_ref(cols, col_id_i);
+                    let col_flags_p = mdb_column_ref(cols, col_flags_i);
                     let e = &mut entry_val;
                     let dst = &mut e.object_name[..];
-                    copy_bytes_into(dst, nul_terminated_bytes(mdb_col_bound_value(&*col_name_p)));
+                    copy_bytes_into(dst, nul_terminated_bytes(mdb_col_bound_value(col_name_p)));
                     e.object_type = type_ & 0x7F;
-                    e.table_pg = (c_atol_bytes(nul_terminated_bytes(mdb_col_bound_value(&*col_id_p)))
+                    e.table_pg = (c_atol_bytes(nul_terminated_bytes(mdb_col_bound_value(col_id_p)))
                         & 0x00FFFFFF) as u64;
                     e.flags =
-                        c_atol_bytes(nul_terminated_bytes(mdb_col_bound_value(&*col_flags_p))) as i32;
+                        c_atol_bytes(nul_terminated_bytes(mdb_col_bound_value(col_flags_p))) as i32;
                 }
                 // Push the value, then re-derive a raw pointer to it from the
                 // Vec for the `(*entry).props = …` write below (no further
@@ -230,8 +237,9 @@ pub unsafe fn mdb_read_catalog(mdb: &mut MdbHandle, objtype: i32) -> bool {
                     m.catalog.push(entry_val);
                     m.catalog.last_mut().unwrap() as *mut MdbCatalogEntry
                 };
-                if mdb_col_bound_len(&*col_props) != 0 {
-                    let kkd = mdb_ole_read_full(&mut *mdb, &mut *col_props);
+                if mdb_col_bound_len(mdb_column_ref(&(*table_raw).columns, col_props_i)) != 0 {
+                    let col_props = &mut (&mut (*table_raw).columns)[col_props_i];
+                    let kkd = mdb_ole_read_full(&mut *mdb, col_props);
                     if !kkd.is_empty() {
                         (*entry).props = mdb_kkd_to_props(&mut *mdb, &kkd);
                     }

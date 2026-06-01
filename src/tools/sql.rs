@@ -153,7 +153,7 @@ unsafe fn do_set_cmd(sql: &mut MdbSQL, s: &[u8], options: &mut SqlOutputOptions)
             println!("Usage: set stats [on|off]");
             return;
         };
-        let Some(sql_mdb) = (*sql).mdb.map(std::ptr::NonNull::as_ptr) else {
+        let Some(sql_mdb) = (*sql).mdb.as_deref_mut().map(|m| m as *mut MdbHandle) else {
             println!("No database connected");
             return;
         };
@@ -215,10 +215,9 @@ unsafe fn run_query(
     mdb_sql_run_query(sql, mybuf);
     if mdb_sql_has_error(sql) == 0 {
         if options.showplan {
-            let Some(cur_table) = sql.cur_table.map(std::ptr::NonNull::as_ptr) else {
+            let Some(table_ref) = sql.cur_table.as_deref() else {
                 return;
             };
-            let table_ref: &MdbTableDef = &*cur_table;
             if let Some(mut node) = table_ref.sarg_tree {
                 mdb_sql_dump_node(node.as_mut(), 0);
             }
@@ -276,14 +275,6 @@ fn print_rows_retrieved(out: &mut dyn Write, row_count: u64) {
     let _ = out.flush();
 }
 
-fn sql_columns(sql: &MdbSQL) -> Vec<*mut MdbSQLColumn> {
-    (*sql)
-        .columns
-        .iter()
-        .map(|c| c.as_ref() as *const MdbSQLColumn as *mut MdbSQLColumn)
-        .collect()
-}
-
 fn sql_bound_values<'a>(sql: &'a MdbSQL) -> impl Iterator<Item = &'a [u8]> {
     (0..sql.bound_values.len()).map(move |i| mdb_sql_bound_value(sql, i))
 }
@@ -300,17 +291,16 @@ unsafe fn dump_results(
         Some(d) => d.to_vec(),
         None => b"\t".to_vec(),
     };
-    let columns = sql_columns(sql);
-    let Some(cur_table) = sql.cur_table.map(std::ptr::NonNull::as_ptr) else {
+    let Some(cur_table) = sql.cur_table.as_deref_mut().map(|t| t as *mut MdbTableDef) else {
         return;
     };
 
     if options.headers {
-        for (idx, &sqlcol) in columns.iter().enumerate() {
+        for (idx, sqlcol) in sql.columns.iter().enumerate() {
             if idx != 0 {
                 let _ = out.write_all(&delim_bytes);
             }
-            let _ = out.write_all((*sqlcol).name_bytes());
+            let _ = out.write_all(sqlcol.name_bytes());
         }
         let _ = out.write_all(b"\n");
         let _ = out.flush();
@@ -332,15 +322,15 @@ unsafe fn dump_results(
 
 /// void dump_results_pp(FILE *out, MdbSQL *sql)
 unsafe fn dump_results_pp(out: &mut dyn Write, sql: &mut MdbSQL, options: &SqlOutputOptions) {
-    let Some(cur_table) = (*sql).cur_table.map(std::ptr::NonNull::as_ptr) else {
+    let Some(cur_table) = (*sql).cur_table.as_deref_mut().map(|t| t as *mut MdbTableDef) else {
         return;
     };
-    let columns = sql_columns(&*sql);
+    let num_columns = sql.columns.len();
 
     /* print header */
     if options.headers {
-        for (j, &sqlcol) in columns.iter().enumerate() {
-            let sqlcol_ref: &mut MdbSQLColumn = &mut *sqlcol;
+        for j in 0..num_columns {
+            let sqlcol_ref: &mut MdbSQLColumn = &mut sql.columns[j];
             let name_len = sqlcol_ref.name_bytes().len();
             if name_len > sqlcol_ref.disp_size as usize {
                 sqlcol_ref.disp_size = name_len as i32;
@@ -349,8 +339,8 @@ unsafe fn dump_results_pp(out: &mut dyn Write, sql: &mut MdbSQL, options: &SqlOu
         }
         let _ = out.write_all(b"\n");
         let _ = out.flush();
-        for (j, &sqlcol) in columns.iter().enumerate() {
-            let sqlcol_ref: &MdbSQLColumn = &*sqlcol;
+        for j in 0..num_columns {
+            let sqlcol_ref: &MdbSQLColumn = &sql.columns[j];
             print_value_bytes(
                 out,
                 sqlcol_ref.name_bytes(),
@@ -362,8 +352,8 @@ unsafe fn dump_results_pp(out: &mut dyn Write, sql: &mut MdbSQL, options: &SqlOu
         let _ = out.flush();
     }
 
-    for (j, &sqlcol) in columns.iter().enumerate() {
-        let sqlcol_ref: &MdbSQLColumn = &*sqlcol;
+    for j in 0..num_columns {
+        let sqlcol_ref: &MdbSQLColumn = &sql.columns[j];
         print_break(out, sqlcol_ref.disp_size, (j == 0) as i32);
     }
     let _ = out.write_all(b"\n");
@@ -371,17 +361,17 @@ unsafe fn dump_results_pp(out: &mut dyn Write, sql: &mut MdbSQL, options: &SqlOu
 
     /* print each row */
     while mdb_sql_fetch_row(&mut *sql, &mut *cur_table) != 0 {
-        for (j, (&sqlcol, value)) in columns.iter().zip(sql_bound_values(&*sql)).enumerate() {
-            let sqlcol_ref: &MdbSQLColumn = &*sqlcol;
-            print_value_bytes(out, value, sqlcol_ref.disp_size, (j == 0) as i32);
+        for (j, value) in sql_bound_values(&*sql).enumerate() {
+            let disp_size = sql.columns[j].disp_size;
+            print_value_bytes(out, value, disp_size, (j == 0) as i32);
         }
         let _ = out.write_all(b"\n");
         let _ = out.flush();
     }
 
     /* footer */
-    for (j, &sqlcol) in columns.iter().enumerate() {
-        let sqlcol_ref: &MdbSQLColumn = &*sqlcol;
+    for j in 0..num_columns {
+        let sqlcol_ref: &MdbSQLColumn = &sql.columns[j];
         print_break(out, sqlcol_ref.disp_size, (j == 0) as i32);
     }
     let _ = out.write_all(b"\n");

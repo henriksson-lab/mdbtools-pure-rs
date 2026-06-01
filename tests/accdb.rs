@@ -368,7 +368,7 @@ fn test_accdb_version_and_unicode() {
 /// Helper: run a SQL query and return (column names, rows-as-strings).
 unsafe fn run_query(sql: *mut MdbSQL, query: &str) -> (Vec<String>, Vec<Vec<String>>) {
     let q = CString::new(query).unwrap();
-    let res = mdb_sql_run_query(sql, q.to_bytes());
+    let res = mdb_sql_run_query(&mut *sql, q.to_bytes());
     assert!(
         res.is_some(),
         "query failed: `{query}` err=`{}`",
@@ -383,8 +383,8 @@ unsafe fn run_query(sql: *mut MdbSQL, query: &str) -> (Vec<String>, Vec<Vec<Stri
     }
 
     let mut rows = Vec::new();
-    let cur_table = (*sql).cur_table.expect("cur_table").as_ptr();
-    let mdb = (*sql).mdb.expect("sql mdb handle").as_ptr();
+    let cur_table = (*sql).cur_table.as_deref_mut().expect("cur_table") as *mut MdbTableDef;
+    let mdb = (*sql).mdb.as_deref_mut().expect("sql mdb handle") as *mut MdbHandle;
     while mdb_fetch_row(&mut *mdb, &mut *cur_table) != 0 {
         let mut row = Vec::new();
         for j in 0..ncols {

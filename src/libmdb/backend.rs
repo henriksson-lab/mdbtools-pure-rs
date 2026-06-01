@@ -1,4 +1,4 @@
-use crate::libmdb::catalog::mdb_catalog_entry;
+use crate::libmdb::catalog::{mdb_catalog_entry, mdb_catalog_entry_ref};
 use crate::libmdb::data::*;
 use crate::libmdb::fakeglib::*;
 use crate::libmdb::iconv::*;
@@ -1369,10 +1369,10 @@ pub unsafe fn mdb_set_default_backend(mdb: &mut MdbHandle, backend_name: &[u8]) 
 /// static char *mdb_get_index_name(int backend, MdbTableDef *table, MdbIndex *idx)
 fn mdb_get_index_name(
     backend: i32,
-    table: &mut MdbTableDef,
-    idx: &mut MdbIndex,
+    table: &MdbTableDef,
+    idx: &MdbIndex,
 ) -> Vec<u8> {
-    let idx_ref = &*idx;
+    let idx_ref = idx;
 
     match backend {
         x if x == MDB_BACKEND_MYSQL => {
@@ -1385,7 +1385,7 @@ fn mdb_get_index_name(
             }
         }
         _ => {
-            let t = &*table;
+            let t = table;
             if idx_ref.index_type == 1 {
                 [t.name().to_bytes(), b"_pkey"].concat()
             } else {
@@ -1472,8 +1472,7 @@ unsafe fn mdb_print_indexes(
     let quoted_table_name = normalise_case(&quote_schema_name(ns, t.name().to_bytes()));
 
     for i in 0..t.num_idxs {
-        let idx = mdb_index(&t.indices, i as usize);
-        let idx_ref = &*idx;
+        let idx_ref = mdb_index_ref(&t.indices, i as usize);
         if idx_ref.index_type == 2 {
             continue;
         }
@@ -1482,7 +1481,7 @@ unsafe fn mdb_print_indexes(
             continue;
         }
 
-        let index_name = mdb_get_index_name(backend, table, &mut *idx);
+        let index_name = mdb_get_index_name(backend, t, idx_ref);
         let quoted_name = match backend {
             // PostgreSQL index/constraint names are never namespaced in DDL.
             x if x == MDB_BACKEND_POSTGRES => quote_schema_name(None, &index_name),
@@ -1625,7 +1624,10 @@ unsafe fn mdb_get_relationships(
             (*mdb).relationships_cols[i] = if n < 1 {
                 None
             } else {
-                NonNull::new(mdb_column(&(*rt).columns, (n - 1) as usize))
+                // Store a stable alias into the relationships table's columns
+                // (later read via `colval` after each fetch). Built from a safe
+                // shared ref rather than a raw `mdb_column` element pointer.
+                Some(NonNull::from(mdb_column_ref(&(*rt).columns, (n - 1) as usize)))
             };
         }
         mdb_rewind_table(&mut *rt);
@@ -2068,15 +2070,18 @@ pub unsafe fn mdb_print_schema(
 
     let num_catalog = (*mdb).num_catalog;
     for i in 0..num_catalog {
-        entry = mdb_catalog_entry(&(*mdb).catalog, i as usize);
-        let e = &*entry;
-        if e.object_type == MDB_TABLE {
-            if tab.map_or(false, |t| e.name_bytes() == t)
-                || (tab.is_none() && mdb_is_user_table(&*entry) != 0)
-            {
-                generate_table_schema(&mut *mdb, outfile, &mut *entry, ns, export_options);
-                success = 1;
-            }
+        let idx = i as usize;
+        let e = mdb_catalog_entry_ref(&(*mdb).catalog, idx);
+        if e.object_type == MDB_TABLE
+            && (tab.map_or(false, |t| e.name_bytes() == t)
+                || (tab.is_none() && mdb_is_user_table(e) != 0))
+        {
+            // `generate_table_schema` needs `&mut *mdb` and a mutable alias of
+            // the catalog entry living inside it — genuine self-aliasing, so the
+            // entry handoff stays raw.
+            entry = mdb_catalog_entry(&(*mdb).catalog, idx);
+            generate_table_schema(&mut *mdb, outfile, &mut *entry, ns, export_options);
+            success = 1;
         }
     }
     let _ = outfile.write_all(b"\n");

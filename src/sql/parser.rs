@@ -72,7 +72,7 @@ impl<'a> Parser<'a> {
 
     /// Report a parse error: this mirrors the bison `error` production, which
     /// runs `mdb_sql_reset` and makes yyparse return non-zero.
-    unsafe fn fail(&mut self) {
+    fn fail(&mut self) {
         if !self.error {
             self.error = true;
             mdb_sql_reset(&mut *self.mdb);
@@ -81,7 +81,7 @@ impl<'a> Parser<'a> {
 
     /// Consume a token of the given type, or fail.  Returns the semantic value
     /// captured at the moment of consumption.
-    unsafe fn expect(&mut self, t: i32) -> YYSTYPE {
+    fn expect(&mut self, t: i32) -> YYSTYPE {
         if self.tok == t {
             let v = std::mem::take(&mut self.lval);
             self.advance();
@@ -102,7 +102,7 @@ impl<'a> Parser<'a> {
     /* -------------------------------------------------------------- */
 
     /// stmt: query | error
-    unsafe fn stmt(&mut self) {
+    fn stmt(&mut self) {
         self.query();
         if self.error {
             return;
@@ -115,7 +115,7 @@ impl<'a> Parser<'a> {
     }
 
     /// query: the five top-level statement forms, dispatched by first token.
-    unsafe fn query(&mut self) {
+    fn query(&mut self) {
         match self.tok {
             SELECT => {
                 self.advance();
@@ -188,7 +188,7 @@ impl<'a> Parser<'a> {
     }
 
     /// top_clause: /empty/ | TOP NUMBER | TOP NUMBER PERCENT
-    unsafe fn top_clause(&mut self) {
+    fn top_clause(&mut self) {
         if self.tok != TOP {
             return;
         }
@@ -208,7 +208,7 @@ impl<'a> Parser<'a> {
     }
 
     /// where_clause: /empty/ | WHERE sarg_list
-    unsafe fn where_clause(&mut self) {
+    fn where_clause(&mut self) {
         if self.tok != WHERE {
             return;
         }
@@ -217,7 +217,7 @@ impl<'a> Parser<'a> {
     }
 
     /// limit_clause: /empty/ | LIMIT NUMBER
-    unsafe fn limit_clause(&mut self) {
+    fn limit_clause(&mut self) {
         if self.tok != LIMIT {
             return;
         }
@@ -242,7 +242,7 @@ impl<'a> Parser<'a> {
     ///
     /// The semantic actions (`mdb_sql_add_or/and/not`) run after both operands
     /// are parsed, matching the bottom-up tree construction in the C builders.
-    unsafe fn sarg_list(&mut self, min_bp: i32) {
+    fn sarg_list(&mut self, min_bp: i32) {
         // --- prefix / primary ---
         self.sarg_prefix();
         if self.error {
@@ -274,7 +274,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Handles the prefix `NOT`, parenthesised groups, and a bare `sarg`.
-    unsafe fn sarg_prefix(&mut self) {
+    fn sarg_prefix(&mut self) {
         match self.tok {
             NOT => {
                 self.advance();
@@ -305,7 +305,7 @@ impl<'a> Parser<'a> {
     /// | constant operator identifier
     /// | constant operator constant
     /// | identifier nulloperator
-    unsafe fn sarg(&mut self) {
+    fn sarg(&mut self) {
         if self.tok == NAME || self.tok == IDENT {
             // identifier ...
             let id = std::mem::take(&mut self.lval);
@@ -367,7 +367,7 @@ impl<'a> Parser<'a> {
     }
 
     /// operator: EQ|GT|LT|LTEQ|GTEQ|NEQ|LIKE|ILIKE  -> MDB_* code
-    unsafe fn operator(&mut self) -> i32 {
+    fn operator(&mut self) -> i32 {
         let r = match self.tok {
             EQ => MDB_EQUAL,
             GT => MDB_GT,
@@ -387,7 +387,7 @@ impl<'a> Parser<'a> {
     }
 
     /// nulloperator: IS NUL -> MDB_ISNULL | IS NOT NUL -> MDB_NOTNULL
-    unsafe fn nulloperator(&mut self) -> i32 {
+    fn nulloperator(&mut self) -> i32 {
         self.expect(IS);
         if self.error {
             return 0;
@@ -404,7 +404,7 @@ impl<'a> Parser<'a> {
 
     /// constant: STRPTIME constant ',' constant CLOSING | NUMBER | STRING
     /// Returns owned token bytes.
-    unsafe fn constant(&mut self) -> Vec<u8> {
+    fn constant(&mut self) -> Vec<u8> {
         match self.tok {
             STRPTIME => {
                 self.advance();
@@ -444,7 +444,7 @@ impl<'a> Parser<'a> {
     }
 
     /// database: PATH | NAME | IDENT
-    unsafe fn database(&mut self) -> Vec<u8> {
+    fn database(&mut self) -> Vec<u8> {
         if self.tok == PATH || self.tok == NAME || self.tok == IDENT {
             let v = std::mem::take(&mut self.lval);
             self.advance();
@@ -456,7 +456,7 @@ impl<'a> Parser<'a> {
     }
 
     /// table: identifier
-    unsafe fn table(&mut self) {
+    fn table(&mut self) {
         if self.tok == NAME || self.tok == IDENT {
             let v = std::mem::take(&mut self.lval);
             self.advance();
@@ -468,7 +468,7 @@ impl<'a> Parser<'a> {
 
     /// column_list:
     ///     COUNT '*' CLOSING | '*' | column | column ',' column_list
-    unsafe fn column_list(&mut self) {
+    fn column_list(&mut self) {
         if self.tok == COUNT {
             self.advance();
             self.expect(b'*' as i32);
@@ -502,7 +502,7 @@ impl<'a> Parser<'a> {
     }
 
     /// column: identifier
-    unsafe fn column(&mut self) {
+    fn column(&mut self) {
         if self.tok == NAME || self.tok == IDENT {
             let v = std::mem::take(&mut self.lval);
             self.advance();
@@ -522,7 +522,7 @@ fn is_constant_start(tok: i32) -> bool {
 ///
 /// Entry point that drives the recursive-descent parser.  Returns 0 on
 /// success and 1 on a parse error, matching bison's convention.
-pub unsafe fn yyparse(mdb: &mut MdbSQL, lexer: Lexer) -> i32 {
+pub fn yyparse(mdb: &mut MdbSQL, lexer: Lexer) -> i32 {
     let mut parser = Parser::new(mdb, lexer);
     parser.stmt();
     if parser.error {

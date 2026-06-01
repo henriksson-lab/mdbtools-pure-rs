@@ -317,13 +317,19 @@ pub struct _hstmt {
     pub sqlState: [c_char; 6],
     pub ole_str: *mut c_char,
     pub ole_len: usize,
-    pub bind_head: *mut _sql_bind_info,
+    /// Owned list of column bindings (was a `*mut _sql_bind_info` C linked list).
+    pub bind_columns: Vec<_sql_bind_info>,
     pub rows_affected: i32,
     pub icol: i32,
     pub pos: i32,
 }
 
 /// struct _sql_bind_info
+///
+/// Originally a node in a C-style linked list (had a `next: *mut _sql_bind_info`).
+/// The list is now an owned `Vec<_sql_bind_info>` on `_hstmt`, so `next` is gone.
+/// `column_lenbind` and `varaddr` remain raw: they point at the APPLICATION's
+/// caller-supplied buffers (`pcbValue` / `rgbValue` from `SQLBindCol`).
 #[repr(C)]
 pub struct _sql_bind_info {
     pub column_number: i32,
@@ -331,7 +337,6 @@ pub struct _sql_bind_info {
     pub column_bindlen: SQLLEN,
     pub column_lenbind: *mut SQLLEN,
     pub varaddr: *mut c_char,
-    pub next: *mut _sql_bind_info,
 }
 
 // Note: `_mdb_odbc_ascii2unicode` is declared in mdbodbc.h but defined in

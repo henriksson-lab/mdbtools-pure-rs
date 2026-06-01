@@ -14,7 +14,6 @@ use crate::libmdb::rc4::mdbi_rc4;
 use crate::libmdb::table::mdb_column_ref;
 use crate::mdb_debug;
 use crate::mdbtools::*;
-use std::os::raw::c_char;
 
 /// IS_JET3(mdb) macro
 ///
@@ -738,7 +737,7 @@ pub unsafe fn mdb_insert_row(
     let new_row_size: i32;
     let mut row_buffer: [u8; 4096] = [0; 4096];
     let entry: *mut MdbCatalogEntry = &*(*table).entry as *const MdbCatalogEntry as *mut MdbCatalogEntry;
-    let fmt: *const MdbFormatConstants = (*mdb).fmt;
+    let fmt: &'static MdbFormatConstants = (*mdb).fmt;
     let pgnum: i32;
     let rownum: u16;
 
@@ -786,19 +785,23 @@ pub unsafe fn mdb_add_row_to_pg(
     row_buffer: &[u8],
     new_row_size: i32,
 ) -> u16 {
-    let new_pg: *mut u8;
-    // Owned backing buffer for the non-temp path (temp pages live in
-    // `temp_table_pages`). `new_pg` points into whichever buffer is active.
-    let mut owned_pg: Vec<u8> = Vec::new();
     let mut num_rows: i32;
     let mut pos: i32;
     let mut row_start: i32 = 0;
     let mut row_size: usize = 0;
     let entry: *mut MdbCatalogEntry = &*(*table).entry as *const MdbCatalogEntry as *mut MdbCatalogEntry;
-    let fmt: *const MdbFormatConstants = (*mdb).fmt;
+    let fmt: &'static MdbFormatConstants = (*mdb).fmt;
+    let pg_size = fmt.pg_size as usize;
+    let rco = fmt.row_count_offset as i32;
 
-    if (*table).is_temp_table != 0 {
-        // Ensure there is a last page with room; push BEFORE taking a pointer.
+    let is_temp = (*table).is_temp_table != 0;
+
+    // Build the page in an owned local buffer (`new_pg`), then write it back to
+    // either the temp-page Vec or `mdb.pg_buf`. No raw aliasing of either.
+    let mut new_pg: Vec<u8>;
+
+    if is_temp {
+        // Ensure there is a last page with room; push BEFORE editing.
         let need_new = if (*table).temp_table_pages.is_empty() {
             true
         } else {
@@ -808,79 +811,61 @@ pub unsafe fn mdb_add_row_to_pg(
         if need_new {
             (*table).temp_table_pages.push(mdb_new_data_pg(&*mdb, &*entry));
         }
-        new_pg = (*table).temp_table_pages.last_mut().unwrap().as_mut_ptr();
+        // Take ownership of the last page to edit, put it back at the end.
+        new_pg = (*table).temp_table_pages.pop().unwrap();
 
-        num_rows = mdb_get_int16(std::slice::from_raw_parts(new_pg as *const u8, (*fmt).pg_size as usize), (*fmt).row_count_offset as i32);
+        num_rows = mdb_get_int16(&new_pg, rco);
         pos = if num_rows == 0 {
-            (*fmt).pg_size as i32
+            pg_size as i32
         } else {
-            mdb_get_int16(std::slice::from_raw_parts(new_pg as *const u8, (*fmt).pg_size as usize), (*fmt).row_count_offset as i32 + (num_rows * 2))
+            mdb_get_int16(&new_pg, rco + (num_rows * 2))
         };
     } else {
         /* is not a temp table */
-        owned_pg = mdb_new_data_pg(&*mdb, &*entry);
-        new_pg = owned_pg.as_mut_ptr();
+        new_pg = mdb_new_data_pg(&*mdb, &*entry);
 
-        num_rows = mdb_get_int16(
-            &(*mdb).pg_buf,
-            (*fmt).row_count_offset as i32,
-        );
-        pos = (*fmt).pg_size as i32;
+        num_rows = mdb_get_int16(&(*mdb).pg_buf, rco);
+        pos = pg_size as i32;
 
         /* copy existing rows */
         for i in 0..num_rows {
             mdb_find_row(&mut *mdb, i, &mut row_start, &mut row_size);
             pos -= row_size as i32;
-            std::ptr::copy_nonoverlapping(
-                (*mdb).pg_buf.as_ptr().add(row_start as usize),
-                (new_pg as *mut u8).add(pos as usize),
-                row_size,
-            );
-            mdb_put_int16(
-                std::slice::from_raw_parts_mut(new_pg as *mut u8, (*fmt).pg_size as usize),
-                ((*fmt).row_count_offset as i32 + 2 + (i * 2)) as u32,
-                pos as u32,
-            );
+            let src = row_start as usize;
+            let dst = pos as usize;
+            new_pg[dst..dst + row_size].copy_from_slice(&(*mdb).pg_buf[src..src + row_size]);
+            mdb_put_int16(&mut new_pg, (rco + 2 + (i * 2)) as u32, pos as u32);
         }
     }
 
     /* add our new row */
     pos -= new_row_size;
-    std::ptr::copy_nonoverlapping(
-        row_buffer.as_ptr(),
-        (new_pg as *mut u8).add(pos as usize),
-        new_row_size as usize,
-    );
+    {
+        let dst = pos as usize;
+        new_pg[dst..dst + new_row_size as usize]
+            .copy_from_slice(&row_buffer[..new_row_size as usize]);
+    }
     /* add row to the row offset table */
-    mdb_put_int16(
-        std::slice::from_raw_parts_mut(new_pg as *mut u8, (*fmt).pg_size as usize),
-        ((*fmt).row_count_offset as i32 + 2 + (num_rows * 2)) as u32,
-        pos as u32,
-    );
+    mdb_put_int16(&mut new_pg, (rco + 2 + (num_rows * 2)) as u32, pos as u32);
 
     /* update number rows on this page */
     num_rows += 1;
-    mdb_put_int16(
-        std::slice::from_raw_parts_mut(new_pg as *mut u8, (*fmt).pg_size as usize),
-        (*fmt).row_count_offset as u32,
-        num_rows as u32,
-    );
+    mdb_put_int16(&mut new_pg, rco as u32, num_rows as u32);
 
     /* update the freespace */
     mdb_put_int16(
-        std::slice::from_raw_parts_mut(new_pg as *mut u8, (*fmt).pg_size as usize),
+        &mut new_pg,
         2,
-        (pos - (*fmt).row_count_offset as i32 - 2 - (num_rows * 2)) as u32,
+        (pos - rco - 2 - (num_rows * 2)) as u32,
     );
 
-    /* copy new page over old */
-    if (*table).is_temp_table == 0 {
-        std::ptr::copy_nonoverlapping(
-            new_pg as *const u8,
-            (*mdb).pg_buf.as_mut_ptr(),
-            (*fmt).pg_size as usize,
-        );
-        // `owned_pg` (the non-temp page) drops at function end — no manual free.
+    if is_temp {
+        // Put the edited page back where it came from.
+        (*table).temp_table_pages.push(new_pg);
+    } else {
+        /* copy new page over old */
+        (*mdb).pg_buf[..pg_size].copy_from_slice(&new_pg[..pg_size]);
+        // `new_pg` (the non-temp page) drops at function end — no manual free.
     }
 
     num_rows as u16
@@ -990,7 +975,6 @@ pub unsafe fn mdb_replace_row(
     let entry: *mut MdbCatalogEntry = &*(*table).entry as *const MdbCatalogEntry as *mut MdbCatalogEntry;
     let pg_size: i32 = (*(*mdb).fmt).pg_size as i32;
     let rco: i32 = (*(*mdb).fmt).row_count_offset as i32;
-    let new_pg: *mut u8;
     let num_rows: u16;
     let mut row_start: i32 = 0;
     let mut row_size: usize = 0;
@@ -1006,15 +990,11 @@ pub unsafe fn mdb_replace_row(
         row,
         (*table).cur_phys_pg
     );
-    let mut new_pg_buf: Vec<u8> = mdb_new_data_pg(&*mdb, &*entry);
-    new_pg = new_pg_buf.as_mut_ptr();
+    // Build the page in an owned local buffer, then copy back over `pg_buf`.
+    let mut new_pg: Vec<u8> = mdb_new_data_pg(&*mdb, &*entry);
 
     num_rows = mdb_get_int16(&(*mdb).pg_buf, rco) as u16;
-    mdb_put_int16(
-        std::slice::from_raw_parts_mut(new_pg as *mut u8, pg_size as usize),
-        rco as u32,
-        num_rows as u32,
-    );
+    mdb_put_int16(&mut new_pg, rco as u32, num_rows as u32);
 
     pos = pg_size;
 
@@ -1022,55 +1002,35 @@ pub unsafe fn mdb_replace_row(
     for i in 0..row {
         mdb_find_row(&mut *mdb, i, &mut row_start, &mut row_size);
         pos -= row_size as i32;
-        std::ptr::copy_nonoverlapping(
-            (*mdb).pg_buf.as_ptr().add(row_start as usize),
-            (new_pg as *mut u8).add(pos as usize),
-            row_size,
-        );
-        mdb_put_int16(
-            std::slice::from_raw_parts_mut(new_pg as *mut u8, pg_size as usize),
-            (rco + 2 + i * 2) as u32,
-            pos as u32,
-        );
+        let src = row_start as usize;
+        let dst = pos as usize;
+        new_pg[dst..dst + row_size].copy_from_slice(&(*mdb).pg_buf[src..src + row_size]);
+        mdb_put_int16(&mut new_pg, (rco + 2 + i * 2) as u32, pos as u32);
     }
 
     /* our row */
     pos -= new_row_size;
     {
-        let dst = std::slice::from_raw_parts_mut(new_pg as *mut u8, pg_size as usize);
-        dst[pos as usize..pos as usize + new_row_size as usize]
+        let dst = pos as usize;
+        new_pg[dst..dst + new_row_size as usize]
             .copy_from_slice(&new_row[..new_row_size as usize]);
     }
-    mdb_put_int16(
-        std::slice::from_raw_parts_mut(new_pg as *mut u8, pg_size as usize),
-        (rco + 2 + row * 2) as u32,
-        pos as u32,
-    );
+    mdb_put_int16(&mut new_pg, (rco + 2 + row * 2) as u32, pos as u32);
 
     /* rows after */
     for i in row + 1..num_rows as i32 {
         mdb_find_row(&mut *mdb, i, &mut row_start, &mut row_size);
         pos -= row_size as i32;
-        std::ptr::copy_nonoverlapping(
-            (*mdb).pg_buf.as_ptr().add(row_start as usize),
-            (new_pg as *mut u8).add(pos as usize),
-            row_size,
-        );
-        mdb_put_int16(
-            std::slice::from_raw_parts_mut(new_pg as *mut u8, pg_size as usize),
-            (rco + 2 + i * 2) as u32,
-            pos as u32,
-        );
+        let src = row_start as usize;
+        let dst = pos as usize;
+        new_pg[dst..dst + row_size].copy_from_slice(&(*mdb).pg_buf[src..src + row_size]);
+        mdb_put_int16(&mut new_pg, (rco + 2 + i * 2) as u32, pos as u32);
     }
 
     /* almost done, copy page over current */
-    std::ptr::copy_nonoverlapping(
-        new_pg as *const u8,
-        (*mdb).pg_buf.as_mut_ptr(),
-        pg_size as usize,
-    );
+    (*mdb).pg_buf[..pg_size as usize].copy_from_slice(&new_pg[..pg_size as usize]);
 
-    // `new_pg_buf` drops at function end — no manual free.
+    // `new_pg` drops at function end — no manual free.
 
     let freespace = mdb_pg_get_freespace(&mut *mdb) as u32;
     mdb_put_int16(&mut (*mdb).pg_buf, 2, freespace);
@@ -1099,12 +1059,12 @@ unsafe fn mdb_add_row_to_leaf_pg(
     let entry: *mut MdbCatalogEntry = &*(*table).entry as *const MdbCatalogEntry as *mut MdbCatalogEntry;
     let mut pg_row: u32;
     let mut row: u16 = 0;
-    let new_pg: *mut u8;
     let mut key_hash: [u8; 256] = [0; 256];
     let keycol: i32;
+    let pg_size = (*(*mdb).fmt).pg_size as usize;
 
-    let mut new_pg_buf: Vec<u8> = mdb_new_leaf_pg(&*mdb, &*entry);
-    new_pg = new_pg_buf.as_mut_ptr();
+    // Build the leaf page in an owned local buffer, then copy back to `pg_buf`.
+    let mut new_pg: Vec<u8> = mdb_new_leaf_pg(&*mdb, &*entry);
 
     /* reinitial ipg pointers to start of page */
     mdb_index_page_reset(&*mdb, &mut *ipg);
@@ -1159,11 +1119,11 @@ unsafe fn mdb_add_row_to_leaf_pg(
             mdb_buffer_dump(&key_hash, 0, col.col_size as usize);
         }
 
-        std::ptr::copy_nonoverlapping(
-            (*mdb).pg_buf.as_ptr().add((*ipg).offset as usize),
-            (new_pg as *mut u8).add((*ipg).offset as usize),
-            (*ipg).len as usize,
-        );
+        {
+            let off = (*ipg).offset as usize;
+            let len = (*ipg).len as usize;
+            new_pg[off..off + len].copy_from_slice(&(*mdb).pg_buf[off..off + len]);
+        }
         (*ipg).offset += (*ipg).len;
         (*ipg).len = 0;
 
@@ -1177,9 +1137,9 @@ unsafe fn mdb_add_row_to_leaf_pg(
     //mdb_put_int16(new_pg, mdb->fmt->row_count_offset, row);
     /* free space left */
     mdb_put_int16(
-        std::slice::from_raw_parts_mut(new_pg as *mut u8, (*(*mdb).fmt).pg_size as usize),
+        &mut new_pg,
         2,
-        ((*(*mdb).fmt).pg_size as i32 - (*ipg).offset) as u32,
+        (pg_size as i32 - (*ipg).offset) as u32,
     );
     //printf("offset = %d\n", ipg->offset);
 
@@ -1195,15 +1155,15 @@ unsafe fn mdb_add_row_to_leaf_pg(
         mdb_buffer_dump(&key_hash, 0, col.col_size as usize);
         println!("--------");
     }
-    *(new_pg as *mut c_char).add((*ipg).offset as usize) = 0x7f;
-    std::ptr::copy_nonoverlapping(
-        key_hash.as_ptr(),
-        (new_pg as *mut u8).add(((*ipg).offset + 1) as usize),
-        col.col_size as usize,
-    );
+    new_pg[(*ipg).offset as usize] = 0x7f;
+    {
+        let dst = ((*ipg).offset + 1) as usize;
+        let n = col.col_size as usize;
+        new_pg[dst..dst + n].copy_from_slice(&key_hash[..n]);
+    }
     pg_row = (pgnum << 8) | (((rownum as i32 - 1) & 0xff) as u32);
     mdb_put_int32_msb(
-        std::slice::from_raw_parts_mut(new_pg as *mut u8, (*(*mdb).fmt).pg_size as usize),
+        &mut new_pg,
         ((*ipg).offset + 5) as u32,
         pg_row,
     );
@@ -1213,16 +1173,12 @@ unsafe fn mdb_add_row_to_leaf_pg(
     if mdb_get_option(MDB_DEBUG_WRITE as u64) != 0 {
         mdb_buffer_dump(&(*mdb).pg_buf, 0, (*(*mdb).fmt).pg_size as usize);
     }
-    std::ptr::copy_nonoverlapping(
-        new_pg as *const u8,
-        (*mdb).pg_buf.as_mut_ptr(),
-        (*(*mdb).fmt).pg_size as usize,
-    );
+    (*mdb).pg_buf[..pg_size].copy_from_slice(&new_pg[..pg_size]);
     mdb_index_pack_bitmap(&mut *mdb, &mut *ipg);
     if mdb_get_option(MDB_DEBUG_WRITE as u64) != 0 {
         mdb_buffer_dump(&(*mdb).pg_buf, 0, (*(*mdb).fmt).pg_size as usize);
     }
-    // `new_pg_buf` drops at function end — no manual free.
+    // `new_pg` drops at function end — no manual free.
 
     (*ipg).len
 }
