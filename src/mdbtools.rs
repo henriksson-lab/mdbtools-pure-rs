@@ -734,11 +734,11 @@ pub struct MdbTableDef {
     pub freemap_sz: usize,
     pub free_usage_map: Vec<u8>,
     /* query planner */
-    // KEEP: transient non-owning alias of the active sarg tree, owned by the
-    // driving [`MdbSQL`] / caller stack frame. It is a cross-struct alias into
-    // memory not reachable from this struct, so it can be neither a safe
-    // reference (no lifetime to tie it to) nor an index. `None` when no sargs apply.
-    pub sarg_tree: Option<std::ptr::NonNull<MdbSargNode>>,
+    // Owns the active sarg tree (was a `NonNull` alias + a `Box::into_raw`
+    // handoff from `MdbSQL::sarg_stack`). Now a plain owned `Box`: it moves out
+    // of the stack into here, and drops recursively with the table (its
+    // `left`/`right` children are also owned `Box`es). `None` when no sargs apply.
+    pub sarg_tree: Option<Box<MdbSargNode>>,
     pub strategy: MdbStrategy,
     /// Index used by an index scan: an index into [`indices`](Self::indices)
     /// (was a `*mut MdbIndex` alias).

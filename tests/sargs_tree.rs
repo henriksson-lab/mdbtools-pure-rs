@@ -270,21 +270,19 @@ fn test_sargs_and_or_not_trees() {
 
         // Leaf builder: each parent tree owns its own freshly built leaves
         // (box ownership means a leaf cannot be shared across trees).
-        let mk_leaf = |op: c_int, val: &str, col: *mut MdbColumn| -> Box<MdbSargNode> {
+        let mk_leaf = move |op: c_int, val: &str, col: *mut MdbColumn| -> Box<MdbSargNode> {
             let mut n = mk_str(op, val);
             n.col = col_idx(table, col);
             Box::new(n)
         };
 
-        // helper to evaluate a tree against (country, city) field values.
-        let mut eval = |tree: *mut MdbSargNode, ctry: &str, cty: &str| -> c_int {
+        // helper to evaluate the currently-installed tree against (country,
+        // city) field values.
+        let mut eval = move |ctry: &str, cty: &str| -> c_int {
             let mut tf_c = TextField::new(mdb, ctry);
             let mut tf_t = TextField::new(mdb, cty);
             let mut fields = [tf_c.field(country), tf_t.field(city)];
-            (*table).sarg_tree = std::ptr::NonNull::new(tree);
-            let r = mdb_test_sargs(&mut *mdb, &mut *table, &mut fields);
-            (*table).sarg_tree = None;
-            r
+            mdb_test_sargs(&mut *mdb, &mut *table, &mut fields)
         };
 
         // --- AND tree: Country='Germany' AND City='Berlin' ---
@@ -292,50 +290,33 @@ fn test_sargs_and_or_not_trees() {
         and_node.op = MDB_AND;
         and_node.left = Some(mk_leaf(MDB_EQUAL, "Germany", country));
         and_node.right = Some(mk_leaf(MDB_EQUAL, "Berlin", city));
+        (*table).sarg_tree = Some(Box::new(and_node));
 
-        assert_eq!(
-            eval(&mut and_node, "Germany", "Berlin"),
-            1,
-            "AND: both match"
-        );
-        assert_eq!(
-            eval(&mut and_node, "Germany", "Munich"),
-            0,
-            "AND: only left"
-        );
-        assert_eq!(
-            eval(&mut and_node, "France", "Berlin"),
-            0,
-            "AND: only right"
-        );
-        assert_eq!(eval(&mut and_node, "France", "Paris"), 0, "AND: neither");
+        assert_eq!(eval("Germany", "Berlin"), 1, "AND: both match");
+        assert_eq!(eval("Germany", "Munich"), 0, "AND: only left");
+        assert_eq!(eval("France", "Berlin"), 0, "AND: only right");
+        assert_eq!(eval("France", "Paris"), 0, "AND: neither");
 
         // --- OR tree: Country='Germany' OR City='Berlin' ---
         let mut or_node: MdbSargNode = MdbSargNode::default();
         or_node.op = MDB_OR;
         or_node.left = Some(mk_leaf(MDB_EQUAL, "Germany", country));
         or_node.right = Some(mk_leaf(MDB_EQUAL, "Berlin", city));
+        (*table).sarg_tree = Some(Box::new(or_node));
 
-        assert_eq!(eval(&mut or_node, "Germany", "Berlin"), 1, "OR: both");
-        assert_eq!(eval(&mut or_node, "Germany", "Munich"), 1, "OR: left only");
-        assert_eq!(eval(&mut or_node, "France", "Berlin"), 1, "OR: right only");
-        assert_eq!(eval(&mut or_node, "France", "Paris"), 0, "OR: neither");
+        assert_eq!(eval("Germany", "Berlin"), 1, "OR: both");
+        assert_eq!(eval("Germany", "Munich"), 1, "OR: left only");
+        assert_eq!(eval("France", "Berlin"), 1, "OR: right only");
+        assert_eq!(eval("France", "Paris"), 0, "OR: neither");
 
         // --- NOT tree: NOT (Country='Germany') ---
         let mut not_node: MdbSargNode = MdbSargNode::default();
         not_node.op = MDB_NOT;
         not_node.left = Some(mk_leaf(MDB_EQUAL, "Germany", country));
+        (*table).sarg_tree = Some(Box::new(not_node));
 
-        assert_eq!(
-            eval(&mut not_node, "Germany", "x"),
-            0,
-            "NOT inverts a match"
-        );
-        assert_eq!(
-            eval(&mut not_node, "France", "x"),
-            1,
-            "NOT inverts a non-match"
-        );
+        assert_eq!(eval("Germany", "x"), 0, "NOT inverts a match");
+        assert_eq!(eval("France", "x"), 1, "NOT inverts a non-match");
 
         // --- null sarg_tree => always pass ---
         (*table).sarg_tree = None;
@@ -385,7 +366,7 @@ fn test_end_to_end_and_filter() {
         and_node.left = Some(Box::new(leaf_country));
         and_node.right = Some(Box::new(leaf_city));
 
-        (*table).sarg_tree = Some(std::ptr::NonNull::from(&mut and_node));
+        (*table).sarg_tree = Some(Box::new(and_node));
         mdb_rewind_table(&mut *table);
 
         let mut ci = usize::MAX;
@@ -439,7 +420,7 @@ fn test_end_to_end_or_filter_is_union() {
             let country = find_col(table, "Country");
             let mut leaf = mk_str(MDB_EQUAL, want);
             leaf.col = col_idx(table, country);
-            (*table).sarg_tree = Some(std::ptr::NonNull::from(&mut leaf));
+            (*table).sarg_tree = Some(Box::new(leaf));
             let n = count_rows(mdb, table);
             (*table).sarg_tree = None;
             mdb_close(mdb);
@@ -471,7 +452,7 @@ fn test_end_to_end_or_filter_is_union() {
         or_node.op = MDB_OR;
         or_node.left = Some(Box::new(leaf_g));
         or_node.right = Some(Box::new(leaf_f));
-        (*table).sarg_tree = Some(std::ptr::NonNull::from(&mut or_node));
+        (*table).sarg_tree = Some(Box::new(or_node));
         mdb_rewind_table(&mut *table);
 
         let mut ci = usize::MAX;

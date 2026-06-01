@@ -339,7 +339,7 @@ fn test_index_scan_vs_table_scan_with_text_sarg() {
         node_a.op = MDB_EQUAL;
         node_a.col = Some(cust_idx);
         node_a.value = sarg.value.clone();
-        (*table_a).sarg_tree = Some(std::ptr::NonNull::from(&mut node_a));
+        (*table_a).sarg_tree = Some(Box::new(node_a));
 
         let scan_rows = fetch_all(mdb_a, table_a);
         (*table_a).sarg_tree = None;
@@ -367,7 +367,7 @@ fn test_index_scan_vs_table_scan_with_text_sarg() {
         node_b.op = MDB_EQUAL;
         node_b.col = Some(cust_idx);
         node_b.value = sarg_b.value.clone();
-        (*table_b).sarg_tree = Some(std::ptr::NonNull::from(&mut node_b));
+        (*table_b).sarg_tree = Some(Box::new(node_b));
 
         // Manually configure the index scan, exactly as mdb_index_scan_init
         // would if MDB_USE_INDEX were enabled.  Use the PrimaryKey index.

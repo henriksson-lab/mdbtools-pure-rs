@@ -161,7 +161,7 @@ pub fn mdb_find_indexable_sargs(table: &mut MdbTableDef, node: &mut MdbSargNode)
 pub fn mdb_test_sarg(
     mdb: &mut MdbHandle,
     col: &MdbColumn,
-    node: &mut MdbSargNode,
+    node: &MdbSargNode,
     field: &mut MdbField,
 ) -> i32 {
     let mut tmpbuf: [u8; 256] = [0; 256];
@@ -235,7 +235,7 @@ pub fn mdb_find_field(col_num: i32, fields: &[MdbField]) -> i32 {
 pub fn mdb_test_sarg_node(
     mdb: &mut MdbHandle,
     table: &MdbTableDef,
-    node: &mut MdbSargNode,
+    node: &MdbSargNode,
     fields: &mut [MdbField],
 ) -> i32 {
     let node_ref = &*node;
@@ -254,21 +254,21 @@ pub fn mdb_test_sarg_node(
         let op = node_ref.op;
         match op {
             MDB_NOT => {
-                let left = node.left.as_deref_mut().unwrap();
+                let left = node.left.as_deref().unwrap();
                 let rc = mdb_test_sarg_node(mdb, table, left, fields);
                 return (rc == 0) as i32;
             }
             MDB_AND => {
-                if mdb_test_sarg_node(mdb, table, node.left.as_deref_mut().unwrap(), fields) == 0 {
+                if mdb_test_sarg_node(mdb, table, node.left.as_deref().unwrap(), fields) == 0 {
                     return 0;
                 }
-                return mdb_test_sarg_node(mdb, table, node.right.as_deref_mut().unwrap(), fields);
+                return mdb_test_sarg_node(mdb, table, node.right.as_deref().unwrap(), fields);
             }
             MDB_OR => {
-                if mdb_test_sarg_node(mdb, table, node.left.as_deref_mut().unwrap(), fields) != 0 {
+                if mdb_test_sarg_node(mdb, table, node.left.as_deref().unwrap(), fields) != 0 {
                     return 1;
                 }
-                return mdb_test_sarg_node(mdb, table, node.right.as_deref_mut().unwrap(), fields);
+                return mdb_test_sarg_node(mdb, table, node.right.as_deref().unwrap(), fields);
             }
             _ => {}
         }
@@ -282,14 +282,12 @@ pub fn mdb_test_sargs(
     table: &mut MdbTableDef,
     fields: &mut [MdbField],
 ) -> i32 {
-    let table_ref = &*table;
-
     /* there may not be a sarg tree */
-    let Some(mut node) = table_ref.sarg_tree else {
+    let Some(node) = table.sarg_tree.as_deref() else {
         return 1;
     };
 
-    mdb_test_sarg_node(&mut *mdb, &*table, unsafe { node.as_mut() }, fields)
+    mdb_test_sarg_node(&mut *mdb, table, node, fields)
 }
 
 /// int mdb_add_sarg(MdbColumn *col, MdbSarg *in_sarg)

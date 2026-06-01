@@ -218,10 +218,8 @@ fn run_query(
             let Some(table_ref) = sql.cur_table.as_deref() else {
                 return;
             };
-            if let Some(mut node) = table_ref.sarg_tree {
-                // SAFETY: sarg_tree, when Some, points to a live MdbSargNode
-                // owned by the query plan for the duration of this borrow.
-                mdb_sql_dump_node(unsafe { node.as_mut() }, 0);
+            if let Some(node) = table_ref.sarg_tree.as_deref() {
+                mdb_sql_dump_node(node, 0);
             }
             let name = table_ref.name_str();
             if table_ref.strategy == MdbStrategy::MDB_TABLE_SCAN {

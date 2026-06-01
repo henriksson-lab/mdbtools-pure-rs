@@ -422,7 +422,7 @@ pub fn mdb_index_test_sargs(
                 if mdb_test_string_bytes(&mut node, &buf[..buf_cstr(buf)]) == 0 {
                     return 0;
                 }
-            } else if mdb_test_sarg(mdb, col, &mut node, &mut field) == 0 {
+            } else if mdb_test_sarg(mdb, col, &node, &mut field) == 0 {
                 /* sarg didn't match, no sense going on */
                 return 0;
             }

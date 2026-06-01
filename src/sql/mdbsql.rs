@@ -123,18 +123,16 @@ pub struct MdbSQL {
     pub num_tables: u32,
     pub tables: Vec<MdbSQLTable>,
     pub cur_table: Option<Box<MdbTableDef>>,
-    /// Non-owning alias to the current `sarg_stack` root (the most recently
-    /// pushed node). KEEP: it is a genuine intra-struct alias into the
-    /// owned `sarg_stack`, not an owner — the stack frees the nodes.
-    pub sarg_tree: Option<NonNull<MdbSargNode>>,
+    /// Whether a sarg tree is currently being built (was a non-owning
+    /// `Option<NonNull<MdbSargNode>>` alias to the `sarg_stack` root, but it was
+    /// only ever tested with `is_some()`/`is_none()`, never dereferenced — so a
+    /// plain flag suffices).
+    pub has_sarg_tree: bool,
     /// Pending sarg nodes during parse, owned end-to-end (was
     /// `Vec<*mut MdbSargNode>` paired with `Box::into_raw`/`from_raw`). The
-    /// stack is the sole owner of the partially-built tree; `sarg_tree` holds a
-    /// non-owning `NonNull` alias to the current root (the most recently pushed
-    /// box). On teardown the stack is dropped (freeing every node); on a
-    /// successful SELECT the root box is moved out of the stack into the table's
-    /// `sarg_tree` (the single remaining `Box::into_raw` at the table boundary,
-    /// since `MdbTableDef::sarg_tree` is a raw `NonNull`).
+    /// stack is the sole owner of the partially-built tree. On teardown the
+    /// stack is dropped (freeing every node); on a successful SELECT the root
+    /// box is moved out of the stack into the table's owned `sarg_tree`.
     pub sarg_stack: Vec<Box<MdbSargNode>>,
     /// Indices (0-based) into `cur_table`'s column list for each bound output
     /// column, in result-column order. Replaces the old `Vec<*mut c_char>`
@@ -266,7 +264,7 @@ pub fn mdb_sql_init() -> *mut MdbSQL {
         num_tables: 0,
         tables: Vec::new(),
         cur_table: None,
-        sarg_tree: None,
+        has_sarg_tree: false,
         sarg_stack: Vec::new(),
         bound_values: Vec::new(),
         kludge_ttable_pg: None,
@@ -276,7 +274,7 @@ pub fn mdb_sql_init() -> *mut MdbSQL {
         limit_percent: 0,
         row_count: 0,
     });
-    boxed.sarg_tree = None;
+    boxed.has_sarg_tree = false;
     boxed.max_rows = -1;
     boxed.limit = -1;
     boxed.limit_percent = 0;
@@ -373,12 +371,11 @@ fn mdb_sql_free(sql: &mut MdbSQL) {
     /* Free sargs.
      *
      * The owned `sarg_stack` is the sole owner of any pending tree nodes;
-     * clearing it drops (frees) every node, including the root that
-     * `sarg_tree` aliases. We therefore just drop the non-owning `sarg_tree`
-     * alias to `None` (no free) and clear the owned stack. On the SELECT
-     * success path the root box has already been moved out of the stack into
-     * the table's `sarg_tree`, so the stack is empty here. */
-    sql.sarg_tree = None;
+     * clearing it drops (frees) every node, including the root. We clear the
+     * build flag and the owned stack. On the SELECT success path the root box
+     * has already been moved out of the stack into the table's owned
+     * `sarg_tree`, so the stack is empty here. */
+    sql.has_sarg_tree = false;
     sql.sarg_stack.clear();
 
     /* Free bindings  */
@@ -444,7 +441,7 @@ pub fn mdb_sql_push_node(sql: &mut MdbSQL, node: Box<MdbSargNode>) {
      * Tree builds from bottom to top, so we should be left with
      * the correct tree root when done
      */
-    s.sarg_tree = Some(NonNull::from(node.as_ref()));
+    s.has_sarg_tree = true;
     s.sarg_stack.push(node);
 }
 
@@ -517,7 +514,7 @@ pub fn mdb_sql_add_and(sql: &mut MdbSQL) {
 }
 
 /// void mdb_sql_dump_node(MdbSargNode *node, int level)
-pub fn mdb_sql_dump_node(node: &mut MdbSargNode, level: i32) {
+pub fn mdb_sql_dump_node(node: &MdbSargNode, level: i32) {
     let mylevel = level + 1;
 
     if level == 0 {
@@ -554,13 +551,13 @@ pub fn mdb_sql_dump_node(node: &mut MdbSargNode, level: i32) {
         }
         _ => {}
     }
-    // The `&*node` match borrow ended above; recurse straight into the owned
-    // child boxes via safe mutable borrows.
-    if let Some(left) = node.left.as_deref_mut() {
+    // Recurse straight into the owned child boxes via shared borrows
+    // (dumping is read-only).
+    if let Some(left) = node.left.as_deref() {
         print!("left  ");
         mdb_sql_dump_node(left, mylevel);
     }
-    if let Some(right) = node.right.as_deref_mut() {
+    if let Some(right) = node.right.as_deref() {
         print!("right ");
         mdb_sql_dump_node(right, mylevel);
     }
@@ -1297,7 +1294,7 @@ pub fn mdb_sql_select(sql: &mut MdbSQL) {
         }
     }
 
-    if sql.sel_count != 0 && sql.sarg_tree.is_none() {
+    if sql.sel_count != 0 && !sql.has_sarg_tree {
         // SAFETY: `mdb_create_temp_table` returns a fresh `Box::into_raw` ptr we own.
         let mut ttable: Box<MdbTableDef> = {
             let mdb = sql.mdb.as_deref_mut().unwrap();
@@ -1365,9 +1362,9 @@ pub fn mdb_sql_select(sql: &mut MdbSQL) {
     /*
      * resolve column names to MdbColumn structs
      */
-    if sql.sarg_tree.is_some() {
-        // The root box aliased by `sarg_tree` is the most recently pushed entry
-        // of the owned `sarg_stack`, so borrow it directly from the stack. The
+    if sql.has_sarg_tree {
+        // The root box is the most recently pushed entry of the owned
+        // `sarg_stack`, so borrow it directly from the stack. The
         // closures only touch the disjoint node and the (owned) `table`.
         if let Some(sarg_tree) = sql.sarg_stack.last_mut() {
             mdb_sql_walk_tree(sarg_tree, &mut |n| mdb_sql_find_sargcol(n, &mut table));
@@ -1381,16 +1378,12 @@ pub fn mdb_sql_select(sql: &mut MdbSQL) {
      * XXX - this won't work when we implement joins
      *
      * The tree is owned by `sarg_stack` (its root is the single remaining
-     * entry, aliased by `sarg_tree`). Move that owned root box out of the
-     * stack and `Box::into_raw` it into the table's raw `sarg_tree` NonNull —
-     * the one place ownership crosses into a raw pointer, mirroring the C
-     * `sql->sarg_tree = node` handoff. Clear the (now-empty) alias.
+     * entry). Move that owned root box out of the stack directly into the
+     * table's owned `sarg_tree`, mirroring the C `sql->sarg_tree = node`
+     * handoff. Clear the build flag.
      */
-    table.sarg_tree = sql
-        .sarg_stack
-        .pop()
-        .map(|root| NonNull::from(Box::leak(root)));
-    sql.sarg_tree = None;
+    table.sarg_tree = sql.sarg_stack.pop();
+    sql.has_sarg_tree = false;
     sql.sarg_stack.clear();
 
     let num_rows = {

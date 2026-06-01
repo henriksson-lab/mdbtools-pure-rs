@@ -145,7 +145,7 @@ fn read_to_row(mdb: &mut MdbHandle, table: &mut MdbTableDef, sargname: &[u8], co
 
         sarg.op = MDB_EQUAL; /* only support = for now, sorry */
         sarg.value = MdbValue::Int(cstr_atoi(sargval));
-        table.sarg_tree = Some(std::ptr::NonNull::from(&mut sarg));
+        table.sarg_tree = Some(Box::new(sarg));
 
         // mdb_add_sarg_by_name(table, sargcol, &sarg);
     }
