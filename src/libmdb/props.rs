@@ -83,7 +83,7 @@ fn props_hash_insert_bytes(
 }
 
 /// Read one property block using the previously decoded property-name list.
-unsafe fn mdb_read_props(mdb: &mut MdbHandle, names: &[Vec<u8>], kkd: &[u8]) -> *mut MdbProperties {
+fn mdb_read_props(mdb: &mut MdbHandle, names: &[Vec<u8>], kkd: &[u8]) -> MdbProperties {
     let mut i: usize = 0;
     let len = kkd.len();
 
@@ -93,7 +93,7 @@ unsafe fn mdb_read_props(mdb: &mut MdbHandle, names: &[Vec<u8>], kkd: &[u8]) -> 
     pos += 4;
     let name_len = mdb_get_int16(kkd, pos as i32) as usize;
     pos += 2;
-    let props: *mut MdbProperties = mdb_alloc_props();
+    let mut props = MdbProperties::default();
     if name_len != 0 {
         let mut buf = vec![0u8; 3 * name_len + 1];
         let src = &kkd[pos..pos + name_len];
@@ -104,11 +104,11 @@ unsafe fn mdb_read_props(mdb: &mut MdbHandle, names: &[Vec<u8>], kkd: &[u8]) -> 
             "prop block named: {}",
             String::from_utf8_lossy(&buf)
         );
-        (*props).name = Some(buf);
+        props.name = Some(buf);
     }
     pos += name_len;
 
-    // `(*props).hash` defaults to an empty `HashMap` (see `MdbProperties::default`).
+    // `props.hash` defaults to an empty `HashMap` (see `MdbProperties::default`).
 
     while pos < len {
         let record_len = mdb_get_int16(kkd, pos as i32) as usize;
@@ -152,14 +152,14 @@ unsafe fn mdb_read_props(mdb: &mut MdbHandle, names: &[Vec<u8>], kkd: &[u8]) -> 
             } else {
                 b"no".as_slice()
             };
-            props_hash_insert_bytes(&mut (*props).hash, name, v);
+            props_hash_insert_bytes(&mut props.hash, name, v);
         } else if dtype == MDB_BINARY || dtype == MDB_OLE {
             let v = format!("(binary data of length {})", dsize_i32);
-            props_hash_insert_bytes(&mut (*props).hash, name, v.as_bytes());
+            props_hash_insert_bytes(&mut props.hash, name, v.as_bytes());
         } else {
             let mut v = mdb_col_to_string(mdb, kkd, (pos + 8) as i32, dtype, dsize_i32);
             v.push(0); // store NUL-terminated, matching props_hash_insert's value contract
-            (&mut (*props).hash).insert(name.to_vec(), v);
+            props.hash.insert(name.to_vec(), v);
         }
         pos += record_len;
     }
@@ -238,13 +238,7 @@ pub fn mdb_kkd_to_props(mdb: &mut MdbHandle, buffer: &[u8]) -> Vec<MdbProperties
                 if names.is_empty() {
                     eprintln!("sequence error!");
                 } else {
-                    // SAFETY: `mdb_read_props` returns a `Box::into_raw`'d
-                    // `mdb_alloc_props` pointer; reclaim it to move the value out
-                    // and free the box allocation.
-                    let props = unsafe {
-                        let p = mdb_read_props(mdb, &names, &buffer[pos + 6..pos + 6 + (record_len - 6)]);
-                        *Box::from_raw(p)
-                    };
+                    let props = mdb_read_props(mdb, &names, &buffer[pos + 6..pos + 6 + (record_len - 6)]);
                     result.push(props);
                     //mdb_dump_props(props, stderr, 1);
                 }

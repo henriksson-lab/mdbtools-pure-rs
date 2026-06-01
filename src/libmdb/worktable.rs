@@ -71,7 +71,7 @@ pub fn mdb_fill_temp_field(
 }
 
 /// MdbTableDef *mdb_create_temp_table(MdbHandle *mdb, char *name)
-pub unsafe fn mdb_create_temp_table(mdb: &mut MdbHandle, name: &[u8]) -> *mut MdbTableDef {
+pub fn mdb_create_temp_table(_mdb: &mut MdbHandle, name: &[u8]) -> *mut MdbTableDef {
     /* dummy up a catalog entry (local; mdb_alloc_tabledef clones it) */
     let mut entry = MdbCatalogEntry::default();
     entry.object_type = MDB_TABLE;
@@ -79,9 +79,8 @@ pub unsafe fn mdb_create_temp_table(mdb: &mut MdbHandle, name: &[u8]) -> *mut Md
     copy_cstr_bounded(&mut entry.object_name, name);
 
     let table = mdb_alloc_tabledef(&mut entry);
-    let table_ref = &mut *table;
     // `columns` defaults to an empty `Vec` (see `MdbTableDef::default`).
-    table_ref.is_temp_table = 1;
+    unsafe { (*table).is_temp_table = 1; }
     // `temp_table_pages` defaults to an empty `Vec` (see `MdbTableDef::default`).
 
     table

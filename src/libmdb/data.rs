@@ -359,7 +359,7 @@ fn mdb_xfer_bound_data(
 }
 
 /// int mdb_read_row(MdbTableDef *table, unsigned int row)
-pub unsafe fn mdb_read_row(mdb: &mut MdbHandle, table: &mut MdbTableDef, row: u32) -> i32 {
+pub fn mdb_read_row(mdb: &mut MdbHandle, table: &mut MdbTableDef, row: u32) -> i32 {
     let mut row_start: i32 = 0;
     let mut row_size: usize = 0;
     let mut delflag: i32;
@@ -527,7 +527,7 @@ pub fn mdb_rewind_table(table: &mut MdbTableDef) -> i32 {
 }
 
 /// int mdb_fetch_row(MdbTableDef *table)
-pub unsafe fn mdb_fetch_row(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> i32 {
+pub fn mdb_fetch_row(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> i32 {
     let fmt: &'static MdbFormatConstants = (*mdb).fmt;
     let mut rows: u32;
     let mut rc: i32;
@@ -620,7 +620,7 @@ pub unsafe fn mdb_fetch_row(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> i32
 }
 
 /// void mdb_data_dump(MdbTableDef *table)
-pub unsafe fn mdb_data_dump(mdb: &mut MdbHandle, table: &mut MdbTableDef) {
+pub fn mdb_data_dump(mdb: &mut MdbHandle, table: &mut MdbTableDef) {
     let num_cols = table.num_cols;
     let mut bound = vec![false; num_cols as usize];
 

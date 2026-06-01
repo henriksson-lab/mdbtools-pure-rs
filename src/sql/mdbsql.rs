@@ -390,13 +390,13 @@ pub fn mdb_sql_open(sql: &mut MdbSQL, db_name: &[u8]) -> Option<NonNull<MdbHandl
     // SAFETY: libmdb file open; the returned `NonNull` points at a freshly
     // heap-allocated handle (via `Box::into_raw` inside `mdb_open`), which we
     // reclaim here as an owned `Box`.
-    let mut opened = unsafe { mdb_open(db_name, MdbFileFlags::MDB_NOFLAGS) }
+    let mut opened = { mdb_open(db_name, MdbFileFlags::MDB_NOFLAGS) }
         .map(|nn| unsafe { Box::from_raw(nn.as_ptr()) });
     let has_mdb_suffix = db_name.windows(4).any(|w| w == b".mdb");
     if opened.is_none() && !has_mdb_suffix {
         let mut with_suffix = db_name.to_vec();
         with_suffix.extend_from_slice(b".mdb");
-        opened = unsafe { mdb_open(&with_suffix, MdbFileFlags::MDB_NOFLAGS) }
+        opened = { mdb_open(&with_suffix, MdbFileFlags::MDB_NOFLAGS) }
             .map(|nn| unsafe { Box::from_raw(nn.as_ptr()) });
     }
     sql.mdb = opened;
@@ -1039,7 +1039,7 @@ pub fn mdb_sql_listtables(sql: &mut MdbSQL) {
     let ttable: *mut MdbTableDef = {
         let mdb = sql.mdb.as_deref_mut().unwrap();
         // SAFETY: libmdb catalog read + temp-table creation on the live handle.
-        unsafe {
+        {
             mdb_read_catalog(mdb, MDB_TABLE);
             mdb_create_temp_table(mdb, b"#listtables")
         }
@@ -1121,7 +1121,7 @@ pub fn mdb_sql_describe_table(sql: &mut MdbSQL) {
     let table: *mut MdbTableDef = {
         let mdb = sql.mdb.as_deref_mut().unwrap();
         // SAFETY: libmdb table lookup on the live handle.
-        match unsafe { mdb_read_table_by_name(mdb, &tab_name, MDB_TABLE) } {
+        match { mdb_read_table_by_name(mdb, &tab_name, MDB_TABLE) } {
             Some(t) => t.as_ptr(),
             None => {
                 mdb_sql_set_error(
@@ -1156,7 +1156,7 @@ pub fn mdb_sql_describe_table(sql: &mut MdbSQL) {
     let ttable: *mut MdbTableDef = {
         let mdb = sql.mdb.as_deref_mut().unwrap();
         // SAFETY: temp-table creation on the live handle.
-        unsafe { mdb_create_temp_table(mdb, b"#describe") }
+        mdb_create_temp_table(mdb, b"#describe")
     };
 
     // SAFETY: `ttable` is the live temp table just created.
@@ -1270,7 +1270,7 @@ pub fn mdb_sql_select(sql: &mut MdbSQL) {
     let table: *mut MdbTableDef = {
         let mdb = sql.mdb.as_deref_mut().unwrap();
         // SAFETY: libmdb table lookup on the live handle.
-        match unsafe { mdb_read_table_by_name(mdb, &tab_name, MDB_TABLE) } {
+        match { mdb_read_table_by_name(mdb, &tab_name, MDB_TABLE) } {
             Some(t) => t.as_ptr(),
             None => {
                 mdb_sql_set_error(
@@ -1302,7 +1302,7 @@ pub fn mdb_sql_select(sql: &mut MdbSQL) {
         let ttable: *mut MdbTableDef = {
             let mdb = sql.mdb.as_deref_mut().unwrap();
             // SAFETY: temp-table creation on the live handle.
-            unsafe { mdb_create_temp_table(mdb, b"#count") }
+            mdb_create_temp_table(mdb, b"#count")
         };
         let mut tmpstr: [u8; 32] = [0; 32];
         let mut row_cnt: [u8; 32] = [0; 32];
@@ -1516,7 +1516,28 @@ pub fn mdb_sql_fetch_row(sql: &mut MdbSQL, table: &mut MdbTableDef) -> i32 {
         return 0;
     };
     // SAFETY: libmdb row fetch on the live handle + caller-supplied table.
-    let rc = unsafe { mdb_fetch_row(mdb, table) };
+    let rc = { mdb_fetch_row(mdb, table) };
+    if rc != 0 {
+        if sql.limit >= 0 && sql.row_count + 1 > sql.limit as i64 {
+            return 0;
+        }
+        sql.row_count += 1;
+    }
+    rc
+}
+
+/// Like [`mdb_sql_fetch_row`] but fetches against the SQL handle's own current
+/// table, using disjoint mutable borrows of `sql.mdb` and `sql.cur_table` so no
+/// raw-pointer aliasing is needed at the call site.
+pub fn mdb_sql_fetch_cur_row(sql: &mut MdbSQL) -> i32 {
+    let Some(mdb) = sql.mdb.as_deref_mut() else {
+        return 0;
+    };
+    let Some(cur_table) = sql.cur_table.as_deref_mut() else {
+        return 0;
+    };
+    // SAFETY: libmdb row fetch on the live handle + result table.
+    let rc = { mdb_fetch_row(mdb, cur_table) };
     if rc != 0 {
         if sql.limit >= 0 && sql.row_count + 1 > sql.limit as i64 {
             return 0;
@@ -1560,7 +1581,7 @@ pub fn mdb_sql_dump_results(sql: &mut MdbSQL) {
             break;
         };
         // SAFETY: libmdb row fetch on the live handle + result table.
-        if unsafe { mdb_fetch_row(mdb, cur_table) } == 0 {
+        if { mdb_fetch_row(mdb, cur_table) } == 0 {
             break;
         }
         for j in 0..num_columns {

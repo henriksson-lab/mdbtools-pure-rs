@@ -68,7 +68,7 @@ fn write_temp(name: &str, bytes: &[u8]) -> CString {
 /// 1. `mdb_open` on a non-existent path -> NULL, no crash.
 #[test]
 fn test_open_nonexistent_path() {
-    unsafe {
+    {
         let p = CString::new("/no/such/file/definitely_missing_xyzzy.mdb").unwrap();
         let mdb = mdb_open(p.to_bytes(), MdbFileFlags::MDB_NOFLAGS);
         assert!(mdb.is_none(), "open of missing file should return NULL");

@@ -142,7 +142,7 @@ fn readline<R: BufRead>(stdin_in: &mut R, prompt: &str) -> Option<Vec<u8>> {
 }
 
 /// void do_set_cmd(MdbSQL *sql, char *s)
-unsafe fn do_set_cmd(sql: &mut MdbSQL, s: &[u8], options: &mut SqlOutputOptions) {
+fn do_set_cmd(sql: &mut MdbSQL, s: &[u8], options: &mut SqlOutputOptions) {
     let mut parts = s.split(|b| matches!(*b, b' ' | b'\t' | b'\n'));
     let Some(level1) = parts.find(|p| !p.is_empty()) else {
         println!("Usage: set [stats|showplan|noexec] [on|off]");
@@ -153,17 +153,17 @@ unsafe fn do_set_cmd(sql: &mut MdbSQL, s: &[u8], options: &mut SqlOutputOptions)
             println!("Usage: set stats [on|off]");
             return;
         };
-        let Some(sql_mdb) = (*sql).mdb.as_deref_mut().map(|m| m as *mut MdbHandle) else {
+        let Some(sql_mdb) = sql.mdb.as_deref_mut() else {
             println!("No database connected");
             return;
         };
         if level2 == b"on" {
-            mdb_stats_on(&mut *sql_mdb);
+            mdb_stats_on(sql_mdb);
         } else if level2 == b"off" {
-            mdb_stats_off(&mut *sql_mdb);
+            mdb_stats_off(sql_mdb);
             let stdout = std::io::stdout();
             let mut lock = stdout.lock();
-            mdb_dump_stats(&*sql_mdb, &mut lock);
+            mdb_dump_stats(sql_mdb, &mut lock);
         } else {
             let l2 = String::from_utf8_lossy(level2);
             println!("Unknown stats option {}", l2);
@@ -205,7 +205,7 @@ unsafe fn do_set_cmd(sql: &mut MdbSQL, s: &[u8], options: &mut SqlOutputOptions)
 }
 
 /// void run_query(FILE *out, MdbSQL *sql, char *mybuf, char *delimiter)
-unsafe fn run_query(
+fn run_query(
     out: &mut dyn Write,
     sql: &mut MdbSQL,
     mybuf: &[u8],
@@ -219,7 +219,9 @@ unsafe fn run_query(
                 return;
             };
             if let Some(mut node) = table_ref.sarg_tree {
-                mdb_sql_dump_node(node.as_mut(), 0);
+                // SAFETY: sarg_tree, when Some, points to a live MdbSargNode
+                // owned by the query plan for the duration of this borrow.
+                mdb_sql_dump_node(unsafe { node.as_mut() }, 0);
             }
             let name = table_ref.name_str();
             if table_ref.strategy == MdbStrategy::MDB_TABLE_SCAN {
@@ -280,7 +282,7 @@ fn sql_bound_values<'a>(sql: &'a MdbSQL) -> impl Iterator<Item = &'a [u8]> {
 }
 
 /// void dump_results(FILE *out, MdbSQL *sql, char *delimiter)
-unsafe fn dump_results(
+fn dump_results(
     out: &mut dyn Write,
     sql: &mut MdbSQL,
     delimiter: Option<&[u8]>,
@@ -291,9 +293,9 @@ unsafe fn dump_results(
         Some(d) => d.to_vec(),
         None => b"\t".to_vec(),
     };
-    let Some(cur_table) = sql.cur_table.as_deref_mut().map(|t| t as *mut MdbTableDef) else {
+    if sql.cur_table.is_none() {
         return;
-    };
+    }
 
     if options.headers {
         for (idx, sqlcol) in sql.columns.iter().enumerate() {
@@ -305,7 +307,7 @@ unsafe fn dump_results(
         let _ = out.write_all(b"\n");
         let _ = out.flush();
     }
-    while mdb_sql_fetch_row(sql, &mut *cur_table) != 0 {
+    while mdb_sql_fetch_cur_row(sql) != 0 {
         for (idx, v) in sql_bound_values(sql).enumerate() {
             if idx != 0 {
                 let _ = out.write_all(&delim_bytes);
@@ -321,10 +323,10 @@ unsafe fn dump_results(
 }
 
 /// void dump_results_pp(FILE *out, MdbSQL *sql)
-unsafe fn dump_results_pp(out: &mut dyn Write, sql: &mut MdbSQL, options: &SqlOutputOptions) {
-    let Some(cur_table) = (*sql).cur_table.as_deref_mut().map(|t| t as *mut MdbTableDef) else {
+fn dump_results_pp(out: &mut dyn Write, sql: &mut MdbSQL, options: &SqlOutputOptions) {
+    if sql.cur_table.is_none() {
         return;
-    };
+    }
     let num_columns = sql.columns.len();
 
     /* print header */
@@ -360,8 +362,8 @@ unsafe fn dump_results_pp(out: &mut dyn Write, sql: &mut MdbSQL, options: &SqlOu
     let _ = out.flush();
 
     /* print each row */
-    while mdb_sql_fetch_row(&mut *sql, &mut *cur_table) != 0 {
-        for (j, value) in sql_bound_values(&*sql).enumerate() {
+    while mdb_sql_fetch_cur_row(sql) != 0 {
+        for (j, value) in sql_bound_values(sql).enumerate() {
             let disp_size = sql.columns[j].disp_size;
             print_value_bytes(out, value, disp_size, (j == 0) as i32);
         }
@@ -377,7 +379,7 @@ unsafe fn dump_results_pp(out: &mut dyn Write, sql: &mut MdbSQL, options: &SqlOu
     let _ = out.write_all(b"\n");
     let _ = out.flush();
     if options.footers {
-        print_rows_retrieved(out, (*sql).row_count as u64);
+        print_rows_retrieved(out, sql.row_count as u64);
     }
 }
 
@@ -451,7 +453,7 @@ impl OutputSink {
 }
 
 pub fn run(args: Args) -> i32 {
-    unsafe {
+    {
         let mut options = SqlOutputOptions {
             headers: !args.no_header,
             footers: !args.no_footer,
@@ -461,7 +463,6 @@ pub fn run(args: Args) -> i32 {
         };
 
         let mut line: i32 = 0;
-        let sql: *mut MdbSQL;
         // Input source: None = interactive (use readline). Some = file/stdin lines.
         let mut in_lines: Option<Box<dyn LineSource>> = None;
         let mut in_from_colon_r: i32 = 0;
@@ -528,10 +529,12 @@ pub fn run(args: Args) -> i32 {
         };
 
         // Original calls setlocale; the engine itself does not depend on it now.
-        // initialize the SQL engine
-        sql = mdb_sql_init();
+        // initialize the SQL engine. `mdb_sql_init` hands back a raw box pointer;
+        // reclaim it as an owned Box so the rest of `run` is safe.
+        // SAFETY: `mdb_sql_init` returns a freshly `Box::into_raw`-ed handle.
+        let mut sql: Box<MdbSQL> = unsafe { Box::from_raw(mdb_sql_init()) };
         if argc == 2 {
-            mdb_sql_open(&mut *sql, args.file.as_ref().unwrap().as_bytes());
+            mdb_sql_open(&mut sql, args.file.as_ref().unwrap().as_bytes());
         }
 
         /* give the buffer an initial size */
@@ -591,13 +594,13 @@ pub fn run(args: Args) -> i32 {
 
             if line == 1 && (s_buf == b"set" || s_buf.starts_with(b"set ")) {
                 let args = s_buf.get(3..).unwrap_or_default();
-                do_set_cmd(&mut *sql, args, &mut options);
+                do_set_cmd(&mut sql, args, &mut options);
                 line = 0;
             } else if s_buf == b"go" {
                 line = 0;
                 run_query(
                     out_sink.as_writer(),
-                    &mut *sql,
+                    &mut sql,
                     mybuf.bytes(),
                     delimiter,
                     &options,
@@ -631,7 +634,7 @@ pub fn run(args: Args) -> i32 {
                     line = 0;
                     run_query(
                         out_sink.as_writer(),
-                        &mut *sql,
+                        &mut sql,
                         mybuf.bytes(),
                         delimiter,
                         &options,
@@ -640,7 +643,8 @@ pub fn run(args: Args) -> i32 {
                 }
             }
         }
-        mdb_sql_exit(sql);
+        // Hand ownership back to `mdb_sql_exit`, which reclaims the box.
+        mdb_sql_exit(Box::into_raw(sql));
 
         // Drop the in_lines source if any (closes the underlying file).
         drop(in_lines);

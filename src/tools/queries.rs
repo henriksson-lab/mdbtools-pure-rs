@@ -327,25 +327,30 @@ fn list_queries(catalog: &Catalog<'_>, line_break: i32, delimiter: Option<&[u8]>
 }
 
 /// char * mdb_get_query_id(MdbHandle *mdb, char *query)
-unsafe fn mdb_get_query_id(db: &mut Db, query: &[u8]) -> Option<Vec<u8>> {
-    let mdb = db.as_raw();
-    let bind_size = (*mdb).bind_size;
+fn mdb_get_query_id(db: &mut Db, query: &[u8]) -> Option<Vec<u8>> {
+    let mdb_raw = db.as_raw();
+    // SAFETY: `mdb_raw` is the live handle owned by `db`.
+    let bind_size = unsafe { (*mdb_raw).bind_size };
     let mut id = RawBuffer::new(bind_size);
     let mut name = RawBuffer::new(bind_size);
 
     let table_owner = db.read_table("MSysObjects")?;
-    let table = table_owner.as_raw();
+    let table_raw = table_owner.as_raw();
 
     let mut result = None;
-    id.bind_by_cstr(table, c"Id", None);
-    name.bind_by_cstr(table, c"Name", None);
+    // SAFETY: `id`/`name` outlive the fetch loop, keeping the bound buffers
+    // alive while the raw layer aliases them; `table_raw` is live.
+    unsafe {
+        id.bind_by_cstr(&mut *table_raw, c"Id", None);
+        name.bind_by_cstr(&mut *table_raw, c"Name", None);
 
-    mdb_rewind_table(&mut *table);
+        mdb_rewind_table(&mut *table_raw);
 
-    while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
-        if query == name.cstr_slice() {
-            result = Some(id.cstr_slice().to_vec());
-            break;
+        while mdb_fetch_row(&mut *mdb_raw, &mut *table_raw) != 0 {
+            if query == name.cstr_slice() {
+                result = Some(id.cstr_slice().to_vec());
+                break;
+            }
         }
     }
 

@@ -40,11 +40,11 @@ impl BindBuffers {
         Ok(())
     }
 
-    pub(super) unsafe fn bind_all_values_only(
+    pub(super) fn bind_all_values_only(
         &mut self,
-        table: *mut MdbTableDef,
+        table: &mut MdbTableDef,
     ) -> Result<(), i32> {
-        self.bind_all(&mut *table)
+        self.bind_all(table)
     }
 
     pub(super) fn len(&self, idx: usize) -> i32 {

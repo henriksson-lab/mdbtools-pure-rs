@@ -21,15 +21,16 @@ use crate::tools::util::{write_cstr_bytes, BindBuffers, OutputColumn};
 
 const EXPORT_BIND_SIZE: usize = 200000;
 
-unsafe fn quoted_backend_name(
-    mdb: *mut MdbHandle,
+fn quoted_backend_name(
+    mdb: &mut MdbHandle,
     namespace: Option<&[u8]>,
     // NUL-terminated name bytes; only the bytes up to the first NUL are used.
     name: &[u8],
 ) -> Vec<u8> {
     let name = &name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())];
-    let quote_schema_name = (*(*mdb).default_backend_ptr()).quote_schema_name.unwrap();
-    let quoted = mdb_normalise_and_replace(&mut *mdb, quote_schema_name(namespace, name));
+    // SAFETY: `default_backend_ptr` returns the live backend table for `mdb`.
+    let quote_schema_name = unsafe { (*mdb.default_backend_ptr()).quote_schema_name.unwrap() };
+    let quoted = mdb_normalise_and_replace(mdb, quote_schema_name(namespace, name));
     // Own the bytes NUL-terminated for the downstream `write_cstr_bytes`.
     let mut buf = quoted;
     buf.push(0);
@@ -389,7 +390,7 @@ pub fn run(args: Args) -> i32 {
                 while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
                     if counter % batch_size == 0 {
                         counter = 0;
-                        let quoted_name = quoted_backend_name(mdb, namespace, table_name);
+                        let quoted_name = quoted_backend_name(&mut *mdb, namespace, table_name);
                         outfile.write_all(b"INSERT INTO ").ok();
                         write_cstr_bytes(&mut outfile, &quoted_name);
                         outfile.write_all(b" (").ok();
@@ -398,7 +399,7 @@ pub fn run(args: Args) -> i32 {
                                 outfile.write_all(b", ").ok();
                             }
                             let quoted_name =
-                                quoted_backend_name(mdb, None, col.name_bytes());
+                                quoted_backend_name(&mut *mdb, None, col.name_bytes());
                             write_cstr_bytes(&mut outfile, &quoted_name);
                         }
                         outfile.write_all(b") VALUES ").ok();
@@ -462,7 +463,7 @@ pub fn run(args: Args) -> i32 {
             } else {
                 while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
                     if insert_dialect.is_some() {
-                        let quoted_name = quoted_backend_name(mdb, namespace, table_name);
+                        let quoted_name = quoted_backend_name(&mut *mdb, namespace, table_name);
                         outfile.write_all(b"INSERT INTO ").ok();
                         write_cstr_bytes(&mut outfile, &quoted_name);
                         outfile.write_all(b" (").ok();
@@ -471,7 +472,7 @@ pub fn run(args: Args) -> i32 {
                                 outfile.write_all(b", ").ok();
                             }
                             let quoted_name =
-                                quoted_backend_name(mdb, None, col.name_bytes());
+                                quoted_backend_name(&mut *mdb, None, col.name_bytes());
                             write_cstr_bytes(&mut outfile, &quoted_name);
                         }
                         outfile.write_all(b") VALUES (").ok();

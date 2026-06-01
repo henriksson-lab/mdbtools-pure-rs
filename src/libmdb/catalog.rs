@@ -9,7 +9,6 @@ use crate::libmdb::props::{mdb_free_props, mdb_kkd_to_props};
 use crate::libmdb::table::{mdb_column_ref, mdb_free_tabledef, mdb_read_columns, mdb_read_table};
 use crate::mdbtools::*;
 use std::io::Write;
-use std::ptr;
 use std::ptr::NonNull;
 
 /* ------------------------------------------------------------------ */
@@ -128,7 +127,7 @@ pub fn mdb_catalog_entry_ref(cat: &[MdbCatalogEntry], i: usize) -> &MdbCatalogEn
 }
 
 /// Read catalog entries for `objtype` into `mdb.catalog`.
-pub unsafe fn mdb_read_catalog(mdb: &mut MdbHandle, objtype: i32) -> bool {
+pub fn mdb_read_catalog(mdb: &mut MdbHandle, objtype: i32) -> bool {
     let mut table: Option<NonNull<MdbTableDef>> = None;
     let mut msysobj = MdbCatalogEntry::default();
 
@@ -158,7 +157,7 @@ pub unsafe fn mdb_read_catalog(mdb: &mut MdbHandle, objtype: i32) -> bool {
     /* mdb_table_dump(&msysobj); */
 
     'cleanup: loop {
-        table = mdb_read_table(&mut *mdb, &mut *(ptr::addr_of_mut!(msysobj)));
+        table = mdb_read_table(&mut *mdb, &mut msysobj);
         let Some(table_ptr) = table else {
             let n = msysobj.name_str();
             eprintln!("Unable to read table {}", n);
@@ -167,28 +166,28 @@ pub unsafe fn mdb_read_catalog(mdb: &mut MdbHandle, objtype: i32) -> bool {
         };
         let table_raw = table_ptr.as_ptr();
 
-        if !mdb_read_columns(&mut *mdb, &mut *table_raw) {
+        if !mdb_read_columns(&mut *mdb, unsafe { &mut *table_raw }) {
             let n = msysobj.name_str();
             eprintln!("Unable to read columns of table {}", n);
             mdb_free_catalog(mdb);
             break 'cleanup;
         }
 
-        let col_id = mdb_bind_column_by_name(&mut *table_raw, b"Id", bind_size);
-        let col_name = mdb_bind_column_by_name(&mut *table_raw, b"Name", bind_size);
-        let col_type = mdb_bind_column_by_name(&mut *table_raw, b"Type", bind_size);
-        let col_flags = mdb_bind_column_by_name(&mut *table_raw, b"Flags", bind_size);
+        let col_id = mdb_bind_column_by_name(unsafe { &mut *table_raw }, b"Id", bind_size);
+        let col_name = mdb_bind_column_by_name(unsafe { &mut *table_raw }, b"Name", bind_size);
+        let col_type = mdb_bind_column_by_name(unsafe { &mut *table_raw }, b"Type", bind_size);
+        let col_flags = mdb_bind_column_by_name(unsafe { &mut *table_raw }, b"Flags", bind_size);
         if col_id == -1 || col_name == -1 || col_type == -1 || col_flags == -1 {
             let n = msysobj.name_str();
             eprintln!(
                 "Unable to bind columns from table {} ({} columns found)",
                 n,
-                (*table_raw).num_cols
+                unsafe { (*table_raw).num_cols }
             );
             mdb_free_catalog(mdb);
             break 'cleanup;
         }
-        let i = mdb_bind_column_by_name(&mut *table_raw, b"LvProp", bind_size);
+        let i = mdb_bind_column_by_name(unsafe { &mut *table_raw }, b"LvProp", bind_size);
         if i == -1 {
             let n = msysobj.name_str();
             eprintln!("Unable to bind column LvProp from table {}", n);
@@ -204,10 +203,10 @@ pub unsafe fn mdb_read_catalog(mdb: &mut MdbHandle, objtype: i32) -> bool {
         let col_flags_i = (col_flags - 1) as usize;
         let col_props_i = (i - 1) as usize;
 
-        mdb_rewind_table(&mut *table_raw);
+        mdb_rewind_table(unsafe { &mut *table_raw });
 
-        while mdb_fetch_row(&mut *mdb, &mut *table_raw) != 0 {
-            let cols = &(*table_raw).columns;
+        while mdb_fetch_row(&mut *mdb, unsafe { &mut *table_raw }) != 0 {
+            let cols = unsafe { &(*table_raw).columns };
             let col_type_p = mdb_column_ref(cols, col_type_i);
             let type_ = c_atoi_bytes(nul_terminated_bytes(mdb_col_bound_value(col_type_p)));
             if objtype == MDB_ANY || type_ == objtype {
@@ -215,7 +214,7 @@ pub unsafe fn mdb_read_catalog(mdb: &mut MdbHandle, objtype: i32) -> bool {
                 //	(atol(obj_id) & 0x00FFFFFF), type, type, obj_name);
                 let mut entry_val = MdbCatalogEntry::default();
                 {
-                    let cols = &(*table_raw).columns;
+                    let cols = unsafe { &(*table_raw).columns };
                     let col_name_p = mdb_column_ref(cols, col_name_i);
                     let col_id_p = mdb_column_ref(cols, col_id_i);
                     let col_flags_p = mdb_column_ref(cols, col_flags_i);
@@ -237,11 +236,11 @@ pub unsafe fn mdb_read_catalog(mdb: &mut MdbHandle, objtype: i32) -> bool {
                     m.catalog.push(entry_val);
                     m.catalog.last_mut().unwrap() as *mut MdbCatalogEntry
                 };
-                if mdb_col_bound_len(mdb_column_ref(&(*table_raw).columns, col_props_i)) != 0 {
-                    let col_props = &mut (&mut (*table_raw).columns)[col_props_i];
+                if mdb_col_bound_len(mdb_column_ref(unsafe { &(*table_raw).columns }, col_props_i)) != 0 {
+                    let col_props = unsafe { &mut (&mut (*table_raw).columns)[col_props_i] };
                     let kkd = mdb_ole_read_full(&mut *mdb, col_props);
                     if !kkd.is_empty() {
-                        (*entry).props = mdb_kkd_to_props(&mut *mdb, &kkd);
+                        unsafe { (*entry).props = mdb_kkd_to_props(&mut *mdb, &kkd); }
                     }
                 }
             }
@@ -253,7 +252,7 @@ pub unsafe fn mdb_read_catalog(mdb: &mut MdbHandle, objtype: i32) -> bool {
 
     // cleanup:
     if let Some(table) = table {
-        mdb_free_tabledef(table.as_ptr());
+        unsafe { mdb_free_tabledef(table.as_ptr()); }
     }
 
     true
@@ -278,7 +277,7 @@ pub fn mdb_get_catalogentry_by_name(
 ///
 /// (The original C wrote unconditionally to `stdout`; the Rust port takes any
 ///  `std::io::Write` for testability.)
-pub unsafe fn mdb_dump_catalog(mdb: &mut MdbHandle, outfile: &mut dyn Write, obj_type: i32) {
+pub fn mdb_dump_catalog(mdb: &mut MdbHandle, outfile: &mut dyn Write, obj_type: i32) {
     mdb_read_catalog(mdb, obj_type);
     let mdb_ref = &*mdb;
     for i in 0..mdb_ref.num_catalog {

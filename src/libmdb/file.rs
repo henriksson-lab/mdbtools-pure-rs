@@ -114,59 +114,64 @@ fn mdb_find_file(file_name: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// Build an MDB handle from an already-open stream.
-unsafe fn mdb_handle_from_stream(
+fn mdb_handle_from_stream(
     stream: MdbStream,
     flags: MdbFileFlags,
 ) -> Option<NonNull<MdbHandle>> {
+    // The under-construction handle is held as a raw pointer because the error
+    // paths below hand it to `mdb_close` (a raw-pointer free); the `*mdb` derefs
+    // are the only genuinely-unsafe operations.
     let mdb = Box::into_raw(Box::new(MdbHandle::default()));
-    mdb_set_default_backend(&mut *mdb, b"access");
-    mdb_set_date_fmt(&mut *mdb, b"%x %X");
-    mdb_set_shortdate_fmt(&mut *mdb, b"%x");
-    mdb_set_bind_size(&mut *mdb, MDB_BIND_SIZE);
-    mdb_set_boolean_fmt_numbers(&mut *mdb);
-    mdb_set_repid_fmt(&mut *mdb, MdbUuidFormat::MDB_BRACES_4_2_2_8);
+    mdb_set_default_backend(unsafe { &mut *mdb }, b"access");
+    mdb_set_date_fmt(unsafe { &mut *mdb }, b"%x %X");
+    mdb_set_shortdate_fmt(unsafe { &mut *mdb }, b"%x");
+    mdb_set_bind_size(unsafe { &mut *mdb }, MDB_BIND_SIZE);
+    mdb_set_boolean_fmt_numbers(unsafe { &mut *mdb });
+    mdb_set_repid_fmt(unsafe { &mut *mdb }, MdbUuidFormat::MDB_BRACES_4_2_2_8);
 
-    /* HAVE_ICONV */
-    (*mdb).iconv_in = None;
-    (*mdb).iconv_out = None;
+    unsafe {
+        /* HAVE_ICONV */
+        (*mdb).iconv_in = None;
+        (*mdb).iconv_out = None;
 
-    /* need something to bootstrap with, reassign after page 0 is read */
-    (*mdb).fmt = &MdbJet3Constants;
-    (*mdb).f = Some(Rc::new(RefCell::new(MdbFile {
-        stream,
-        writable: if (flags as i32) & (MdbFileFlags::MDB_WRITABLE as i32) != 0 {
-            1
-        } else {
-            0
-        },
-        jet_version: 0,
-        db_key: 0,
-        db_passwd: [0; 14],
-        code_page: 0,
-        lang_id: 0,
-    })));
+        /* need something to bootstrap with, reassign after page 0 is read */
+        (*mdb).fmt = &MdbJet3Constants;
+        (*mdb).f = Some(Rc::new(RefCell::new(MdbFile {
+            stream,
+            writable: if (flags as i32) & (MdbFileFlags::MDB_WRITABLE as i32) != 0 {
+                1
+            } else {
+                0
+            },
+            jet_version: 0,
+            db_key: 0,
+            db_passwd: [0; 14],
+            code_page: 0,
+            lang_id: 0,
+        })));
+    }
 
-    if mdb_read_pg(&mut *mdb, 0) == 0 {
+    if mdb_read_pg(unsafe { &mut *mdb }, 0) == 0 {
         // fprintf(stderr,"Couldn't read first page.\n");
-        mdb_close(mdb);
+        unsafe { mdb_close(mdb); }
         return None;
     }
-    if (*mdb).pg_buf[0] != 0 {
-        mdb_close(mdb);
+    if unsafe { (*mdb).pg_buf[0] } != 0 {
+        unsafe { mdb_close(mdb); }
         return None;
     }
-    let jet_version = mdb_get_byte(&(*mdb).pg_buf, 0x14) as u32;
+    let jet_version = mdb_get_byte(unsafe { &(*mdb).pg_buf }, 0x14) as u32;
     match jet_version as i32 {
         MDB_VER_JET3 => {
-            (*mdb).fmt = &MdbJet3Constants;
+            unsafe { (*mdb).fmt = &MdbJet3Constants; }
         }
         MDB_VER_JET4 | MDB_VER_ACCDB_2007 | MDB_VER_ACCDB_2010 | MDB_VER_ACCDB_2013
         | MDB_VER_ACCDB_2016 | MDB_VER_ACCDB_2019 => {
-            (*mdb).fmt = &MdbJet4Constants;
+            unsafe { (*mdb).fmt = &MdbJet4Constants; }
         }
         _ => {
             eprintln!("Unknown Jet version: {:x}", jet_version);
-            mdb_close(mdb);
+            unsafe { mdb_close(mdb); }
             return None;
         }
     }
@@ -177,25 +182,25 @@ unsafe fn mdb_handle_from_stream(
     } else {
         128
     };
-    let pg_buf = &mut (*mdb).pg_buf;
+    let pg_buf = unsafe { &mut (*mdb).pg_buf };
     mdbi_rc4(&tmp_key, &mut pg_buf[0x18..0x18 + n]);
 
     let lang_id = if jet_version == MDB_VER_JET3 as u32 {
-        mdb_get_int16(&(*mdb).pg_buf, 0x3a) as u16
+        mdb_get_int16(unsafe { &(*mdb).pg_buf }, 0x3a) as u16
     } else {
-        mdb_get_int16(&(*mdb).pg_buf, 0x6e) as u16
+        mdb_get_int16(unsafe { &(*mdb).pg_buf }, 0x6e) as u16
     };
-    let code_page = mdb_get_int16(&(*mdb).pg_buf, 0x3c) as u16;
-    let db_key = mdb_get_int32(&(*mdb).pg_buf, 0x3e) as u32;
+    let code_page = mdb_get_int16(unsafe { &(*mdb).pg_buf }, 0x3c) as u16;
+    let db_key = mdb_get_int32(unsafe { &(*mdb).pg_buf }, 0x3e) as u32;
     let mut db_passwd = [0u8; 14];
     if jet_version == MDB_VER_JET3 as u32 {
         /* JET4 needs additional masking with the DB creation date, currently unsupported */
         /* Bug - JET3 supports 20 byte passwords, this is currently just 14 bytes */
-        let pg = &(*mdb).pg_buf;
+        let pg = unsafe { &(*mdb).pg_buf };
         db_passwd.copy_from_slice(&pg[0x42..0x42 + 14]);
     }
     {
-        let f_rc = (*mdb).f.clone().unwrap();
+        let f_rc = unsafe { (*mdb).f.clone().unwrap() };
         let mut fb = f_rc.borrow_mut();
         fb.jet_version = jet_version;
         fb.lang_id = lang_id;
@@ -204,7 +209,7 @@ unsafe fn mdb_handle_from_stream(
         fb.db_passwd = db_passwd;
     }
 
-    mdb_iconv_init(&mut *mdb);
+    mdb_iconv_init(unsafe { &mut *mdb });
 
     NonNull::new(mdb)
 }
@@ -215,7 +220,7 @@ unsafe fn mdb_handle_from_stream(
 /// we copy `buffer` into a `Box<[u8]>` and wrap it in a `Cursor`. Callers are
 /// expected to treat the buffer as read-only after this call (matches the
 /// existing `mdb_open_buffer` test usage).
-pub unsafe fn mdb_open_buffer(
+pub fn mdb_open_buffer(
     buffer: &[u8],
     flags: MdbFileFlags,
 ) -> Option<NonNull<MdbHandle>> {
@@ -224,7 +229,7 @@ pub unsafe fn mdb_open_buffer(
 }
 
 /// Open an MDB file from disk.
-pub unsafe fn mdb_open(filename: &[u8], flags: MdbFileFlags) -> Option<NonNull<MdbHandle>> {
+pub fn mdb_open(filename: &[u8], flags: MdbFileFlags) -> Option<NonNull<MdbHandle>> {
     let Some(filepath) = mdb_find_file(filename) else {
         eprintln!("File not found");
         return None;
@@ -271,45 +276,45 @@ pub unsafe fn mdb_close(mdb: *mut MdbHandle) {
 }
 
 /// MdbHandle *mdb_clone_handle(MdbHandle *mdb)
-pub unsafe fn mdb_clone_handle(mdb: &MdbHandle) -> *mut MdbHandle {
+pub fn mdb_clone_handle(mdb: &MdbHandle) -> *mut MdbHandle {
     // Box-allocate a fresh handle and copy only the "cloneable" prefix fields
     // (everything before `catalog`); the rest start at their `Default` and are
     // re-initialised below. (Replaces the old whole-struct `g_memdup2` +
     // `write_bytes`, which is UB now that `catalog` owns a `Vec`.)
-    let newmdb = Box::into_raw(Box::new(MdbHandle::default()));
-    (*newmdb).f = (*mdb).f.clone(); // share the same MdbFile (Rc refcount++)
-    (*newmdb).cur_pg = (*mdb).cur_pg;
-    (*newmdb).row_num = (*mdb).row_num;
-    (*newmdb).cur_pos = (*mdb).cur_pos;
-    (*newmdb).pg_buf = (*mdb).pg_buf;
-    (*newmdb).alt_pg_buf = (*mdb).alt_pg_buf;
-    (*newmdb).fmt = (*mdb).fmt;
-    (*newmdb).bind_size = (*mdb).bind_size;
-    (*newmdb).repid_fmt = (*mdb).repid_fmt;
-    (*newmdb).boolean_false_value = (*mdb).boolean_false_value;
-    (*newmdb).boolean_true_value = (*mdb).boolean_true_value;
-    (*newmdb).num_catalog = (*mdb).num_catalog;
+    let mut newmdb = Box::new(MdbHandle::default());
+    newmdb.f = mdb.f.clone(); // share the same MdbFile (Rc refcount++)
+    newmdb.cur_pg = mdb.cur_pg;
+    newmdb.row_num = mdb.row_num;
+    newmdb.cur_pos = mdb.cur_pos;
+    newmdb.pg_buf = mdb.pg_buf;
+    newmdb.alt_pg_buf = mdb.alt_pg_buf;
+    newmdb.fmt = mdb.fmt;
+    newmdb.bind_size = mdb.bind_size;
+    newmdb.repid_fmt = mdb.repid_fmt;
+    newmdb.boolean_false_value = mdb.boolean_false_value;
+    newmdb.boolean_true_value = mdb.boolean_true_value;
+    newmdb.num_catalog = mdb.num_catalog;
 
-    for entry in &(*mdb).catalog {
+    for entry in &mdb.catalog {
         // `MdbCatalogEntry`'s `Clone` resets `props` to an empty `Vec` (the C
         // code memdup'd then nulled `props`).
-        let data = (*entry).clone();
-        (*newmdb).catalog.push(data);
+        let data = entry.clone();
+        newmdb.catalog.push(data);
     }
 
-    mdb_iconv_init(&mut *newmdb);
-    mdb_set_default_backend(&mut *newmdb, &(*mdb).backend_name);
+    mdb_iconv_init(&mut newmdb);
+    mdb_set_default_backend(&mut newmdb, &mdb.backend_name);
 
     // formats for the source handle may have been changed from
     // the backend's default formats, so we need to explicitly copy them here
-    mdb_set_date_fmt(&mut *newmdb, (*mdb).date_fmt().to_bytes());
-    mdb_set_shortdate_fmt(&mut *newmdb, (*mdb).shortdate_fmt().to_bytes());
-    mdb_set_repid_fmt(&mut *newmdb, (*mdb).repid_fmt);
+    mdb_set_date_fmt(&mut newmdb, mdb.date_fmt().to_bytes());
+    mdb_set_shortdate_fmt(&mut newmdb, mdb.shortdate_fmt().to_bytes());
+    mdb_set_repid_fmt(&mut newmdb, mdb.repid_fmt);
 
     // (The shared `MdbFile` refcount was already bumped by the `Rc::clone`
     // of `(*mdb).f` above.)
 
-    newmdb
+    Box::into_raw(newmdb)
 }
 
 /*

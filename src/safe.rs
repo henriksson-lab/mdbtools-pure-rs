@@ -222,7 +222,7 @@ impl Db {
         })?;
         let cpath = CString::new(s)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL byte"))?;
-        let raw = unsafe { mdb_open(cpath.to_bytes(), flags) };
+        let raw = { mdb_open(cpath.to_bytes(), flags) };
         let raw =
             raw.ok_or_else(|| io::Error::other(format!("mdb_open failed for `{}`", p.display())))?;
         Ok(Db { raw })

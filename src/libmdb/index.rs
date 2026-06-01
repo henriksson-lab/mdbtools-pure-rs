@@ -116,7 +116,7 @@ pub fn mdb_index_ref(idxs: &[MdbIndex], i: usize) -> &MdbIndex {
 
 /// Returns `true` on success, `false` on read failure (no caller inspects the
 /// result; the old C API returned the index array pointer / NULL).
-pub unsafe fn mdb_read_indices(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> bool {
+pub fn mdb_read_indices(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> bool {
     let fmt: &'static MdbFormatConstants = (*mdb).fmt;
     let mut j: u32;
     let mut key_num;
@@ -155,7 +155,7 @@ pub unsafe fn mdb_read_indices(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> 
             return false;
         }
         // `g_new0` allocated zeroed memory; `zeroed()` is the value-equivalent.
-        let mut idx_val: MdbIndex = std::mem::zeroed();
+        let mut idx_val: MdbIndex = unsafe { std::mem::zeroed() };
         idx_val.index_num = mdb_get_int16(&tmpbuf, 4);
         idx_val.index_type = tmpbuf[type_offset as usize] as u8;
         let index_type = idx_val.index_type;
@@ -363,7 +363,7 @@ pub fn mdb_index_cache_sarg(
 ///
 /// `buf` is the (NUL-terminated, for TEXT keys) index-key buffer; the original
 /// `len` argument was unused.
-pub unsafe fn mdb_index_test_sargs(
+pub fn mdb_index_test_sargs(
     mdb: &mut MdbHandle,
     idx: &mut MdbIndex,
     columns: &[Box<MdbColumn>],
@@ -386,51 +386,53 @@ pub unsafe fn mdb_index_test_sargs(
         /*
          * This will go away eventually
          */
-        if (*col).col_type == MDB_TEXT {
+        if unsafe { (*col).col_type } == MDB_TEXT {
             c_len = buf_cstr(buf) as i32;
         } else {
-            c_len = (*col).col_size;
+            c_len = unsafe { (*col).col_size };
         }
         /*
          * If we have no cached index values for this column,
          * create them.
          */
-        if (*col).num_sargs != 0 && (*col).idx_sarg_cache.is_empty() {
+        if unsafe { (*col).num_sargs != 0 && (*col).idx_sarg_cache.is_empty() } {
             let mut j: u32 = 0;
-            while j < (*col).num_sargs {
+            while j < unsafe { (*col).num_sargs } {
                 // Raw view (untracked) so no `&` borrow of `*col` spans the
                 // `&mut *col` cache call / push below.
-                let sarg: *const MdbSarg = {
+                let sarg: *const MdbSarg = unsafe {
                     let sargs = &(*col).sargs;
                     &sargs[j as usize] as *const MdbSarg
                 };
                 // Clone the source sarg (MdbValue is not POD), then let
                 // cache_sarg populate it; push the owned value.
-                let mut idx_sarg_val: MdbSarg = (*sarg).clone();
-                mdb_index_cache_sarg(&mut *mdb, &mut *col, &*sarg, &mut idx_sarg_val);
-                (*col).idx_sarg_cache.push(idx_sarg_val);
+                let mut idx_sarg_val: MdbSarg = unsafe { (*sarg).clone() };
+                mdb_index_cache_sarg(&mut *mdb, unsafe { &mut *col }, unsafe { &*sarg }, &mut idx_sarg_val);
+                unsafe { (*col).idx_sarg_cache.push(idx_sarg_val); }
                 j += 1;
             }
         }
 
         let mut j: u32 = 0;
-        while j < (*col).num_sargs {
-            let cache = &(*col).idx_sarg_cache;
-            let sarg: &MdbSarg = &cache[j as usize];
+        while j < unsafe { (*col).num_sargs } {
+            let sarg: &MdbSarg = unsafe {
+                let cache = &(*col).idx_sarg_cache;
+                &cache[j as usize]
+            };
             /* XXX - kludge */
             node.op = sarg.op;
             node.value = sarg.value.clone();
             // Decode the index-key bytes into the field's typed value using the
             // same logic as mdb_crack_row, so mdb_test_sarg reads it uniformly.
-            field.value = MdbValue::decode((*col).col_type, &buf[..c_len.max(0) as usize]);
+            field.value = MdbValue::decode(unsafe { (*col).col_type }, &buf[..c_len.max(0) as usize]);
             field.siz = c_len;
             field.is_null = 0;
             /* In Jet 4 Index text hashes don't need to be converted from Unicode */
-            if !IS_JET3(&*mdb) && (*col).col_type == MDB_TEXT {
+            if !IS_JET3(&*mdb) && unsafe { (*col).col_type } == MDB_TEXT {
                 if mdb_test_string_bytes(&mut node, &buf[..buf_cstr(buf)]) == 0 {
                     return 0;
                 }
-            } else if mdb_test_sarg(mdb, &*col, &mut node, &mut field) == 0 {
+            } else if mdb_test_sarg(mdb, unsafe { &*col }, &mut node, &mut field) == 0 {
                 /* sarg didn't match, no sense going on */
                 return 0;
             }
@@ -580,7 +582,7 @@ pub fn mdb_index_page_init(mdb: &MdbHandle, ipg: &mut MdbIndexPage) {
  * pages at the end of the chain have been peeled off before the call.
  */
 /// MdbIndexPage *mdb_find_next_leaf(MdbHandle *mdb, MdbIndex *idx, MdbIndexChain *chain)
-pub unsafe fn mdb_find_next_leaf(
+pub fn mdb_find_next_leaf(
     mdb: &mut MdbHandle,
     idx: &mut MdbIndex,
     chain: &mut MdbIndexChain,
@@ -600,7 +602,7 @@ pub unsafe fn mdb_find_next_leaf(
         /* Indexes can have leaves at the end that don't appear
          * in the upper tree, stash the last index found so
          * we can follow it at the end.  */
-        (*chain).last_leaf_found = (*ipg).pg;
+        (*chain).last_leaf_found = unsafe { (*ipg).pg };
         return NonNull::new(ipg);
     }
 
@@ -608,15 +610,15 @@ pub unsafe fn mdb_find_next_leaf(
      * apply sargs here, currently we don't
      */
     while passed == 0 {
-        (*ipg).len = 0;
-        if mdb_index_find_next_on_page(&*mdb, &mut *ipg) == 0 {
+        unsafe { (*ipg).len = 0; }
+        if mdb_index_find_next_on_page(&*mdb, unsafe { &mut *ipg }) == 0 {
             return None;
         }
         pg = (mdb_get_int32_msb(
             &(*mdb).pg_buf,
-            (*ipg).offset + (*ipg).len - 3,
+            unsafe { (*ipg).offset + (*ipg).len - 3 },
         ) >> 8) as u32;
-        (*ipg).offset += (*ipg).len;
+        unsafe { (*ipg).offset += (*ipg).len; }
 
         /*
          * add to the chain and call this function
@@ -632,25 +634,21 @@ pub unsafe fn mdb_find_next_leaf(
 }
 
 /// static MdbIndexPage *mdb_chain_add_page(MdbHandle *mdb, MdbIndexChain *chain, u32 pg)
-unsafe fn mdb_chain_add_page(
+fn mdb_chain_add_page(
     mdb: &mut MdbHandle,
     chain: &mut MdbIndexChain,
     pg: u32,
 ) -> Option<NonNull<MdbIndexPage>> {
-    // Bind-once: `chain` becomes a safe `&mut MdbIndexChain`.
-    let chain: &mut MdbIndexChain = &mut *chain;
-    let ipg: *mut MdbIndexPage;
-
     chain.cur_depth += 1;
     if chain.cur_depth as usize > MDB_MAX_INDEX_DEPTH {
         eprintln!("Error! maximum index depth of {} exceeded.  This is probably due to a programming bug, If you are confident that your indexes really are this deep, adjust MDB_MAX_INDEX_DEPTH in mdbtools.h and recompile.", MDB_MAX_INDEX_DEPTH);
         return None;
     }
-    ipg = &mut chain.pages[(chain.cur_depth - 1) as usize];
-    mdb_index_page_init(&*mdb, &mut *ipg);
-    (*ipg).pg = pg;
+    let ipg = &mut chain.pages[(chain.cur_depth - 1) as usize];
+    mdb_index_page_init(&*mdb, ipg);
+    ipg.pg = pg;
 
-    NonNull::new(ipg)
+    Some(NonNull::from(ipg))
 }
 
 /*
@@ -658,13 +656,15 @@ unsafe fn mdb_chain_add_page(
  * initializes it by reading idx->first_pg (the root page)
  */
 /// static MdbIndexPage *mdb_index_read_bottom_pg(MdbHandle *mdb, MdbIndex *idx, MdbIndexChain *chain)
-unsafe fn mdb_index_read_bottom_pg(
+fn mdb_index_read_bottom_pg(
     mdb: &mut MdbHandle,
     idx: &mut MdbIndex,
     chain: &mut MdbIndexChain,
 ) -> Option<NonNull<MdbIndexPage>> {
     // Bind-once: idx is read-only here, chain is read+written.
     let idx_ref: &MdbIndex = &*idx;
+    // `ipg` is reassigned across the `mdb_find_next_leaf` call (which itself
+    // borrows `chain`), so it must outlive a single `&mut chain` borrow.
     let mut ipg: *mut MdbIndexPage;
 
     /*
@@ -672,16 +672,16 @@ unsafe fn mdb_index_read_bottom_pg(
      */
     if (*chain).cur_depth == 0 {
         ipg = &mut (*chain).pages[0];
-        mdb_index_page_init(&*mdb, &mut *ipg);
+        mdb_index_page_init(&*mdb, unsafe { &mut *ipg });
         (*chain).cur_depth = 1;
-        (*ipg).pg = idx_ref.first_pg;
+        unsafe { (*ipg).pg = idx_ref.first_pg; }
         ipg = mdb_find_next_leaf(mdb, idx, chain)?.as_ptr();
     } else {
         ipg = &mut (*chain).pages[((*chain).cur_depth - 1) as usize];
-        (*ipg).len = 0;
+        unsafe { (*ipg).len = 0; }
     }
 
-    mdb_read_pg(mdb, (*ipg).pg as u64);
+    mdb_read_pg(mdb, unsafe { (*ipg).pg } as u64);
 
     NonNull::new(ipg)
 }
@@ -690,7 +690,7 @@ unsafe fn mdb_index_read_bottom_pg(
  * unwind the stack and search for new leaf node
  */
 /// MdbIndexPage *mdb_index_unwind(MdbHandle *mdb, MdbIndex *idx, MdbIndexChain *chain)
-pub unsafe fn mdb_index_unwind(
+pub fn mdb_index_unwind(
     mdb: &mut MdbHandle,
     idx: &mut MdbIndex,
     chain: &mut MdbIndexChain,
@@ -706,8 +706,8 @@ pub unsafe fn mdb_index_unwind(
     while (*chain).cur_depth > 1 && ipg.is_none() {
         (*chain).cur_depth -= 1;
         ipg = mdb_find_next_leaf(mdb, idx, chain);
-        if let Some(ipg) = ipg {
-            mdb_index_find_next_on_page(&*mdb, &mut *ipg.as_ptr());
+        if let Some(mut ipg) = ipg {
+            mdb_index_find_next_on_page(&*mdb, unsafe { ipg.as_mut() });
         }
     }
     if (*chain).cur_depth == 1 {
@@ -729,7 +729,7 @@ pub unsafe fn mdb_index_unwind(
  * columns with sarg values can't be tested here.
  */
 /// int mdb_index_find_next(MdbHandle *mdb, MdbIndex *idx, MdbIndexChain *chain, u32 *pg, u16 *row)
-pub unsafe fn mdb_index_find_next(
+pub fn mdb_index_find_next(
     mdb: &mut MdbHandle,
     idx: &mut MdbIndex,
     columns: &[Box<MdbColumn>],
@@ -753,13 +753,13 @@ pub unsafe fn mdb_index_find_next(
      * loop while the sargs don't match
      */
     loop {
-        (*ipg).len = 0;
+        unsafe { (*ipg).len = 0; }
         /*
          * if no more rows on this leaf, try to find a new leaf
          */
-        if mdb_index_find_next_on_page(&*mdb, &mut *ipg) == 0 {
+        if mdb_index_find_next_on_page(&*mdb, unsafe { &mut *ipg }) == 0 {
             if (*chain).clean_up_mode == 0 {
-                if (*ipg).rc == 1 || {
+                if unsafe { (*ipg).rc } == 1 || {
                     match mdb_index_unwind(mdb, idx, chain) {
                         Some(next) => {
                             ipg = next.as_ptr();
@@ -784,16 +784,16 @@ pub unsafe fn mdb_index_find_next(
                 /* reuse the chain for cleanup mode */
                 (*chain).cur_depth = 1;
                 ipg = &mut (*chain).pages[0];
-                mdb_index_page_init(&*mdb, &mut *ipg);
-                (*ipg).pg = (*chain).last_leaf_found;
-                if mdb_index_find_next_on_page(&*mdb, &mut *ipg) == 0 {
+                mdb_index_page_init(&*mdb, unsafe { &mut *ipg });
+                unsafe { (*ipg).pg = (*chain).last_leaf_found; }
+                if mdb_index_find_next_on_page(&*mdb, unsafe { &mut *ipg }) == 0 {
                     return 0;
                 }
             }
         }
         pg_row = mdb_get_int32_msb(
             &(*mdb).pg_buf,
-            (*ipg).offset + (*ipg).len - 4,
+            unsafe { (*ipg).offset + (*ipg).len - 4 },
         ) as u32;
         *row = (pg_row & 0xff) as u16;
         *pg = pg_row >> 8;
@@ -801,43 +801,47 @@ pub unsafe fn mdb_index_find_next(
         idx_sz = mdb_col_fixed_size(col);
         /* handle compressed indexes, single key indexes only? */
         if idx_sz < 0 {
-            idx_sz = (*ipg).len - (if (*ipg).start_pos == 1 { 5 } else { 4 });
+            idx_sz = unsafe { (*ipg).len - (if (*ipg).start_pos == 1 { 5 } else { 4 }) };
             // Length from Index - the 4 trailing bytes (data page/row), Skip flags on first page
         }
         compress_bytes = mdb_get_int16(
             &(*mdb).pg_buf,
             if IS_JET3(&*mdb) { 0x14 } else { 0x18 },
         ) as std::os::raw::c_ushort;
-        if (*idx).num_keys == 1 && idx_sz > 0 && compress_bytes > 1 && (*ipg).start_pos > 1 {
-            let off = (*ipg).offset as usize;
-            let n = (*ipg).len as usize;
-            let dst = (compress_bytes - 1) as usize;
-            let cache = &mut (*ipg).cache_value;
-            let pg = &(*mdb).pg_buf;
-            cache[dst..dst + n].copy_from_slice(&pg[off..off + n]);
+        if (*idx).num_keys == 1 && idx_sz > 0 && compress_bytes > 1 && unsafe { (*ipg).start_pos } > 1 {
+            unsafe {
+                let off = (*ipg).offset as usize;
+                let n = (*ipg).len as usize;
+                let dst = (compress_bytes - 1) as usize;
+                let cache = &mut (*ipg).cache_value;
+                let pg = &(*mdb).pg_buf;
+                cache[dst..dst + n].copy_from_slice(&pg[off..off + n]);
+            }
         } else {
-            idx_start = (*ipg).offset + ((*ipg).len - 4 - idx_sz);
-            let off = idx_start as usize;
-            let n = idx_sz as usize;
-            let cache = &mut (*ipg).cache_value;
-            let pg = &(*mdb).pg_buf;
-            cache[..n].copy_from_slice(&pg[off..off + n]);
+            unsafe {
+                idx_start = (*ipg).offset + ((*ipg).len - 4 - idx_sz);
+                let off = idx_start as usize;
+                let n = idx_sz as usize;
+                let cache = &mut (*ipg).cache_value;
+                let pg = &(*mdb).pg_buf;
+                cache[..n].copy_from_slice(&pg[off..off + n]);
+            }
         }
 
-        passed = mdb_index_test_sargs(mdb, idx, columns, &(*ipg).cache_value);
+        passed = mdb_index_test_sargs(mdb, idx, columns, unsafe { &(*ipg).cache_value });
         if passed != 0 {
-            (*ipg).rc = 1;
-        } else if (*ipg).rc != 0 {
+            unsafe { (*ipg).rc = 1; }
+        } else if unsafe { (*ipg).rc } != 0 {
             return 0;
         }
 
-        (*ipg).offset += (*ipg).len;
+        unsafe { (*ipg).offset += (*ipg).len; }
         if passed != 0 {
             break;
         }
     }
 
-    (*ipg).len
+    unsafe { (*ipg).len }
 }
 
 /*
@@ -848,7 +852,7 @@ pub unsafe fn mdb_index_find_next(
  * getting it working first and then make it fast!
  */
 /// int mdb_index_find_row(MdbHandle *mdb, MdbIndex *idx, MdbIndexChain *chain, u32 pg, u16 row)
-pub unsafe fn mdb_index_find_row(
+pub fn mdb_index_find_row(
     mdb: &mut MdbHandle,
     idx: &mut MdbIndex,
     chain: &mut MdbIndexChain,
@@ -866,11 +870,11 @@ pub unsafe fn mdb_index_find_row(
     ipg = start.as_ptr();
 
     loop {
-        (*ipg).len = 0;
+        unsafe { (*ipg).len = 0; }
         /*
          * if no more rows on this leaf, try to find a new leaf
          */
-        if mdb_index_find_next_on_page(&*mdb, &mut *ipg) == 0 {
+        if mdb_index_find_next_on_page(&*mdb, unsafe { &mut *ipg }) == 0 {
             /* back to top? We're done */
             if (*chain).cur_depth == 1 {
                 return 0;
@@ -886,7 +890,7 @@ pub unsafe fn mdb_index_find_row(
                     return 0;
                 };
                 ipg = next.as_ptr();
-                mdb_index_find_next_on_page(&*mdb, &mut *ipg);
+                mdb_index_find_next_on_page(&*mdb, unsafe { &mut *ipg });
             }
             if (*chain).cur_depth == 1 {
                 return 0;
@@ -895,12 +899,12 @@ pub unsafe fn mdb_index_find_row(
         /* test row and pg */
         datapg_row = mdb_get_int32_msb(
             &(*mdb).pg_buf,
-            (*ipg).offset + (*ipg).len - 4,
+            unsafe { (*ipg).offset + (*ipg).len - 4 },
         ) as u32;
         if pg_row == datapg_row {
             passed = 1;
         }
-        (*ipg).offset += (*ipg).len;
+        unsafe { (*ipg).offset += (*ipg).len; }
         if passed != 0 {
             break;
         }
@@ -1100,7 +1104,7 @@ pub fn mdb_choose_index(table: &MdbTableDef, choice: &mut i32) -> MdbStrategy {
 }
 
 /// void mdb_index_scan_init(MdbHandle *mdb, MdbTableDef *table)
-pub unsafe fn mdb_index_scan_init(mdb: &mut MdbHandle, table: &mut MdbTableDef) {
+pub fn mdb_index_scan_init(mdb: &mut MdbHandle, table: &mut MdbTableDef) {
     let mut i: i32 = 0;
 
     if mdb_get_option(MDB_USE_INDEX as u64) != 0
@@ -1109,19 +1113,19 @@ pub unsafe fn mdb_index_scan_init(mdb: &mut MdbHandle, table: &mut MdbTableDef) 
         table.strategy = MdbStrategy::MDB_INDEX_SCAN;
         table.scan_idx = Some(i as usize);
         table.chain = Some(Box::new(MdbIndexChain::default()));
-        table.mdbidx = Some(Box::from_raw(mdb_clone_handle(mdb)));
+        table.mdbidx = Some(unsafe { Box::from_raw(mdb_clone_handle(mdb)) });
         let first_pg = table.indices[i as usize].first_pg;
         mdb_read_pg(table.mdbidx.as_deref_mut().unwrap(), first_pg as u64);
     }
 }
 
 /// void mdb_index_scan_free(MdbTableDef *table)
-pub unsafe fn mdb_index_scan_free(table: &mut MdbTableDef) {
+pub fn mdb_index_scan_free(table: &mut MdbTableDef) {
     table.chain = None;
     if let Some(idxh) = table.mdbidx.take() {
         // Free via mdb_close (not a plain drop): it also frees the handle's
         // catalog/iconv/backends, matching the original raw-pointer teardown.
-        mdb_close(Box::into_raw(idxh));
+        unsafe { mdb_close(Box::into_raw(idxh)); }
     }
 }
 

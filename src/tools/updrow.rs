@@ -4,7 +4,6 @@
 //! C usage: `updrow <file> <table> <sargs> <updstr>`.
 
 use std::io::Write;
-use std::os::raw::c_char;
 
 use crate::libmdb::data::*;
 use crate::libmdb::index::*;
@@ -62,64 +61,75 @@ impl UpdateColumn {
 
 /// int main(int argc, char **argv)
 pub fn run(args: Args) -> i32 {
-    unsafe {
-        let mut data = RawBuffer::new(255);
+    let mut data = RawBuffer::new(255);
 
-        let mut db = match Db::open_writable(&args.database) {
-            Ok(db) => db,
-            Err(_) => return 1,
-        };
-        if let Some(table_owner) = db.read_table(&args.table) {
-            let table = table_owner.as_raw();
-            let columns: Vec<UpdateColumn> = (&table_owner)
-                .into_iter()
-                .map(|col| UpdateColumn {
-                    raw: col.as_raw(),
-                    name: col.name().to_owned(),
-                })
-                .collect();
-            mdb_read_indices(&mut *table_owner.as_raw_handle(), &mut *table);
-            // C: printf("updstr %s\n", updstr);
-            {
-                let stdout = std::io::stdout();
-                let mut stdout = stdout.lock();
-                let _ = stdout.write_all(b"updstr ");
-                let _ = stdout.write_all(args.updstr.as_bytes());
-                let _ = stdout.write_all(b"\n");
-            }
-
-            let updstr = args.updstr.as_bytes();
-            let (colname, colval) = match updstr.iter().position(|&b| b == b'=') {
-                Some(pos) => (&updstr[..pos], &updstr[pos + 1..]),
-                None => (updstr, b"".as_slice()),
-            };
-            let colnum = data.bind_by_bytes(table, colname, None);
-            // C: printf("column %d\n", colnum);
-            println!("column {colnum}");
-            read_to_row(&mut *table_owner.as_raw_handle(), &mut *table, args.sargs.as_bytes(), &columns);
-            // C: printf("current value of %s is %s, changing to %s\n", colname, data, colval);
-            {
-                let stdout = std::io::stdout();
-                let mut stdout = stdout.lock();
-                let _ = stdout.write_all(b"current value of ");
-                let _ = stdout.write_all(colname);
-                let _ = stdout.write_all(b" is ");
-                let _ = stdout.write_all(data.cstr_slice());
-                let _ = stdout.write_all(b", changing to ");
-                let _ = stdout.write_all(colval);
-                let _ = stdout.write_all(b"\n");
-            }
-
-            data.set_value(colval);
-            mdb_update_row(&mut *table_owner.as_raw_handle(), &mut *table);
+    let mut db = match Db::open_writable(&args.database) {
+        Ok(db) => db,
+        Err(_) => return 1,
+    };
+    if let Some(table_owner) = db.read_table(&args.table) {
+        let table_raw = table_owner.as_raw();
+        let mdb_raw = table_owner.as_raw_handle();
+        let columns: Vec<UpdateColumn> = (&table_owner)
+            .into_iter()
+            .map(|col| UpdateColumn {
+                raw: col.as_raw(),
+                name: col.name().to_owned(),
+            })
+            .collect();
+        // SAFETY: `mdb_raw`/`table_raw` are the live, disjoint handle and
+        // table-def owned by `table_owner`.
+        mdb_read_indices(unsafe { &mut *mdb_raw }, unsafe { &mut *table_raw });
+        // C: printf("updstr %s\n", updstr);
+        {
+            let stdout = std::io::stdout();
+            let mut stdout = stdout.lock();
+            let _ = stdout.write_all(b"updstr ");
+            let _ = stdout.write_all(args.updstr.as_bytes());
+            let _ = stdout.write_all(b"\n");
         }
 
-        0
+        let updstr = args.updstr.as_bytes();
+        let (colname, colval) = match updstr.iter().position(|&b| b == b'=') {
+            Some(pos) => (&updstr[..pos], &updstr[pos + 1..]),
+            None => (updstr, b"".as_slice()),
+        };
+        // SAFETY: `data` outlives the use of the bound column below; `table_raw`
+        // is live.
+        let colnum = unsafe { data.bind_by_bytes(&mut *table_raw, colname, None) };
+        // C: printf("column %d\n", colnum);
+        println!("column {colnum}");
+        read_to_row(
+            unsafe { &mut *mdb_raw },
+            unsafe { &mut *table_raw },
+            args.sargs.as_bytes(),
+            &columns,
+        );
+        // C: printf("current value of %s is %s, changing to %s\n", colname, data, colval);
+        {
+            let stdout = std::io::stdout();
+            let mut stdout = stdout.lock();
+            let _ = stdout.write_all(b"current value of ");
+            let _ = stdout.write_all(colname);
+            let _ = stdout.write_all(b" is ");
+            let _ = stdout.write_all(data.cstr_slice());
+            let _ = stdout.write_all(b", changing to ");
+            let _ = stdout.write_all(colval);
+            let _ = stdout.write_all(b"\n");
+        }
+
+        data.set_value(colval);
+        // SAFETY: `mdb_raw`/`table_raw` are live and disjoint.
+        unsafe {
+            mdb_update_row(&mut *mdb_raw, &mut *table_raw);
+        }
     }
+
+    0
 }
 
 /// void read_to_row(MdbTableDef *table, char *sargname)
-unsafe fn read_to_row(mdb: &mut MdbHandle, table: &mut MdbTableDef, sargname: &[u8], columns: &[UpdateColumn]) {
+fn read_to_row(mdb: &mut MdbHandle, table: &mut MdbTableDef, sargname: &[u8], columns: &[UpdateColumn]) {
     let mut sarg = MdbSargNode::default();
 
     if !sargname.is_empty() {
@@ -148,19 +158,19 @@ unsafe fn read_to_row(mdb: &mut MdbHandle, table: &mut MdbTableDef, sargname: &[
 
         sarg.op = MDB_EQUAL; /* only support = for now, sorry */
         sarg.value = MdbValue::Int(cstr_atoi(sargval));
-        (*table).sarg_tree = Some(std::ptr::NonNull::from(&mut sarg));
+        table.sarg_tree = Some(std::ptr::NonNull::from(&mut sarg));
 
         // mdb_add_sarg_by_name(table, sargcol, &sarg);
     }
 
-    mdb_rewind_table(&mut *table);
-    if mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
+    mdb_rewind_table(table);
+    // SAFETY: `mdb`/`table` are live handles for the scan.
+    if { mdb_fetch_row(mdb, table) } != 0 {
         // C: printf("row found at page %d row %d\n", cur_phys_pg, cur_row);
-        let table_ref: &MdbTableDef = &*table;
         println!(
             "row found at page {} row {}",
-            table_ref.cur_phys_pg, table_ref.cur_row
+            table.cur_phys_pg, table.cur_row
         );
     }
-    (*table).sarg_tree = None;
+    table.sarg_tree = None;
 }

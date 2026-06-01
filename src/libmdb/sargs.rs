@@ -30,17 +30,17 @@ fn mdb_is_relational_op(x: i32) -> bool {
 /// Walk an sarg tree, calling `func` for each node until it requests pruning
 /// (returns non-zero). `func` is an idiomatic Rust closure — the former
 /// `void *data` userdata is captured by the closure instead.
-pub unsafe fn mdb_sql_walk_tree(node: &mut MdbSargNode, func: &mut dyn FnMut(&mut MdbSargNode) -> i32) {
+pub fn mdb_sql_walk_tree(node: &mut MdbSargNode, func: &mut dyn FnMut(&mut MdbSargNode) -> i32) {
     if func(node) != 0 {
         return;
     }
     let left = sarg_child_ptr(&node.left);
     let right = sarg_child_ptr(&node.right);
     if !left.is_null() {
-        mdb_sql_walk_tree(&mut *left, &mut *func);
+        unsafe { mdb_sql_walk_tree(&mut *left, &mut *func); }
     }
     if !right.is_null() {
-        mdb_sql_walk_tree(&mut *right, &mut *func);
+        unsafe { mdb_sql_walk_tree(&mut *right, &mut *func); }
     }
 }
 
@@ -234,7 +234,7 @@ pub fn mdb_find_field(col_num: i32, fields: &[MdbField]) -> i32 {
 ///
 /// `table` owns the columns the node's `col` index refers to (the node tree no
 /// longer stores a raw `*mut MdbColumn`).
-pub unsafe fn mdb_test_sarg_node(
+pub fn mdb_test_sarg_node(
     mdb: &mut MdbHandle,
     table: &MdbTableDef,
     node: &mut MdbSargNode,
@@ -256,24 +256,24 @@ pub unsafe fn mdb_test_sarg_node(
         match node_ref.op {
             MDB_NOT => {
                 let left = sarg_child_ptr(&node_ref.left);
-                let rc = mdb_test_sarg_node(mdb, table, &mut *left, fields);
+                let rc = mdb_test_sarg_node(mdb, table, unsafe { &mut *left }, fields);
                 return (rc == 0) as i32;
             }
             MDB_AND => {
                 let left = sarg_child_ptr(&node_ref.left);
                 let right = sarg_child_ptr(&node_ref.right);
-                if mdb_test_sarg_node(mdb, table, &mut *left, fields) == 0 {
+                if mdb_test_sarg_node(mdb, table, unsafe { &mut *left }, fields) == 0 {
                     return 0;
                 }
-                return mdb_test_sarg_node(mdb, table, &mut *right, fields);
+                return mdb_test_sarg_node(mdb, table, unsafe { &mut *right }, fields);
             }
             MDB_OR => {
                 let left = sarg_child_ptr(&node_ref.left);
                 let right = sarg_child_ptr(&node_ref.right);
-                if mdb_test_sarg_node(mdb, table, &mut *left, fields) != 0 {
+                if mdb_test_sarg_node(mdb, table, unsafe { &mut *left }, fields) != 0 {
                     return 1;
                 }
-                return mdb_test_sarg_node(mdb, table, &mut *right, fields);
+                return mdb_test_sarg_node(mdb, table, unsafe { &mut *right }, fields);
             }
             _ => {}
         }
@@ -282,7 +282,7 @@ pub unsafe fn mdb_test_sarg_node(
 }
 
 /// int mdb_test_sargs(MdbTableDef *table, MdbField *fields, int num_fields)
-pub unsafe fn mdb_test_sargs(
+pub fn mdb_test_sargs(
     mdb: &mut MdbHandle,
     table: &mut MdbTableDef,
     fields: &mut [MdbField],
@@ -294,7 +294,7 @@ pub unsafe fn mdb_test_sargs(
         return 1;
     };
 
-    mdb_test_sarg_node(&mut *mdb, &*table, node.as_mut(), fields)
+    mdb_test_sarg_node(&mut *mdb, &*table, unsafe { node.as_mut() }, fields)
 }
 
 /// int mdb_add_sarg(MdbColumn *col, MdbSarg *in_sarg)

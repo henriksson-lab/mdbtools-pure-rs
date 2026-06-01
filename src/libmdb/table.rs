@@ -57,11 +57,10 @@ fn is_jet3(mdb: &mut MdbHandle) -> bool {
 // an idiomatic Rust closure, so the `extern "C"` / `*const c_void` shim is gone.)
 
 /// MdbTableDef *mdb_alloc_tabledef(MdbCatalogEntry *entry)
-pub unsafe fn mdb_alloc_tabledef(entry: &mut MdbCatalogEntry) -> *mut MdbTableDef {
+pub fn mdb_alloc_tabledef(entry: &mut MdbCatalogEntry) -> *mut MdbTableDef {
     // Box-allocated (not `g_new0`-zeroed) because `MdbTableDef` now owns a
     // `Vec` field (`temp_table_pages`); a zeroed `Vec` would be UB.
-    let table = Box::into_raw(Box::new(MdbTableDef::default()));
-    let t = &mut *table;
+    let mut t = Box::new(MdbTableDef::default());
     // Own a deep copy of the (read-only) catalog entry instead of aliasing it.
     // (Can't use `MdbCatalogEntry::clone`, which resets `props` for
     // `mdb_clone_handle`; here the table needs the property blocks preserved.)
@@ -76,7 +75,7 @@ pub unsafe fn mdb_alloc_tabledef(entry: &mut MdbCatalogEntry) -> *mut MdbTableDe
     let dst = &mut t.name[..];
     copy_cstr_into(dst, Some(entry_ref.name().to_bytes()));
 
-    table
+    Box::into_raw(t)
 }
 
 /// void mdb_free_tabledef(MdbTableDef *table)
@@ -96,73 +95,75 @@ pub unsafe fn mdb_free_tabledef(table: *mut MdbTableDef) {
 }
 
 /// Read a table definition from a catalog entry.
-pub unsafe fn mdb_read_table(
+pub fn mdb_read_table(
     mdb: &mut MdbHandle,
     entry: &mut MdbCatalogEntry,
 ) -> Option<NonNull<MdbTableDef>> {
     let table: *mut MdbTableDef;
-    // Read-only view via raw pointer so it doesn't hold a borrow of `entry`
-    // across the `mdb_alloc_tabledef(entry)` (&mut) call below.
-    let entry_ref = &*(entry as *const MdbCatalogEntry);
-    let fmt: *const MdbFormatConstants = (*mdb).fmt;
+    let fmt: &'static MdbFormatConstants = mdb.fmt;
     let mut row_start: i32 = 0;
     let mut pg_row: i32;
 
-    if mdb_read_pg(&mut *mdb, entry_ref.table_pg) == 0 {
-        eprintln!("mdb_read_table: Unable to read page {}", entry_ref.table_pg);
+    // Snapshot the read-only fields of `entry` we still need after the
+    // `mdb_alloc_tabledef(entry)` (&mut) call below.
+    let entry_table_pg = entry.table_pg;
+    let entry_props = entry.props.clone();
+
+    if mdb_read_pg(&mut *mdb, entry_table_pg) == 0 {
+        eprintln!("mdb_read_table: Unable to read page {}", entry_table_pg);
         return None;
     }
-    if mdb_get_byte(&(*mdb).pg_buf, 0) != 0x02u8 {
+    if mdb_get_byte(&mdb.pg_buf, 0) != 0x02u8 {
         eprintln!(
             "mdb_read_table: Page {} [size={}] is not a valid table definition page (First byte = 0x{:02X}, expected 0x02)",
-            entry_ref.table_pg,
-            (*fmt).pg_size as i32,
-            mdb_get_byte(&(*mdb).pg_buf, 0) as i32,
+            entry_table_pg,
+            fmt.pg_size as i32,
+            mdb_get_byte(&mdb.pg_buf, 0) as i32,
         );
         return None;
     }
     table = mdb_alloc_tabledef(entry);
 
-    mdb_get_int16(&(*mdb).pg_buf, 8); /* len */
+    mdb_get_int16(&mdb.pg_buf, 8); /* len */
 
     /* Note that num_rows may be zero if the database was improperly closed.
      * See https://github.com/mdbtools/mdbtools/issues/120 for discussion. */
     {
-        let t = &mut *table;
-        t.num_rows = mdb_get_int32(&(*mdb).pg_buf, (*fmt).tab_num_rows_offset as i32) as u32;
-        t.num_var_cols = mdb_get_int16(&(*mdb).pg_buf, (*fmt).tab_num_cols_offset as i32 - 2) as u32;
-        t.num_cols = mdb_get_int16(&(*mdb).pg_buf, (*fmt).tab_num_cols_offset as i32) as u32;
-        t.num_idxs = mdb_get_int32(&(*mdb).pg_buf, (*fmt).tab_num_idxs_offset as i32) as u32;
-        t.num_real_idxs = mdb_get_int32(&(*mdb).pg_buf, (*fmt).tab_num_ridxs_offset as i32) as u32;
+        let t = unsafe { &mut *table };
+        t.num_rows = mdb_get_int32(&mdb.pg_buf, fmt.tab_num_rows_offset as i32) as u32;
+        t.num_var_cols = mdb_get_int16(&mdb.pg_buf, fmt.tab_num_cols_offset as i32 - 2) as u32;
+        t.num_cols = mdb_get_int16(&mdb.pg_buf, fmt.tab_num_cols_offset as i32) as u32;
+        t.num_idxs = mdb_get_int32(&mdb.pg_buf, fmt.tab_num_idxs_offset as i32) as u32;
+        t.num_real_idxs = mdb_get_int32(&mdb.pg_buf, fmt.tab_num_ridxs_offset as i32) as u32;
     }
 
     /* grab a copy of the usage map */
-    pg_row = mdb_get_int32(&(*mdb).pg_buf, (*fmt).tab_usage_map_offset as i32) as i32;
+    pg_row = mdb_get_int32(&mdb.pg_buf, fmt.tab_usage_map_offset as i32) as i32;
     if mdb_find_pg_row(
         &mut *mdb,
         pg_row,
         &mut row_start,
-        &mut (*table).map_sz,
+        unsafe { &mut (*table).map_sz },
     ) != 0
     {
         eprintln!("mdb_read_table: Unable to find page row {}", pg_row);
-        mdb_free_tabledef(table);
+        unsafe { mdb_free_tabledef(table); }
         return None;
     }
     /* First byte of usage_map is the map-type and must always be present */
-    if (*table).map_sz < 1 {
-        eprintln!("mdb_read_table: invalid map-size: {}", (*table).map_sz);
-        mdb_free_tabledef(table);
+    if unsafe { (*table).map_sz } < 1 {
+        eprintln!("mdb_read_table: invalid map-size: {}", unsafe { (*table).map_sz });
+        unsafe { mdb_free_tabledef(table); }
         return None;
     }
     {
-        let t = &mut *table;
-        let alt = &(*mdb).alt_pg_buf;
+        let t = unsafe { &mut *table };
+        let alt = &mdb.alt_pg_buf;
         t.usage_map = alt[row_start as usize..row_start as usize + t.map_sz].to_vec();
         if mdb_get_option(MDB_DEBUG_USAGE as u64) != 0 {
             let stdout = std::io::stdout();
             let mut lock = stdout.lock();
-            mdb_buffer_dump(&mut lock, &(*mdb).alt_pg_buf, row_start as usize, t.map_sz);
+            mdb_buffer_dump(&mut lock, &mdb.alt_pg_buf, row_start as usize, t.map_sz);
         }
         mdb_debug!(
             MDB_DEBUG_USAGE,
@@ -175,21 +176,21 @@ pub unsafe fn mdb_read_table(
     }
 
     /* grab a copy of the free space page map */
-    pg_row = mdb_get_int32(&(*mdb).pg_buf, (*fmt).tab_free_map_offset as i32) as i32;
+    pg_row = mdb_get_int32(&mdb.pg_buf, fmt.tab_free_map_offset as i32) as i32;
     if mdb_find_pg_row(
         &mut *mdb,
         pg_row,
         &mut row_start,
-        &mut (*table).freemap_sz,
+        unsafe { &mut (*table).freemap_sz },
     ) != 0
     {
         eprintln!("mdb_read_table: Unable to find page row {}", pg_row);
-        mdb_free_tabledef(table);
+        unsafe { mdb_free_tabledef(table); }
         return None;
     }
     {
-        let t = &mut *table;
-        let alt = &(*mdb).alt_pg_buf;
+        let t = unsafe { &mut *table };
+        let alt = &mdb.alt_pg_buf;
         t.free_usage_map = alt[row_start as usize..row_start as usize + t.freemap_sz].to_vec();
         mdb_debug!(
             MDB_DEBUG_USAGE,
@@ -200,10 +201,10 @@ pub unsafe fn mdb_read_table(
             t.freemap_sz
         );
 
-        t.first_data_pg = mdb_get_int16(&(*mdb).pg_buf, (*fmt).tab_first_dpg_offset as i32) as u32;
+        t.first_data_pg = mdb_get_int16(&mdb.pg_buf, fmt.tab_first_dpg_offset as i32) as u32;
 
-        if !entry_ref.props.is_empty() {
-            for (i, props) in entry_ref.props.iter().enumerate() {
+        if !entry_props.is_empty() {
+            for (i, props) in entry_props.iter().enumerate() {
                 if props.name.is_none() {
                     t.props = Some(i);
                 }
@@ -211,11 +212,11 @@ pub unsafe fn mdb_read_table(
         }
     }
 
-    Some(NonNull::new_unchecked(table))
+    Some(unsafe { NonNull::new_unchecked(table) })
 }
 
 /// Read a table definition by table name.
-pub unsafe fn mdb_read_table_by_name(
+pub fn mdb_read_table_by_name(
     mdb: &mut MdbHandle,
     table_name: &[u8],
     obj_type: i32,
@@ -225,18 +226,18 @@ pub unsafe fn mdb_read_table_by_name(
     // Don't hold a shared `&*mdb` across the loop: `mdb_read_table` now needs
     // `&mut *mdb`. The entry pointer is raw (into mdb.catalog), so it doesn't
     // borrow `mdb`.
-    let num_catalog = (*mdb).num_catalog;
+    let num_catalog = mdb.num_catalog;
     for i in 0..num_catalog {
         let idx = i as usize;
         if ascii_str_eq_ignore_case(
-            mdb_catalog_entry_ref(&(*mdb).catalog, idx).name().to_bytes(),
+            mdb_catalog_entry_ref(&mdb.catalog, idx).name().to_bytes(),
             table_name,
         ) {
             // `mdb_read_table` needs `&mut *mdb` and a mutable alias of the
             // catalog entry living inside it — genuine self-aliasing, so the
             // entry handoff stays raw.
-            let entry = mdb_catalog_entry(&(*mdb).catalog, idx);
-            return mdb_read_table(&mut *mdb, &mut *entry);
+            let entry = mdb_catalog_entry(&mdb.catalog, idx);
+            return mdb_read_table(&mut *mdb, unsafe { &mut *entry });
         }
     }
 
@@ -352,9 +353,8 @@ pub fn mdb_free_columns(columns: &mut Vec<Box<MdbColumn>>) {
 
 /// Returns `true` on success, `false` on read failure (the old C API returned
 /// the column array pointer, `NULL` on failure).
-pub unsafe fn mdb_read_columns(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> bool {
-    let fmt: &MdbFormatConstants = &*(*mdb).fmt;
-    let mut pcol: *mut MdbColumn;
+pub fn mdb_read_columns(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> bool {
+    let fmt: &MdbFormatConstants = mdb.fmt;
     let mut cur_pos: i32;
     let mut name_sz: usize;
 
@@ -375,7 +375,7 @@ pub unsafe fn mdb_read_columns(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> 
             mdb_free_columns(&mut table.columns);
             return false;
         }
-        pcol = Box::into_raw(Box::new(MdbColumn::default()));
+        let mut pcol = Box::new(MdbColumn::default());
         {
             let pc = &mut *pcol;
             pc.col_type = col[0] as i32;
@@ -432,9 +432,7 @@ pub unsafe fn mdb_read_columns(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> 
             }
         }
 
-        // `pcol` came from `g_new0` (a `Box::into_raw`); re-take ownership. The
-        // raw `pcol` stays valid afterward (the box keeps a stable address).
-        table.columns.push(Box::from_raw(pcol));
+        table.columns.push(pcol);
     }
     // `col` is an owned `Vec<u8>` — dropped at end of scope, no manual free.
 
@@ -480,7 +478,7 @@ pub unsafe fn mdb_read_columns(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> 
 ///
 /// (The original C wrote unconditionally to `stdout`; the Rust port takes any
 ///  `std::io::Write` for testability.)
-pub unsafe fn mdb_table_dump(
+pub fn mdb_table_dump(
     mdb: &mut MdbHandle,
     entry: &mut MdbCatalogEntry,
     outfile: &mut dyn Write,
@@ -496,7 +494,7 @@ pub unsafe fn mdb_table_dump(
     let entry_ref = &*entry;
     let _ = writeln!(outfile, "definition page     = {}", entry_ref.table_pg);
     {
-        let t = &*table;
+        let t = unsafe { &*table };
         let _ = writeln!(outfile, "number of datarows  = {}", t.num_rows);
         let _ = writeln!(outfile, "number of columns   = {}", t.num_cols);
         let _ = writeln!(outfile, "number of indices   = {}", t.num_real_idxs);
@@ -505,10 +503,10 @@ pub unsafe fn mdb_table_dump(
             mdb_dump_props(&(&(*t.entry).props)[pi], outfile, false);
         }
     }
-    mdb_read_columns(&mut *mdb, &mut *table);
-    mdb_read_indices(&mut *mdb, &mut *table);
+    mdb_read_columns(&mut *mdb, unsafe { &mut *table });
+    mdb_read_indices(&mut *mdb, unsafe { &mut *table });
 
-    let t = &*table;
+    let t = unsafe { &*table };
     for i in 0..t.num_cols {
         let c = mdb_column_ref(&t.columns, i as usize);
 

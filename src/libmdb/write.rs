@@ -634,7 +634,7 @@ pub fn mdb_new_data_pg(mdb: &MdbHandle, entry: &MdbCatalogEntry) -> Vec<u8> {
 }
 
 /// int mdb_update_indexes(MdbTableDef *table, int num_fields, MdbField *fields, u32 pgnum, u16 rownum)
-pub unsafe fn mdb_update_indexes(
+pub fn mdb_update_indexes(
     mdb: &mut MdbHandle,
     table: &mut MdbTableDef,
     num_fields: i32,
@@ -643,12 +643,14 @@ pub unsafe fn mdb_update_indexes(
     rownum: u16,
 ) -> i32 {
     // Snapshot the loop-invariant fields up front.
-    let num_idxs: u32 = (*table).num_idxs;
-    let indices = &(*(table as *const MdbTableDef)).indices;
+    let num_idxs: u32 = table.num_idxs;
+    // Raw alias of the index list: `mdb_update_index` takes `&mut *idx` while
+    // also taking `table` (which owns the index) — genuine self-aliasing.
+    let indices = &table.indices as *const Vec<MdbIndex>;
 
     for i in 0..num_idxs {
-        let idx: *mut MdbIndex = mdb_index(indices, i as usize);
-        let idx_ref: &MdbIndex = &*idx;
+        let idx: *mut MdbIndex = mdb_index(unsafe { &*indices }, i as usize);
+        let idx_ref: &MdbIndex = unsafe { &*idx };
         mdb_debug!(
             MDB_DEBUG_WRITE,
             "Updating {} ({}).",
@@ -656,14 +658,14 @@ pub unsafe fn mdb_update_indexes(
             idx_ref.index_type
         );
         if idx_ref.index_type == 1 {
-            mdb_update_index(&mut *mdb, table, &mut *idx, num_fields as u32, fields, pgnum, rownum);
+            mdb_update_index(&mut *mdb, table, unsafe { &mut *idx }, num_fields as u32, fields, pgnum, rownum);
         }
     }
     1
 }
 
 /// int mdb_init_index_chain(MdbTableDef *table, MdbIndex *idx)
-pub unsafe fn mdb_init_index_chain(mdb: &mut MdbHandle, table: &mut MdbTableDef, idx: &mut MdbIndex) -> i32 {
+pub fn mdb_init_index_chain(mdb: &mut MdbHandle, table: &mut MdbTableDef, idx: &mut MdbIndex) -> i32 {
 
     let idx_ptr = idx as *const MdbIndex;
     table.scan_idx = table
@@ -671,7 +673,7 @@ pub unsafe fn mdb_init_index_chain(mdb: &mut MdbHandle, table: &mut MdbTableDef,
         .iter()
         .position(|e| e as *const MdbIndex == idx_ptr);
     table.chain = Some(Box::new(MdbIndexChain::default()));
-    table.mdbidx = Some(Box::from_raw(mdb_clone_handle(&*mdb)));
+    table.mdbidx = Some(unsafe { Box::from_raw(mdb_clone_handle(&*mdb)) });
     let first_pg = idx.first_pg;
     mdb_read_pg(table.mdbidx.as_deref_mut().unwrap(), first_pg as u64);
 
@@ -679,7 +681,7 @@ pub unsafe fn mdb_init_index_chain(mdb: &mut MdbHandle, table: &mut MdbTableDef,
 }
 
 /// int mdb_update_index(MdbTableDef *table, MdbIndex *idx, unsigned int num_fields, MdbField *fields, u32 pgnum, u16 rownum)
-pub unsafe fn mdb_update_index(
+pub fn mdb_update_index(
     mdb: &mut MdbHandle,
     table: &mut MdbTableDef,
     idx: &mut MdbIndex,
@@ -688,13 +690,10 @@ pub unsafe fn mdb_update_index(
     pgnum: u32,
     rownum: u16,
 ) -> i32 {
-    // Bind-once: `idx` is read-only here; the underlying `mdb` is needed as a
-    // raw pointer for the downstream `mdb_index_find_row` / `mdb_add_row_to_leaf_pg`.
     let idx_ref: &MdbIndex = &*idx;
     /*int idx_xref[16];*/
-    // Owned local (was a leaked `g_new0`); `chain` aliases it for the raw-ptr API.
-    let mut chain_owned = MdbIndexChain::default();
-    let chain: *mut MdbIndexChain = &mut chain_owned;
+    // Owned local (was a leaked `g_new0`).
+    let mut chain = MdbIndexChain::default();
     let mut idx_fields: [MdbField; 10] = std::array::from_fn(|_| MdbField::default());
 
     for i in 0..idx_ref.num_keys {
@@ -709,16 +708,17 @@ pub unsafe fn mdb_update_index(
         }
     }
 
-    mdb_index_find_row(&mut *mdb, &mut *idx, &mut *chain, pgnum, rownum);
+    mdb_index_find_row(&mut *mdb, &mut *idx, &mut chain, pgnum, rownum);
     //printf("chain depth = %d\n", chain->cur_depth);
     //printf("pg = %" G_GUINT32_FORMAT "\n",
     //chain->pages[chain->cur_depth-1].pg);
     //mdb_copy_index_pg(table, idx, &chain->pages[chain->cur_depth-1]);
+    let depth = (chain.cur_depth - 1) as usize;
     mdb_add_row_to_leaf_pg(
         &mut *mdb,
         table,
         idx,
-        &mut (*chain).pages[((*chain).cur_depth - 1) as usize],
+        &mut chain.pages[depth],
         &idx_fields,
         pgnum,
         rownum,
@@ -727,8 +727,10 @@ pub unsafe fn mdb_update_index(
     1
 }
 
+
+
 /// int mdb_insert_row(MdbTableDef *table, int num_fields, MdbField *fields)
-pub unsafe fn mdb_insert_row(
+pub fn mdb_insert_row(
     mdb: &mut MdbHandle,
     table: &mut MdbTableDef,
     num_fields: i32,
@@ -736,7 +738,6 @@ pub unsafe fn mdb_insert_row(
 ) -> i32 {
     let new_row_size: i32;
     let mut row_buffer: [u8; 4096] = [0; 4096];
-    let entry: *mut MdbCatalogEntry = &*(*table).entry as *const MdbCatalogEntry as *mut MdbCatalogEntry;
     let fmt: &'static MdbFormatConstants = (*mdb).fmt;
     let pgnum: i32;
     let rownum: u16;
@@ -779,7 +780,7 @@ pub unsafe fn mdb_insert_row(
 
 
 /// u16 mdb_add_row_to_pg(MdbTableDef *table, unsigned char *row_buffer, int new_row_size)
-pub unsafe fn mdb_add_row_to_pg(
+pub fn mdb_add_row_to_pg(
     mdb: &mut MdbHandle,
     table: &mut MdbTableDef,
     row_buffer: &[u8],
@@ -789,12 +790,15 @@ pub unsafe fn mdb_add_row_to_pg(
     let mut pos: i32;
     let mut row_start: i32 = 0;
     let mut row_size: usize = 0;
-    let entry: *mut MdbCatalogEntry = &*(*table).entry as *const MdbCatalogEntry as *mut MdbCatalogEntry;
+    // `mdb_new_data_pg` only reads `entry.table_pg`; snapshot it so we don't
+    // hold a borrow of `table.entry` across the `&mut table.temp_table_pages`
+    // mutations below.
+    let entry = MdbCatalogEntry { table_pg: table.entry.table_pg, ..MdbCatalogEntry::default() };
     let fmt: &'static MdbFormatConstants = (*mdb).fmt;
     let pg_size = fmt.pg_size as usize;
     let rco = fmt.row_count_offset as i32;
 
-    let is_temp = (*table).is_temp_table != 0;
+    let is_temp = table.is_temp_table != 0;
 
     // Build the page in an owned local buffer (`new_pg`), then write it back to
     // either the temp-page Vec or `mdb.pg_buf`. No raw aliasing of either.
@@ -802,17 +806,17 @@ pub unsafe fn mdb_add_row_to_pg(
 
     if is_temp {
         // Ensure there is a last page with room; push BEFORE editing.
-        let need_new = if (*table).temp_table_pages.is_empty() {
+        let need_new = if table.temp_table_pages.is_empty() {
             true
         } else {
-            let last = (*table).temp_table_pages.last().unwrap();
+            let last = table.temp_table_pages.last().unwrap();
             mdb_get_int16(last, 2) < new_row_size + 2
         };
         if need_new {
-            (*table).temp_table_pages.push(mdb_new_data_pg(&*mdb, &*entry));
+            table.temp_table_pages.push(mdb_new_data_pg(&*mdb, &entry));
         }
         // Take ownership of the last page to edit, put it back at the end.
-        new_pg = (*table).temp_table_pages.pop().unwrap();
+        new_pg = table.temp_table_pages.pop().unwrap();
 
         num_rows = mdb_get_int16(&new_pg, rco);
         pos = if num_rows == 0 {
@@ -822,7 +826,7 @@ pub unsafe fn mdb_add_row_to_pg(
         };
     } else {
         /* is not a temp table */
-        new_pg = mdb_new_data_pg(&*mdb, &*entry);
+        new_pg = mdb_new_data_pg(&*mdb, &entry);
 
         num_rows = mdb_get_int16(&(*mdb).pg_buf, rco);
         pos = pg_size as i32;
@@ -872,7 +876,7 @@ pub unsafe fn mdb_add_row_to_pg(
 }
 
 /// int mdb_update_row(MdbTableDef *table)
-pub unsafe fn mdb_update_row(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> i32 {
+pub fn mdb_update_row(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> i32 {
     let mut row_start: i32 = 0;
     let row_end: i32;
     let mut fields: [MdbField; 256] = std::array::from_fn(|_| MdbField::default());
@@ -965,14 +969,16 @@ pub unsafe fn mdb_update_row(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> i3
 }
 
 /// int mdb_replace_row(MdbTableDef *table, int row, void *new_row, int new_row_size)
-pub unsafe fn mdb_replace_row(
+pub fn mdb_replace_row(
     mdb: &mut MdbHandle,
     table: &mut MdbTableDef,
     row: i32,
     new_row: &[u8],
     new_row_size: i32,
 ) -> i32 {
-    let entry: *mut MdbCatalogEntry = &*(*table).entry as *const MdbCatalogEntry as *mut MdbCatalogEntry;
+    // `mdb_new_data_pg` only reads `entry.table_pg`; snapshot it (avoids a
+    // borrow of `table.entry` aliasing the later `table` reads).
+    let entry = MdbCatalogEntry { table_pg: table.entry.table_pg, ..MdbCatalogEntry::default() };
     let pg_size: i32 = (*(*mdb).fmt).pg_size as i32;
     let rco: i32 = (*(*mdb).fmt).row_count_offset as i32;
     let num_rows: u16;
@@ -991,7 +997,7 @@ pub unsafe fn mdb_replace_row(
         (*table).cur_phys_pg
     );
     // Build the page in an owned local buffer, then copy back over `pg_buf`.
-    let mut new_pg: Vec<u8> = mdb_new_data_pg(&*mdb, &*entry);
+    let mut new_pg: Vec<u8> = mdb_new_data_pg(&*mdb, &entry);
 
     num_rows = mdb_get_int16(&(*mdb).pg_buf, rco) as u16;
     mdb_put_int16(&mut new_pg, rco as u32, num_rows as u32);
@@ -1047,7 +1053,7 @@ pub unsafe fn mdb_replace_row(
 }
 
 /// static int mdb_add_row_to_leaf_pg(MdbTableDef *table, MdbIndex *idx, MdbIndexPage *ipg, MdbField *idx_fields, u32 pgnum, u16 rownum)
-unsafe fn mdb_add_row_to_leaf_pg(
+fn mdb_add_row_to_leaf_pg(
     mdb: &mut MdbHandle,
     table: &mut MdbTableDef,
     idx: &mut MdbIndex,
@@ -1056,15 +1062,18 @@ unsafe fn mdb_add_row_to_leaf_pg(
     pgnum: u32,
     rownum: u16,
 ) -> i32 {
-    let entry: *mut MdbCatalogEntry = &*(*table).entry as *const MdbCatalogEntry as *mut MdbCatalogEntry;
+    // The new-page builders only read `entry.table_pg`; snapshot it so we don't
+    // hold a borrow of `table.entry` across the `&mut table.columns` reads.
+    let entry_table_pg = table.entry.table_pg;
     let mut pg_row: u32;
     let mut row: u16 = 0;
     let mut key_hash: [u8; 256] = [0; 256];
     let keycol: i32;
-    let pg_size = (*(*mdb).fmt).pg_size as usize;
+    let pg_size = (*mdb.fmt).pg_size as usize;
 
     // Build the leaf page in an owned local buffer, then copy back to `pg_buf`.
-    let mut new_pg: Vec<u8> = mdb_new_leaf_pg(&*mdb, &*entry);
+    let entry_snapshot = MdbCatalogEntry { table_pg: entry_table_pg, ..MdbCatalogEntry::default() };
+    let mut new_pg: Vec<u8> = mdb_new_leaf_pg(&*mdb, &entry_snapshot);
 
     /* reinitial ipg pointers to start of page */
     mdb_index_page_reset(&*mdb, &mut *ipg);

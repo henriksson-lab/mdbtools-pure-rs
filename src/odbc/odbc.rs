@@ -3166,7 +3166,12 @@ pub fn SQLDataSources(
 }
 
 /// static int _odbc_fix_literals(struct _hstmt *stmt);
-unsafe fn _odbc_fix_literals(stmt: &mut _hstmt) -> i32 {
+///
+/// Internal helper: parameter is a safe `&mut _hstmt`. The body still walks
+/// `stmt.query` with raw cursor pointers (and calls the unsafe `r_snprintf_*`
+/// shim), so those genuinely-unsafe ops are confined to one `unsafe {}` block
+/// and the `unsafe` keyword is dropped from the signature.
+fn _odbc_fix_literals(stmt: &mut _hstmt) -> i32 {
     let mut tmp: [u8; 4096] = [0; 4096];
     let mut s: *mut c_char;
     let mut d: *mut u8;
@@ -3176,48 +3181,50 @@ unsafe fn _odbc_fix_literals(stmt: &mut _hstmt) -> i32 {
     let mut find_end: i32 = 0;
     let mut quote_char: c_char = b'\0' as c_char;
 
-    s = stmt.query.as_mut_ptr();
-    d = tmp.as_mut_ptr();
-    while *s != 0 && d < tmp.as_mut_ptr().add(std::mem::size_of_val(&tmp)) {
-        if quoted == 0 && (*s == b'"' as c_char || *s == b'\'' as c_char) {
-            quoted = 1;
-            quote_char = *s;
-        } else if quoted != 0 && *s == quote_char {
-            quoted = 0;
-        }
-        if quoted == 0 && find_end != 0 && *s == b'}' as c_char {
-            s = s.add(1); /* ignore the end of tag */
-        } else if quoted == 0 && *s == b'{' as c_char {
-            p = s;
-            i = 0;
-            while *p != 0 && *p != b' ' as c_char {
-                p = p.add(1);
-                i += 1;
+    unsafe {
+        s = stmt.query.as_mut_ptr();
+        d = tmp.as_mut_ptr();
+        while *s != 0 && d < tmp.as_mut_ptr().add(std::mem::size_of_val(&tmp)) {
+            if quoted == 0 && (*s == b'"' as c_char || *s == b'\'' as c_char) {
+                quoted = 1;
+                quote_char = *s;
+            } else if quoted != 0 && *s == quote_char {
+                quoted = 0;
             }
-            if i > 10 {
-                /* garbage */
+            if quoted == 0 && find_end != 0 && *s == b'}' as c_char {
+                s = s.add(1); /* ignore the end of tag */
+            } else if quoted == 0 && *s == b'{' as c_char {
+                p = s;
+                i = 0;
+                while *p != 0 && *p != b' ' as c_char {
+                    p = p.add(1);
+                    i += 1;
+                }
+                if i > 10 {
+                    /* garbage */
+                    *d = *s as u8;
+                    d = d.add(1);
+                    s = s.add(1);
+                } else {
+                    /* printf("begin tag %.*s\n", i, s); */
+                    s = s.add(i as usize);
+                    find_end = 1;
+                }
+            } else {
                 *d = *s as u8;
                 d = d.add(1);
                 s = s.add(1);
-            } else {
-                /* printf("begin tag %.*s\n", i, s); */
-                s = s.add(i as usize);
-                find_end = 1;
             }
-        } else {
-            *d = *s as u8;
-            d = d.add(1);
-            s = s.add(1);
         }
-    }
 
-    let size = std::mem::size_of_val(&stmt.query);
-    r_snprintf_precision_s(
-        stmt.query.as_mut_ptr(),
-        size,
-        (d as isize - tmp.as_mut_ptr() as isize) as i32,
-        tmp.as_ptr().cast::<c_char>(),
-    );
+        let size = std::mem::size_of_val(&stmt.query);
+        r_snprintf_precision_s(
+            stmt.query.as_mut_ptr(),
+            size,
+            (d as isize - tmp.as_mut_ptr() as isize) as i32,
+            tmp.as_ptr().cast::<c_char>(),
+        );
+    }
 
     0
 }
@@ -3235,7 +3242,11 @@ unsafe fn _odbc_get_string_size(size: i32, str_: *mut SQLCHAR) -> i32 {
 }
 
 /// static SQLSMALLINT _odbc_get_client_type(MdbColumn *col);
-unsafe fn _odbc_get_client_type(col: &MdbColumn) -> SQLSMALLINT {
+///
+/// Internal helper: parameter is a safe `&MdbColumn` and every operation here
+/// (including `mdb_col_get_prop`, itself a safe fn) is safe, so this is a plain
+/// safe `fn`.
+fn _odbc_get_client_type(col: &MdbColumn) -> SQLSMALLINT {
     match col.col_type {
         MDB_BOOL => return SQL_BIT,
         MDB_BYTE => return SQL_TINYINT,
@@ -3246,10 +3257,7 @@ unsafe fn _odbc_get_client_type(col: &MdbColumn) -> SQLSMALLINT {
         MDB_DOUBLE => return SQL_DOUBLE,
         MDB_DATETIME => {
             // #if ODBCVER >= 0x0300
-            if let Some(format) = mdb_col_get_prop(
-                &*(col as *const MdbColumn as *mut MdbColumn),
-                b"Format",
-            ) {
+            if let Some(format) = mdb_col_get_prop(col, b"Format") {
                 if format == b"Short Date" {
                     return SQL_TYPE_DATE;
                 }
