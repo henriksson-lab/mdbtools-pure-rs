@@ -5,7 +5,6 @@ use crate::libmdb::fakeglib::*;
 use crate::libmdb::file::{mdb_get_double, mdb_get_int16, mdb_get_int32, mdb_get_single};
 use crate::libmdb::iconv::mdb_unicode2ascii;
 use crate::libmdb::like::*;
-use crate::libmdb::table::mdb_column;
 use crate::mdbtools::*;
 use std::cmp::Ordering;
 use std::os::raw::c_double;
@@ -310,16 +309,14 @@ pub fn mdb_add_sarg(col: &mut MdbColumn, in_sarg: &MdbSarg) -> i32 {
 }
 
 
-pub unsafe fn mdb_add_sarg_by_name_bytes(
+pub fn mdb_add_sarg_by_name_bytes(
     table: &mut MdbTableDef,
     colname: &[u8],
     in_sarg: &mut MdbSarg,
 ) -> i32 {
-    let table_ref = &*table;
-    for i in 0..table_ref.num_cols {
-        let col = mdb_column(&table_ref.columns, i as usize);
-        if (*col).name().to_bytes().eq_ignore_ascii_case(colname) {
-            return mdb_add_sarg(&mut *col, &*in_sarg);
+    for i in 0..table.num_cols as usize {
+        if table.columns[i].name().to_bytes().eq_ignore_ascii_case(colname) {
+            return mdb_add_sarg(&mut table.columns[i], in_sarg);
         }
     }
     /* else didn't find the column return 0! */

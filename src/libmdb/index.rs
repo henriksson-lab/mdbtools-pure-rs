@@ -7,7 +7,9 @@ use crate::libmdb::file::{
 use crate::libmdb::iconv::mdb_unicode2ascii;
 use crate::libmdb::options::mdb_get_option;
 use crate::libmdb::sargs::{mdb_test_sarg, mdb_test_string_bytes};
-use crate::libmdb::table::{mdb_column, read_pg_if_16, read_pg_if_32, read_pg_if_8, read_pg_if_n};
+use crate::libmdb::table::{
+    mdb_column, mdb_column_ref, read_pg_if_16, read_pg_if_32, read_pg_if_8, read_pg_if_n,
+};
 use crate::mdbtools::*;
 use std::ptr::NonNull;
 
@@ -104,6 +106,12 @@ pub static idx_to_text_ling: [u8; 256] = [
 #[inline]
 pub fn mdb_index(idxs: &[MdbIndex], i: usize) -> *mut MdbIndex {
     &idxs[i] as *const MdbIndex as *mut MdbIndex
+}
+
+/// Safe shared-reference accessor for a table's index list element.
+#[inline]
+pub fn mdb_index_ref(idxs: &[MdbIndex], i: usize) -> &MdbIndex {
+    &idxs[i]
 }
 
 /// Returns `true` on success, `false` on read failure (no caller inspects the
@@ -226,8 +234,8 @@ pub unsafe fn mdb_read_indices(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> 
                 cleaned_col_num = -1;
                 let mut k: u32 = 0;
                 while k < table.num_cols {
-                    let col = mdb_column(&table.columns, k as usize);
-                    if (*col).col_num == col_num {
+                    let col = mdb_column_ref(&table.columns, k as usize);
+                    if col.col_num == col_num {
                         cleaned_col_num = k as i32;
                         break;
                     }
@@ -731,7 +739,6 @@ pub unsafe fn mdb_index_find_next(
     let mut idx_sz: i32;
     let mut idx_start: i32;
     let mut compress_bytes: std::os::raw::c_ushort;
-    let mut col: *mut MdbColumn;
     let mut pg_row: u32;
 
     let Some(start) = mdb_index_read_bottom_pg(mdb, idx, chain) else {
@@ -787,8 +794,8 @@ pub unsafe fn mdb_index_find_next(
         ) as u32;
         *row = (pg_row & 0xff) as u16;
         *pg = pg_row >> 8;
-        col = mdb_column(columns, ((*idx).key_col_num[0] - 1) as usize);
-        idx_sz = mdb_col_fixed_size(&*col);
+        let col = mdb_column_ref(columns, (idx.key_col_num[0] - 1) as usize);
+        idx_sz = mdb_col_fixed_size(col);
         /* handle compressed indexes, single key indexes only? */
         if idx_sz < 0 {
             idx_sz = (*ipg).len - (if (*ipg).start_pos == 1 { 5 } else { 4 });
@@ -922,7 +929,7 @@ pub fn mdb_index_walk(_table: &mut MdbTableDef, _idx: &mut MdbIndex) {
 }
 
 /// void mdb_index_dump(MdbTableDef *table, MdbIndex *idx)
-pub unsafe fn mdb_index_dump(table: &mut MdbTableDef, idx: &mut MdbIndex) {
+pub fn mdb_index_dump(table: &mut MdbTableDef, idx: &mut MdbIndex) {
     let idx_ref: &MdbIndex = &*idx;
     let table_ref: &MdbTableDef = &*table;
     println!("index number     {}", idx_ref.index_num);
@@ -934,13 +941,13 @@ pub unsafe fn mdb_index_dump(table: &mut MdbTableDef, idx: &mut MdbIndex) {
     }
     let mut i: u32 = 0;
     while i < idx_ref.num_keys {
-        let col = mdb_column(
+        let col = mdb_column_ref(
             &table_ref.columns,
             (idx_ref.key_col_num[i as usize] - 1) as usize,
         );
         println!(
             "Column {}({}) Sorted {} Unique: {}",
-            (*col).name_str(),
+            col.name_str(),
             idx_ref.key_col_num[i as usize],
             if idx_ref.key_col_order[i as usize] as i32 == MDB_ASC {
                 "ascending"
@@ -967,10 +974,9 @@ pub unsafe fn mdb_index_dump(table: &mut MdbTableDef, idx: &mut MdbIndex) {
  * Operator preference is equal, like, isnull, others
  */
 /// int mdb_index_compute_cost(MdbTableDef *table, MdbIndex *idx)
-pub unsafe fn mdb_index_compute_cost(table: &MdbTableDef, idx: &MdbIndex) -> i32 {
-    let mut col: *mut MdbColumn;
+pub fn mdb_index_compute_cost(table: &MdbTableDef, idx: &MdbIndex) -> i32 {
     // `None` when no sarg has been seen yet for the current key column.
-    let mut sarg: Option<NonNull<MdbSarg>> = None;
+    let mut sarg: Option<&MdbSarg> = None;
     let mut not_all_equal: i32 = 0;
 
     if idx.num_keys == 0 {
@@ -979,29 +985,28 @@ pub unsafe fn mdb_index_compute_cost(table: &MdbTableDef, idx: &MdbIndex) -> i32
     if idx.num_keys > 1 {
         let mut i: u32 = 0;
         while i < idx.num_keys {
-            col = mdb_column(&table.columns, (idx.key_col_num[i as usize] - 1) as usize);
-            if !(*col).sargs.is_empty() {
-                let sargs = &(*col).sargs;
-                sarg = NonNull::new(&sargs[0] as *const MdbSarg as *mut MdbSarg);
+            let col = mdb_column_ref(&table.columns, (idx.key_col_num[i as usize] - 1) as usize);
+            if !col.sargs.is_empty() {
+                sarg = Some(&col.sargs[0]);
             }
-            if sarg.map_or(true, |s| s.as_ref().op != MDB_EQUAL) {
+            if sarg.map_or(true, |s| s.op != MDB_EQUAL) {
                 not_all_equal += 1;
             }
             i += 1;
         }
     }
 
-    col = mdb_column(&table.columns, (idx.key_col_num[0] - 1) as usize);
+    let col = mdb_column_ref(&table.columns, (idx.key_col_num[0] - 1) as usize);
     /*
      * if this is the first key column and there are no sargs,
      * then this index is useless.
      */
-    if (*col).num_sargs == 0 {
+    if col.num_sargs == 0 {
         return 0;
     }
 
     // From here on the first sarg of the first key column is always present.
-    let sargs = &(*col).sargs;
+    let sargs = &col.sargs;
     let sarg: &MdbSarg = &sargs[0];
 
     /*
@@ -1067,18 +1072,17 @@ pub unsafe fn mdb_index_compute_cost(table: &MdbTableDef, idx: &MdbIndex) -> i32
  * Returns strategy to use (table scan, or index scan)
  */
 /// MdbStrategy mdb_choose_index(MdbTableDef *table, int *choice)
-pub unsafe fn mdb_choose_index(table: &MdbTableDef, choice: &mut i32) -> MdbStrategy {
+pub fn mdb_choose_index(table: &MdbTableDef, choice: &mut i32) -> MdbStrategy {
     let num_idxs = table.num_idxs;
     let indices = &table.indices;
-    let mut idx: *mut MdbIndex;
     let mut cost: i32;
     let mut least: i32 = 99;
 
     *choice = -1;
     let mut i: u32 = 0;
     while i < num_idxs {
-        idx = mdb_index(indices, i as usize);
-        cost = mdb_index_compute_cost(table, &*idx);
+        let idx = mdb_index_ref(indices, i as usize);
+        cost = mdb_index_compute_cost(table, idx);
         if cost != 0 && cost < least {
             least = cost;
             *choice = i as i32;

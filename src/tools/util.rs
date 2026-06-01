@@ -28,7 +28,7 @@ impl BindBuffers {
         }
     }
 
-    pub(super) unsafe fn bind_all(&mut self, table: &mut MdbTableDef) -> Result<(), i32> {
+    pub(super) fn bind_all(&mut self, table: &mut MdbTableDef) -> Result<(), i32> {
         self.cols.clear();
         for idx in 0..self.count {
             let ret = mdb_bind_column(table, idx as i32 + 1, self.bind_size);

@@ -158,7 +158,7 @@ fn vec_content(v: &[u8]) -> &[u8] {
 }
 
 /// static void format_value(...)
-unsafe fn format_value(
+fn format_value(
     outfile: &mut dyn Write,
     // The value bytes; `length` (passed below) bounds how many are consumed.
     value: &[u8],
@@ -171,8 +171,6 @@ unsafe fn format_value(
     export_flags: i32,
     backend_name: &[u8],
 ) {
-    // Single FFI boundary: `mdb_print_col` still consumes a raw pointer.
-    let value = value.as_ptr() as *mut c_char;
     if backend_name == b"sqlite"
         && is_binary_type(col_type)
         && bin_mode == MDB_BINEXPORT_HEXADECIMAL

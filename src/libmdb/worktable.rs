@@ -2,7 +2,7 @@
 
 use crate::libmdb::data::mdb_col_fixed_size;
 use crate::libmdb::fakeglib::*;
-use crate::libmdb::table::{mdb_alloc_tabledef, mdb_column};
+use crate::libmdb::table::mdb_alloc_tabledef;
 use crate::mdbtools::*;
 
 /*
@@ -101,11 +101,11 @@ pub fn mdb_temp_table_add_col(table: &mut MdbTableDef, col: &mut MdbColumn) {
 /// void mdb_temp_columns_end(MdbTableDef *table)
 ///
 /// Should be called after setting up all temp table columns
-pub unsafe fn mdb_temp_columns_end(table: &mut MdbTableDef) {
+pub fn mdb_temp_columns_end(table: &mut MdbTableDef) {
     let mut start: u32 = 0;
 
-    for i in 0..table.num_cols {
-        let col = &mut *mdb_column(&table.columns, i as usize);
+    for i in 0..table.num_cols as usize {
+        let col = &mut table.columns[i];
         if col.is_fixed != 0 {
             col.fixed_offset = start as i32;
             start += col.col_size as u32;

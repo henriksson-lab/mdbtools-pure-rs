@@ -55,11 +55,6 @@ fn r_atol_bytes(bytes: &[u8]) -> i64 {
     }
 }
 
-#[inline]
-unsafe fn cstr_bytes<'a>(p: *const c_char) -> &'a [u8] {
-    c_str_bytes(p)
-}
-
 fn bytes_lossy(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
@@ -130,7 +125,14 @@ pub struct MdbSQL {
     pub cur_table: Option<NonNull<MdbTableDef>>,
     pub sarg_tree: Option<NonNull<MdbSargNode>>,
     pub sarg_stack: Vec<*mut MdbSargNode>,
-    pub bound_values: Vec<*mut c_char>,
+    /// Indices (0-based) into `cur_table`'s column list for each bound output
+    /// column, in result-column order. Replaces the old `Vec<*mut c_char>`
+    /// that aliased each column's owned `bound_value` buffer: the bytes are now
+    /// fetched on demand via [`mdb_sql_bound_value`] keyed off the column index,
+    /// which removes a layer of raw aliasing pointers without changing behaviour
+    /// (each column buffer is read NUL-terminated, exactly as the C-string
+    /// aliases were).
+    pub bound_values: Vec<usize>,
     pub kludge_ttable_pg: Option<NonNull<u8>>,
     pub max_rows: i64,
     pub error_msg: [u8; 1024],
@@ -1056,25 +1058,28 @@ pub unsafe fn mdb_sql_listtables(sql: &mut MdbSQL) {
     );
 
     let num_catalog = (*mdb).num_catalog;
-    let catalog = &(*mdb).catalog;
     /* add all user tables in catalog to list */
     for i in 0..num_catalog {
-        let entry = mdb_catalog_entry(catalog, i as usize);
-        if mdb_is_user_table(&*entry) != 0 {
-            let tmpsiz = mdb_ascii2unicode(&mut *mdb, (*entry).name_bytes(), &mut tmpstr);
-            mdb_fill_temp_field(
-                &mut fields[0],
-                &tmpstr,
-                tmpsiz,
-                false,
-                false,
-                0,
-                0,
-            );
-            let row_size = mdb_pack_row(&mut *mdb, &mut *ttable, &mut row_buffer, 1, &fields);
-            mdb_add_row_to_pg(&mut *mdb, &mut *ttable, &row_buffer[..row_size as usize], row_size as i32);
-            (*ttable).num_rows += 1;
+        // Decide membership and copy the name out under a short shared borrow of
+        // the catalog, so the later `&mut *mdb` does not alias a live `&` view.
+        let entry = mdb_catalog_entry_ref(&(*mdb).catalog, i as usize);
+        if mdb_is_user_table(entry) == 0 {
+            continue;
         }
+        let name = entry.name_bytes().to_vec();
+        let tmpsiz = mdb_ascii2unicode(&mut *mdb, &name, &mut tmpstr);
+        mdb_fill_temp_field(
+            &mut fields[0],
+            &tmpstr,
+            tmpsiz,
+            false,
+            false,
+            0,
+            0,
+        );
+        let row_size = mdb_pack_row(&mut *mdb, &mut *ttable, &mut row_buffer, 1, &fields);
+        mdb_add_row_to_pg(&mut *mdb, &mut *ttable, &row_buffer[..row_size as usize], row_size as i32);
+        (*ttable).num_rows += 1;
     }
     (*sql).cur_table = NonNull::new(ttable);
 }
@@ -1174,10 +1179,9 @@ pub unsafe fn mdb_sql_describe_table(sql: &mut MdbSQL) {
     );
 
     let num_cols = (*table).num_cols;
-    let columns_arr = &(*table).columns;
     for i in 0..num_cols {
-        let col: *mut MdbColumn = mdb_column(columns_arr, i as usize);
-        let mut tmpsiz: i32 = mdb_ascii2unicode(&mut *mdb, (*col).name_bytes(), &mut col_name);
+        let col: &MdbColumn = mdb_column_ref(&(*table).columns, i as usize);
+        let mut tmpsiz: i32 = mdb_ascii2unicode(&mut *mdb, col.name_bytes(), &mut col_name);
         mdb_fill_temp_field(
             &mut fields[0],
             &col_name,
@@ -1190,7 +1194,7 @@ pub unsafe fn mdb_sql_describe_table(sql: &mut MdbSQL) {
 
         // C: snprintf(tmpstr, sizeof, "%s", mdb_get_colbacktype_string(col))
         {
-            let src = mdb_get_colbacktype_string(&*mdb, &*col);
+            let src = mdb_get_colbacktype_string(&*mdb, col);
             write_into_cbuf_bytes(&mut tmpstr, &String::from_utf8_lossy(&src));
         }
         tmpsiz = mdb_ascii2unicode(&mut *mdb, cstr_prefix(&tmpstr), &mut col_type);
@@ -1205,7 +1209,7 @@ pub unsafe fn mdb_sql_describe_table(sql: &mut MdbSQL) {
         );
 
         // C: snprintf(tmpstr, sizeof, "%d", col->col_size)
-        write_into_cbuf_bytes(&mut tmpstr, &(*col).col_size.to_string());
+        write_into_cbuf_bytes(&mut tmpstr, &col.col_size.to_string());
         tmpsiz = mdb_ascii2unicode(&mut *mdb, cstr_prefix(&tmpstr), &mut col_size);
         mdb_fill_temp_field(
             &mut fields[2],
@@ -1229,17 +1233,14 @@ pub unsafe fn mdb_sql_describe_table(sql: &mut MdbSQL) {
 }
 
 
-fn mdb_sql_find_colbyname_bytes(
-    table: &mut MdbTableDef,
-    name: &[u8],
-) -> Option<NonNull<MdbColumn>> {
-    for col in table.columns.iter().take(table.num_cols as usize) {
-        if col.name_bytes().eq_ignore_ascii_case(name) {
-            // ref → raw-pointer cast is safe; NonNull::new just wraps it.
-            return NonNull::new(col.as_ref() as *const MdbColumn as *mut MdbColumn);
-        }
-    }
-    None
+/// Find the (0-based) index of the column whose name matches `name`
+/// case-insensitively, scanning the first `num_cols` columns.
+fn mdb_sql_find_colbyname_bytes(table: &MdbTableDef, name: &[u8]) -> Option<usize> {
+    table
+        .columns
+        .iter()
+        .take(table.num_cols as usize)
+        .position(|col| col.name_bytes().eq_ignore_ascii_case(name))
 }
 
 /// Resolve a sarg node's parent name to a table column.
@@ -1255,16 +1256,13 @@ pub unsafe fn mdb_sql_find_sargcol(node: &mut MdbSargNode, table: &mut MdbTableD
         return 0;
     };
 
-    if let Some(col) = mdb_sql_find_colbyname_bytes(&mut *table, &parent) {
-        let col_ptr = col.as_ptr();
-        n.col = (*table)
-            .columns
-            .iter()
-            .position(|c| c.as_ref() as *const MdbColumn == col_ptr);
+    if let Some(col_idx) = mdb_sql_find_colbyname_bytes(table, &parent) {
+        n.col = Some(col_idx);
+        let col_type = table.columns[col_idx].col_type;
         /* Do conversion to required target value type.
          * Plain integers are UNIX timestamps for backwards compatibility of parser
          */
-        if (*col_ptr).col_type == MDB_DATETIME && n.value.is_int() {
+        if col_type == MDB_DATETIME && n.value.is_int() {
             // Hand-rolled gmtime: convert UNIX timestamp seconds into
             // a `Tm`, populating only the fields `mdb_tm_to_date`
             // reads (tm_year, tm_mon, tm_mday, tm_hour, tm_min, tm_sec).
@@ -1289,7 +1287,6 @@ pub unsafe fn mdb_sql_select(sql: &mut MdbSQL) {
     let mdb = mdb.as_ptr();
     let table: *mut MdbTableDef;
     let sql_tab: *mut MdbSQLTable;
-    let mut col: *mut MdbColumn;
     let mut sqlcol: *mut MdbSQLColumn;
     let mut found: i32 = 0;
 
@@ -1371,8 +1368,10 @@ pub unsafe fn mdb_sql_select(sql: &mut MdbSQL) {
 
     if (*sql).all_columns != 0 {
         for i in 0..(*table).num_cols {
-            col = mdb_column(&(*table).columns, i as usize);
-            mdb_sql_add_column_bytes(&mut *sql, (*col).name_bytes());
+            let name = mdb_column_ref(&(*table).columns, i as usize)
+                .name_bytes()
+                .to_vec();
+            mdb_sql_add_column_bytes(&mut *sql, &name);
         }
     }
     /* verify all specified columns exist in this table */
@@ -1380,12 +1379,12 @@ pub unsafe fn mdb_sql_select(sql: &mut MdbSQL) {
         sqlcol = (*sql).columns[i as usize].as_mut() as *mut MdbSQLColumn;
         found = 0;
         for j in 0..(*table).num_cols {
-            col = mdb_column(&(*table).columns, j as usize);
+            let col = mdb_column_ref(&(*table).columns, j as usize);
             if (*sqlcol)
                 .name_bytes()
-                .eq_ignore_ascii_case((*col).name_bytes())
+                .eq_ignore_ascii_case(col.name_bytes())
             {
-                (*sqlcol).disp_size = mdb_col_disp_size(&*col);
+                (*sqlcol).disp_size = mdb_col_disp_size(col);
                 found = 1;
                 break;
             }
@@ -1458,29 +1457,46 @@ pub unsafe fn mdb_sql_bind_all(sql: &mut MdbSQL) -> i32 {
         return -1;
     };
     let bind_size = (*mdb.as_ptr()).bind_size;
-    let Some(cur_table) = (*sql).cur_table else {
+    if (*sql).cur_table.is_none() {
         return -1;
-    };
-    let cur_table = cur_table.as_ptr();
+    }
     for i in 0..(*sql).num_columns {
         let n = mdb_sql_bind_column(sql, (i + 1) as i32, bind_size);
         if n == -1 {
             mdb_sql_unbind_all(sql);
             return -1;
         }
-        // Alias into the column's owned buffer (stable; never reallocated until
-        // the next bind, and unbind_all clears these first).
-        let col = mdb_column(&(*cur_table).columns, (n - 1) as usize);
-        (*sql)
-            .bound_values
-            .push(mdb_col_bound_ptr(&*col) as *mut c_char);
+        // Record the bound column's index in `cur_table`; the bytes are read
+        // on demand via `mdb_sql_bound_value` (no stored alias pointer).
+        (*sql).bound_values.push((n - 1) as usize);
     }
     (*sql).num_columns as i32
 }
 
+/// Read the current row's formatted value for bound result column `idx`
+/// (0-based), as the NUL-terminated logical C-string bytes from the underlying
+/// `cur_table` column. Empty slice if `idx` is out of range or there is no
+/// current table. Replaces dereferencing the old `bound_values` alias pointer.
+pub fn mdb_sql_bound_value(sql: &MdbSQL, idx: usize) -> &[u8] {
+    let Some(&col_idx) = sql.bound_values.get(idx) else {
+        return &[];
+    };
+    let Some(cur_table) = sql.cur_table else {
+        return &[];
+    };
+    // SAFETY: `cur_table` is a live table whose columns outlive this borrow;
+    // we only take a shared reference to its column list.
+    let cols = unsafe { &cur_table.as_ref().columns };
+    if col_idx >= cols.len() {
+        return &[];
+    }
+    let col = mdb_column_ref(cols, col_idx);
+    cstr_prefix(mdb_col_bound_value(col))
+}
+
 /// void mdb_sql_unbind_all(MdbSQL *sql)
 pub fn mdb_sql_unbind_all(sql: &mut MdbSQL) {
-    // The buffers are owned by the columns now; just drop the alias pointers.
+    // The buffers are owned by the columns now; just drop the stored indices.
     (*sql).bound_values.clear();
 }
 
@@ -1505,27 +1521,25 @@ pub unsafe fn mdb_sql_fetch_row(sql: &mut MdbSQL, table: &mut MdbTableDef) -> i3
 /// void mdb_sql_dump_results(MdbSQL *sql)
 pub unsafe fn mdb_sql_dump_results(sql: &mut MdbSQL) {
     let num_columns = (*sql).num_columns;
-    let columns = &(*sql).columns;
     let Some(cur_table) = (*sql).cur_table else {
         return;
     };
     let cur_table = cur_table.as_ptr();
     let mdb: *mut MdbHandle = (*sql).mdb.map_or(std::ptr::null_mut(), |h| h.as_ptr());
-    let bound_values = &(*sql).bound_values;
 
     /* print header */
     for j in 0..num_columns {
-        let sqlcol: &MdbSQLColumn = &columns[j as usize];
+        let sqlcol: &MdbSQLColumn = &(*sql).columns[j as usize];
         print_break(sqlcol.disp_size, (j == 0) as i32);
     }
     println!();
     for j in 0..num_columns {
-        let sqlcol: &MdbSQLColumn = &columns[j as usize];
+        let sqlcol: &MdbSQLColumn = &(*sql).columns[j as usize];
         print_value_bytes(sqlcol.name_bytes(), sqlcol.disp_size, (j == 0) as i32);
     }
     println!();
     for j in 0..num_columns {
-        let sqlcol: &MdbSQLColumn = &columns[j as usize];
+        let sqlcol: &MdbSQLColumn = &(*sql).columns[j as usize];
         print_break(sqlcol.disp_size, (j == 0) as i32);
     }
     println!();
@@ -1533,15 +1547,16 @@ pub unsafe fn mdb_sql_dump_results(sql: &mut MdbSQL) {
     /* print each row */
     while mdb_fetch_row(&mut *mdb, &mut *cur_table) != 0 {
         for j in 0..num_columns {
-            let sqlcol: &MdbSQLColumn = &columns[j as usize];
-            print_value_bytes(cstr_bytes(bound_values[j as usize]), sqlcol.disp_size, (j == 0) as i32);
+            let disp_size = (*sql).columns[j as usize].disp_size;
+            let value = mdb_sql_bound_value(&*sql, j as usize);
+            print_value_bytes(value, disp_size, (j == 0) as i32);
         }
         println!();
     }
 
     /* footer */
     for j in 0..num_columns {
-        let sqlcol: &MdbSQLColumn = &columns[j as usize];
+        let sqlcol: &MdbSQLColumn = &(*sql).columns[j as usize];
         print_break(sqlcol.disp_size, (j == 0) as i32);
     }
 

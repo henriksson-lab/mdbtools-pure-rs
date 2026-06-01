@@ -1409,18 +1409,17 @@ unsafe fn mdb_print_pk_if_sqlite(mdb: &mut MdbHandle, outfile: &mut dyn Write, t
     let t = &*table;
     let quote_schema_name = mdb.default_backend().unwrap().quote_schema_name.unwrap();
     for i in 0..t.num_idxs {
-        let idx = mdb_index(&t.indices, i as usize);
-        let idx_ref = &*idx;
+        let idx_ref = mdb_index_ref(&t.indices, i as usize);
         if idx_ref.index_type == 1 {
             let _ = write!(outfile, "\t, PRIMARY KEY (");
             for j in 0..idx_ref.num_keys {
                 if j != 0 {
                     let _ = write!(outfile, ", ");
                 }
-                let col = mdb_column(&t.columns, (idx_ref.key_col_num[j as usize] - 1) as usize);
+                let col = mdb_column_ref(&t.columns, (idx_ref.key_col_num[j as usize] - 1) as usize);
                 let quoted_name = mdb_normalise_and_replace(
                     &mut *mdb,
-                    quote_schema_name(None, (*col).name().to_bytes()),
+                    quote_schema_name(None, col.name().to_bytes()),
                 );
                 let _ = outfile.write_all(&quoted_name);
                 if idx_ref.index_type != 1 && idx_ref.key_col_order[j as usize] != 0 {
@@ -1547,9 +1546,9 @@ unsafe fn mdb_print_indexes(
             if j != 0 {
                 let _ = write!(outfile, ", ");
             }
-            let col = mdb_column(&t.columns, (idx_ref.key_col_num[j as usize] - 1) as usize);
+            let col = mdb_column_ref(&t.columns, (idx_ref.key_col_num[j as usize] - 1) as usize);
             let quoted_name =
-                mdb_normalise_and_replace(&mut *mdb, quote_schema_name(None, (*col).name().to_bytes()));
+                mdb_normalise_and_replace(&mut *mdb, quote_schema_name(None, col.name().to_bytes()));
             let _ = outfile.write_all(&quoted_name);
             if idx_ref.index_type != 1 && idx_ref.key_col_order[j as usize] != 0 {
                 /* no DESC for primary keys */
@@ -2114,9 +2113,9 @@ fn is_quote_type(x: i32) -> bool {
 }
 
 /// void mdb_print_col(FILE *outfile, c_char *col_val, int quote_text, int col_type, int bin_len, char *quote_char, char *escape_char, int flags)
-pub unsafe fn mdb_print_col(
+pub fn mdb_print_col(
     outfile: &mut dyn Write,
-    mut col_val: *mut c_char,
+    col_val: &[u8],
     quote_text: i32,
     col_type: i32,
     mut bin_len: i32,
@@ -2139,6 +2138,21 @@ pub unsafe fn mdb_print_col(
         write_cstr(outfile, quote_char);
     }
 
+    // Cursor into `col_val` (was a walking `*mut c_char`). Text mode reads a
+    // NUL-terminated string; binary mode reads `bin_len` bytes.
+    let mut pos: usize = 0;
+    // The byte at the cursor (NUL sentinel if past the buffer end, mirroring the
+    // C string semantics for text columns).
+    let cur = |p: usize| -> u8 { col_val.get(p).copied().unwrap_or(0) };
+    // The remaining string from the cursor up to (not including) the NUL
+    // terminator (for the n-byte sequence compares below), matching the C
+    // `c_str_bytes(col_val)` view.
+    let tail = |p: usize| -> &[u8] {
+        let s = &col_val[p.min(col_val.len())..];
+        let end = s.iter().position(|&b| b == 0).unwrap_or(s.len());
+        &s[..end]
+    };
+
     loop {
         if is_binary_type(col_type) {
             if bin_mode == MDB_BINEXPORT_STRIP {
@@ -2151,48 +2165,48 @@ pub unsafe fn mdb_print_col(
             }
         } else {
             /* use \0 sentry */
-            if *col_val == 0 {
+            if cur(pos) == 0 {
                 break;
             }
         }
 
         if is_binary_type(col_type) && bin_mode == MDB_BINEXPORT_OCTAL {
-            let v = *(col_val as *const u8);
-            col_val = col_val.add(1);
+            let v = cur(pos);
+            pos += 1;
             let _ = write!(outfile, "\\{:03o}", v as i32);
         } else if is_binary_type(col_type) && bin_mode == MDB_BINEXPORT_HEXADECIMAL {
-            let v = *(col_val as *const u8);
-            col_val = col_val.add(1);
+            let v = cur(pos);
+            pos += 1;
             let _ = write!(outfile, "{:02X}", v as i32);
         } else if quoting
             && quote_len != 0
-            && cstr_eq_n(c_str_bytes(col_val), quote_char, quote_len)
+            && cstr_eq_n(tail(pos), quote_char, quote_len)
         {
             write_cstr(outfile, escape_char);
             write_cstr(outfile, quote_char);
-            col_val = col_val.add(quote_len);
+            pos += quote_len;
         } else if quoting
             && orig_escape_len != 0
-            && cstr_eq_n(c_str_bytes(col_val), escape_char, orig_escape_len)
+            && cstr_eq_n(tail(pos), escape_char, orig_escape_len)
         {
             write_cstr(outfile, escape_char);
             write_cstr(outfile, escape_char);
-            col_val = col_val.add(orig_escape_len);
-        } else if escape_cr_lf && is_quote_type(col_type) && *col_val == b'\r' as c_char {
-            col_val = col_val.add(1);
+            pos += orig_escape_len;
+        } else if escape_cr_lf && is_quote_type(col_type) && cur(pos) == b'\r' {
+            pos += 1;
             let _ = outfile.write_all(b"\\r");
-        } else if escape_cr_lf && is_quote_type(col_type) && *col_val == b'\n' as c_char {
-            col_val = col_val.add(1);
+        } else if escape_cr_lf && is_quote_type(col_type) && cur(pos) == b'\n' {
+            pos += 1;
             let _ = outfile.write_all(b"\\n");
-        } else if escape_cr_lf && is_quote_type(col_type) && *col_val == b'\t' as c_char {
-            col_val = col_val.add(1);
+        } else if escape_cr_lf && is_quote_type(col_type) && cur(pos) == b'\t' {
+            pos += 1;
             let _ = outfile.write_all(b"\\t");
-        } else if escape_cr_lf && is_quote_type(col_type) && *col_val == b'\\' as c_char {
-            col_val = col_val.add(1);
+        } else if escape_cr_lf && is_quote_type(col_type) && cur(pos) == b'\\' {
+            pos += 1;
             let _ = outfile.write_all(b"\\\\");
         } else {
-            let v = *col_val as u8;
-            col_val = col_val.add(1);
+            let v = cur(pos);
+            pos += 1;
             let _ = outfile.write_all(&[v]);
         }
     }

@@ -464,17 +464,15 @@ const VERSION: &[u8] = b"1.0.1\0";
 /// Store `msg` in the handle's lastError buffer (truncated to fit, NUL-terminated)
 /// and emit to stderr. Replaces the original variadic `LogHandleError`, which
 /// wrote `vsnprintf(dbc->lastError, sizeof(dbc->lastError), format, argp)`.
-unsafe fn log_handle_error(dbc: *mut _hdbc, msg: &str) {
-    let buf = &mut (*dbc).lastError;
-    write_last_error(buf, msg);
+fn log_handle_error(dbc: &mut _hdbc, msg: &str) {
+    write_last_error(&mut dbc.lastError, msg);
 }
 
 /// Store `msg` in the statement's lastError buffer (truncated to fit,
 /// NUL-terminated) and emit to stderr. Replaces the original variadic
 /// `LogStatementError`.
-unsafe fn log_statement_error(stmt: *mut _hstmt, msg: &str) {
-    let buf = &mut (*stmt).lastError;
-    write_last_error(buf, msg);
+fn log_statement_error(stmt: &mut _hstmt, msg: &str) {
+    write_last_error(&mut stmt.lastError, msg);
 }
 
 /// Shared core: copy `msg` (truncated to `buf.len() - 1`) into the buffer,
@@ -612,7 +610,7 @@ pub unsafe fn SQLDriverConnect(
         let Some(database) = GetConnectParam(params, c"Database".as_ptr()) else {
             let s = String::from_utf8_lossy(c_str_bytes(szConnStrIn as *const c_char));
             log_handle_error(
-                hdbc as *mut _hdbc,
+                &mut *(hdbc as *mut _hdbc),
                 &format!("Could not find Database parameter in '{}'", s),
             );
             return SQL_ERROR;
@@ -624,7 +622,7 @@ pub unsafe fn SQLDriverConnect(
     }
     let s = String::from_utf8_lossy(c_str_bytes(szConnStrIn as *const c_char));
     log_handle_error(
-        hdbc as *mut _hdbc,
+        &mut *(hdbc as *mut _hdbc),
         &format!("Could not find DSN nor DBQ in connect string '{}'", s),
     );
     SQL_ERROR
@@ -685,7 +683,7 @@ pub unsafe fn SQLExtendedFetch(
 
     TRACE!("SQLExtendedFetch");
     if fFetchType != SQL_FETCH_NEXT {
-        log_statement_error(stmt, "Fetch type not supported in SQLExtendedFetch");
+        log_statement_error(&mut *stmt, "Fetch type not supported in SQLExtendedFetch");
         return SQL_ERROR;
     }
     if !pcrow.is_null() {
@@ -1071,7 +1069,7 @@ pub unsafe fn SQLConnect(
     let Some(database) = GetConnectParam(params, c"Database".as_ptr()) else {
         let s = String::from_utf8_lossy(c_str_bytes(szDSN as *const c_char));
         log_handle_error(
-            hdbc as *mut _hdbc,
+            &mut *(hdbc as *mut _hdbc),
             &format!("Could not find Database parameter in '{}'", s),
         );
         return SQL_ERROR;
@@ -1342,7 +1340,7 @@ pub unsafe fn SQLExecute(hstmt: SQLHSTMT) -> SQLRETURN {
 
     mdb_sql_run_query(sql, c_str_bytes(query_ptr));
     if mdb_sql_has_error(&*sql) != 0 {
-        log_statement_error(stmt, "Couldn't parse SQL\n");
+        log_statement_error(&mut *stmt, "Couldn't parse SQL\n");
         mdb_sql_reset(&mut *sql);
         SQL_ERROR
     } else {
@@ -1361,17 +1359,16 @@ pub unsafe fn SQLExecDirect(
 }
 
 /// static void unbind_columns(struct _hstmt *stmt);
-unsafe fn unbind_columns(stmt: *mut _hstmt) {
+unsafe fn unbind_columns(stmt: &mut _hstmt) {
     TRACE!("unbind_columns");
-    let s: &mut _hstmt = &mut *stmt;
     //Free the memory allocated for bound columns
-    let mut cur: *mut _sql_bind_info = s.bind_head;
+    let mut cur: *mut _sql_bind_info = stmt.bind_head;
     while !cur.is_null() {
         let next: *mut _sql_bind_info = (*cur).next;
         drop(Box::from_raw(cur));
         cur = next;
     }
-    s.bind_head = std::ptr::null_mut();
+    stmt.bind_head = std::ptr::null_mut();
 }
 
 /// SQLRETURN SQLFetch(SQLHSTMT hstmt);
@@ -1480,12 +1477,12 @@ pub unsafe fn SQLFreeStmt(hstmt: SQLHSTMT, fOption: SQLUSMALLINT) -> SQLRETURN {
         (&mut (*dbc).statements).remove(pos);
         let sql = (*stmt).sql;
         mdb_sql_exit(sql);
-        unbind_columns(stmt);
+        unbind_columns(&mut *stmt);
         drop(Box::from_raw(stmt));
     } else if fOption == SQL_CLOSE {
         (*stmt).rows_affected = 0;
     } else if fOption == SQL_UNBIND {
-        unbind_columns(stmt);
+        unbind_columns(&mut *stmt);
     } else if fOption == SQL_RESET_PARAMS {
         /* Bound parameters not currently implemented */
     } else {
@@ -1821,13 +1818,13 @@ pub unsafe fn SQLColumns(
         }
         let Some(table_ptr) = mdb_read_table(&mut *mdb, &mut *entry) else {
             let s = String::from_utf8_lossy(c_str_bytes(szTableName as *const c_char));
-            log_statement_error(stmt, &format!("Could not read table '{}'", s));
+            log_statement_error(&mut *stmt, &format!("Could not read table '{}'", s));
             return SQL_ERROR;
         };
         table = table_ptr.as_ptr();
         if !mdb_read_columns(&mut *mdb, &mut *table) {
             let s = String::from_utf8_lossy(c_str_bytes(szTableName as *const c_char));
-            log_statement_error(stmt, &format!("Could not read columns of table '{}'", s));
+            log_statement_error(&mut *stmt, &format!("Could not read columns of table '{}'", s));
             return SQL_ERROR;
         }
         let num_cols = (*table).num_cols;

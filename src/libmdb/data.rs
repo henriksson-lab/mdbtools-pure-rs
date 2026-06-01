@@ -109,9 +109,7 @@ pub fn mdb_set_boolean_fmt_words(mdb: &mut MdbHandle) {
 /// replaces the C API's `void *bind_ptr, int *len_ptr` raw user pointers.
 ///
 /// int mdb_bind_column(MdbTableDef *table, int col_num, void *bind_ptr, int *len_ptr)
-pub unsafe fn mdb_bind_column(table: &mut MdbTableDef, mut col_num: i32, bind_size: usize) -> i32 {
-    let col: *mut MdbColumn;
-
+pub fn mdb_bind_column(table: &mut MdbTableDef, mut col_num: i32, bind_size: usize) -> i32 {
     if table.columns.is_empty() {
         return -1;
     }
@@ -121,19 +119,15 @@ pub unsafe fn mdb_bind_column(table: &mut MdbTableDef, mut col_num: i32, bind_si
     col_num -= 1;
 
     if col_num >= 0 && col_num < table.num_cols as i32 {
-        col = mdb_column(&table.columns, col_num as usize);
-
-        if !col.is_null() {
-            mdb_col_bind(&mut *col, bind_size);
-            return col_num + 1;
-        }
+        mdb_col_bind(&mut table.columns[col_num as usize], bind_size);
+        return col_num + 1;
     }
 
     -1
 }
 
 /// int mdb_bind_column_by_name(MdbTableDef *table, c_char *col_name, void *bind_ptr, int *len_ptr)
-pub unsafe fn mdb_bind_column_by_name(
+pub fn mdb_bind_column_by_name(
     table: &mut MdbTableDef,
     col_name: &[u8],
     bind_size: usize,
@@ -145,8 +139,7 @@ pub unsafe fn mdb_bind_column_by_name(
     }
 
     for i in 0..table.num_cols {
-        let col = mdb_column(&table.columns, i as usize);
-        let c = &mut *col;
+        let c = &mut table.columns[i as usize];
         if ascii_str_eq_ignore_case(c.name().to_bytes(), col_name) {
             col_num = i as i32 + 1;
             mdb_col_bind(c, bind_size);
@@ -367,7 +360,6 @@ unsafe fn mdb_xfer_bound_data(
 
 /// int mdb_read_row(MdbTableDef *table, unsigned int row)
 pub unsafe fn mdb_read_row(mdb: &mut MdbHandle, table: &mut MdbTableDef, row: u32) -> i32 {
-    let mut col: *mut MdbColumn;
     let mut row_start: i32 = 0;
     let mut row_size: usize = 0;
     let mut delflag: i32;
@@ -430,8 +422,13 @@ pub unsafe fn mdb_read_row(mdb: &mut MdbHandle, table: &mut MdbTableDef, row: u3
             let f = &fields_owned[i as usize];
             (f.colnum, f.is_null, f.start, f.siz)
         };
-        col = mdb_column(&table.columns, colnum as usize);
-        _mdb_attempt_bind(&mut *mdb, &mut *col, is_null, start, siz);
+        _mdb_attempt_bind(
+            &mut *mdb,
+            &mut table.columns[colnum as usize],
+            is_null,
+            start,
+            siz,
+        );
     }
 
     drop(fields_owned);
@@ -627,8 +624,8 @@ pub unsafe fn mdb_data_dump(mdb: &mut MdbHandle, table: &mut MdbTableDef) {
     while mdb_fetch_row(&mut *mdb, table) != 0 {
         for i in 0..num_cols {
             if bound[i as usize] {
-                let col = mdb_column(&table.columns, i as usize);
-                let s = String::from_utf8_lossy(nul_terminated_bytes(mdb_col_bound_value(&*col)));
+                let col = mdb_column_ref(&table.columns, i as usize);
+                let s = String::from_utf8_lossy(nul_terminated_bytes(mdb_col_bound_value(col)));
                 println!("column {} is {}", (i + 1) as i32, s);
             }
         }

@@ -268,8 +268,8 @@ fn test_sql_list_tables() {
         let mdb = (*sql).mdb.expect("sql mdb handle").as_ptr();
         let cur_table = (*sql).cur_table.expect("cur_table").as_ptr();
         while mdb_fetch_row(&mut *mdb, &mut *cur_table) != 0 {
-            let buf = (&(*sql).bound_values)[0];
-            names.push(cstr(buf));
+            let buf = mdb_sql_bound_value(&*sql, 0);
+            names.push(String::from_utf8_lossy(buf).into_owned());
             if names.len() >= 1000 {
                 break;
             }
@@ -322,8 +322,8 @@ fn test_sql_describe_table() {
         while mdb_fetch_row(&mut *mdb, &mut *cur_table) != 0 {
             let mut row = Vec::new();
             for j in 0..(*sql).num_columns {
-                let buf = (&(*sql).bound_values)[j as usize];
-                row.push(cstr(buf));
+                let buf = mdb_sql_bound_value(&*sql, j as usize);
+                row.push(String::from_utf8_lossy(buf).into_owned());
             }
             rows.push(row);
             if rows.len() >= 1000 {

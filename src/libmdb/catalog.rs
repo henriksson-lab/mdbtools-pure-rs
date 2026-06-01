@@ -121,6 +121,12 @@ pub fn mdb_catalog_entry(cat: &[MdbCatalogEntry], i: usize) -> *mut MdbCatalogEn
     &cat[i] as *const MdbCatalogEntry as *mut MdbCatalogEntry
 }
 
+/// Safe shared-reference accessor for a catalog entry list element.
+#[inline]
+pub fn mdb_catalog_entry_ref(cat: &[MdbCatalogEntry], i: usize) -> &MdbCatalogEntry {
+    &cat[i]
+}
+
 /// Read catalog entries for `objtype` into `mdb.catalog`.
 pub unsafe fn mdb_read_catalog(mdb: &mut MdbHandle, objtype: i32) -> bool {
     let mut table: Option<NonNull<MdbTableDef>> = None;
@@ -246,15 +252,15 @@ pub unsafe fn mdb_read_catalog(mdb: &mut MdbHandle, objtype: i32) -> bool {
 }
 
 /// Find a catalog entry by name.
-pub unsafe fn mdb_get_catalogentry_by_name(
+pub fn mdb_get_catalogentry_by_name(
     mdb: &mut MdbHandle,
     name: &[u8],
 ) -> Option<NonNull<MdbCatalogEntry>> {
     let mdb_ref = &*mdb;
     for i in 0..mdb_ref.num_catalog {
-        let entry = mdb_catalog_entry(&mdb_ref.catalog, i as usize);
-        if ascii_str_eq_ignore_case((*entry).name().to_bytes(), name) {
-            return NonNull::new(entry);
+        let entry = mdb_catalog_entry_ref(&mdb_ref.catalog, i as usize);
+        if ascii_str_eq_ignore_case(entry.name().to_bytes(), name) {
+            return NonNull::new(entry as *const MdbCatalogEntry as *mut MdbCatalogEntry);
         }
     }
     None
@@ -268,8 +274,7 @@ pub unsafe fn mdb_dump_catalog(mdb: &mut MdbHandle, outfile: &mut dyn Write, obj
     mdb_read_catalog(mdb, obj_type);
     let mdb_ref = &*mdb;
     for i in 0..mdb_ref.num_catalog {
-        let entry = mdb_catalog_entry(&mdb_ref.catalog, i as usize);
-        let entry = &*entry;
+        let entry = mdb_catalog_entry_ref(&mdb_ref.catalog, i as usize);
         if obj_type == MDB_ANY || entry.object_type == obj_type {
             // %-12s / %-48s / %06lx
             let type_s = String::from_utf8_lossy(

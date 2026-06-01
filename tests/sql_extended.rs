@@ -67,8 +67,8 @@ unsafe fn run_query(sql: *mut MdbSQL, query: &str) -> (Vec<String>, Vec<Vec<Stri
     while mdb_sql_fetch_row(&mut *sql, &mut *cur_table) != 0 {
         let mut row = Vec::new();
         for j in 0..ncols {
-            let buf = (&(*sql).bound_values)[j as usize];
-            row.push(cstr(buf));
+            let buf = mdb_sql_bound_value(&*sql, j as usize);
+            row.push(String::from_utf8_lossy(buf).into_owned());
         }
         rows.push(row);
         if rows.len() >= 2000 {

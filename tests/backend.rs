@@ -234,14 +234,14 @@ unsafe fn capture_print_col(
     escape_char: Option<&CStr>,
     flags: c_int,
 ) -> Vec<u8> {
-    // mdb_print_col expects a mutable c_char* buffer; make a NUL-terminated copy.
-    let mut buf: Vec<c_char> = col_val.iter().map(|&b| b as c_char).collect();
+    // mdb_print_col reads a NUL-terminated byte slice; make a NUL-terminated copy.
+    let mut buf: Vec<u8> = col_val.to_vec();
     buf.push(0);
 
     let mut out: Vec<u8> = Vec::new();
     mdb_print_col(
         &mut out,
-        buf.as_mut_ptr(),
+        &buf,
         quote_text,
         col_type,
         bin_len,

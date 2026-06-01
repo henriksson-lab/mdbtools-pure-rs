@@ -30,7 +30,6 @@ use crate::libmdb::catalog::{mdb_catalog_entry, mdb_read_catalog};
 use crate::libmdb::data::{
     mdb_bind_column, mdb_col_bound_len, mdb_col_bound_value, mdb_fetch_row, mdb_rewind_table,
 };
-use crate::libmdb::fakeglib::c_str_bytes;
 use crate::libmdb::file::{mdb_close, mdb_open, mdb_read_pg};
 use crate::libmdb::table::{
     mdb_column, mdb_free_tabledef, mdb_is_system_table, mdb_read_columns, mdb_read_table_by_name,
@@ -923,8 +922,8 @@ impl FusedIterator for RowIter<'_> {}
 /* ============================================================ */
 
 use crate::sql::mdbsql::{
-    mdb_sql_close, mdb_sql_exit, mdb_sql_fetch_row, mdb_sql_init, mdb_sql_open, mdb_sql_run_query,
-    MdbSQL, MdbSQLColumn,
+    mdb_sql_bound_value, mdb_sql_close, mdb_sql_exit, mdb_sql_fetch_row, mdb_sql_init,
+    mdb_sql_open, mdb_sql_run_query, MdbSQL, MdbSQLColumn,
 };
 
 /// A SQL engine session. Owns the `MdbSQL` state and the underlying `MdbHandle`
@@ -1166,17 +1165,16 @@ impl<'a> SqlRow<'a> {
     }
 
     /// Get column `idx` as a `&str`. The SQL engine binds each column to a
-    /// `bound_values` slot; we read it as a NUL-terminated C string.
+    /// `cur_table` column; we read its NUL-terminated value bytes on demand.
     pub fn get(&self, idx: usize) -> Option<&str> {
         let s = self.sql();
         if idx >= s.num_columns as usize {
             return None;
         }
-        let p = *s.bound_values.get(idx)?;
-        if p.is_null() {
+        if idx >= s.bound_values.len() {
             return Some("");
         }
-        Some(cstr_to_str(unsafe { c_str_bytes(p) }))
+        Some(cstr_to_str(mdb_sql_bound_value(s, idx)))
     }
 
     /// Iterate column values.

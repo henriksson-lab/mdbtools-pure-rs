@@ -18,11 +18,6 @@ fn r_strchr_pos(s: &[u8], ch: u8) -> Option<usize> {
     s.iter().position(|&b| b == ch)
 }
 
-#[inline]
-unsafe fn cstr_len(p: *const c_char) -> usize {
-    c_str_bytes(p).len()
-}
-
 /// strncasecmp over byte slices: ASCII case-insensitive prefix compare. Returns
 /// 0 if the first `n` bytes (or until either side has a NUL) compare equal,
 /// else a positive/negative discriminator like libc strncasecmp.
@@ -205,80 +200,54 @@ pub unsafe fn GetConnectParam(
 ///
 /// Apply a connection string to the ODBC Parameter Settings
 pub unsafe fn SetConnectString(params: *mut ConnectParams, connectString: *const c_char) {
-    let cs: *mut c_char;
-    let mut s: *mut c_char;
-    let mut p: *mut c_char;
-    let mut name: *mut c_char;
-    let mut value: *mut c_char;
     if params.is_null() {
         return;
     }
+    // The connection string is caller-owned; copy the NUL-included content into
+    // an owned slice and parse it entirely with safe slice operations (the
+    // original walked a mutable copy with raw pointers).
+    let cs: Vec<u8> = c_str_bytes_with_nul(connectString).to_vec();
+    let table = &mut (*params).table;
+
+    // Working cursor: bytes up to (not including) the trailing NUL.
+    let mut s: &[u8] = &cs[..r_strchr_pos(&cs, 0).unwrap_or(cs.len())];
+
     /*
-     * Make a (mutable) copy of the connection string so we can modify it
-     * in place. Owned by `cs_buf` for the duration of this function.
+     * Loop over ';' separated name=value pairs.
      */
-    let mut cs_buf: Vec<u8> = c_str_bytes_with_nul(connectString).to_vec();
-    cs = cs_buf.as_mut_ptr() as *mut c_char;
-    s = cs;
-    /*
-     * Loop over ';' seperated name=value pairs.
-     *
-     * Helper: find the first occurrence of byte `ch` in the NUL-terminated
-     * string at `p`, returning a *mut c_char (or null). The safe core walks
-     * the byte slice.
-     */
-    unsafe fn find_byte(p: *mut c_char, ch: u8) -> *mut c_char {
-        match r_strchr_pos(c_str_bytes(p), ch) {
-            Some(off) => p.add(off),
-            None => std::ptr::null_mut(),
+    while let Some(eq) = r_strchr_pos(s, b'=') {
+        // Extract name (everything before '=').
+        let name = &s[..eq];
+        s = &s[eq + 1..];
+        // Extract value (up to the next ';', if any).
+        let value = match r_strchr_pos(s, b';') {
+            Some(semi) => {
+                let v = &s[..semi];
+                s = &s[semi + 1..];
+                v
+            }
+            None => {
+                let v = s;
+                s = &s[s.len()..];
+                v
+            }
+        };
+        // Remove trailing spaces from name. The original only trimmed while
+        // `end > 0`, i.e. it never stripped the very first byte.
+        let mut name_end = name.len();
+        while name_end > 1 && name[name_end - 1].is_ascii_whitespace() {
+            name_end -= 1;
         }
+        let name = &name[..name_end];
+        // Remove leading spaces from value.
+        let vstart = value
+            .iter()
+            .position(|&b| !b.is_ascii_whitespace())
+            .unwrap_or(value.len());
+        let value = &value[vstart..];
+
+        table.insert(name.to_vec(), value.to_vec());
     }
-    p = find_byte(s, b'=');
-    while !p.is_null() {
-        if !p.is_null() {
-            *p = b'\0' as c_char;
-        }
-        /*
-         * Extract name
-         */
-        name = s;
-        if !p.is_null() {
-            s = p.add(1);
-        }
-        /*
-         * Extract value
-         */
-        p = find_byte(s, b';');
-        if !p.is_null() {
-            *p = b'\0' as c_char;
-        }
-        value = s;
-        if !p.is_null() {
-            s = p.add(1);
-        }
-        /*
-         * remove trailing spaces from name
-         */
-        let mut end: i32 = cstr_len(name) as i32 - 1;
-        while end > 0 && (*name.add(end as usize) as u8).is_ascii_whitespace() {
-            *name.add(end as usize) = b'\0' as c_char;
-            end -= 1;
-        }
-        /*
-         * remove leading spaces from value
-         */
-        while (*value as u8).is_ascii_whitespace() {
-            value = value.add(1);
-        }
-
-        (*params)
-            .table
-            .insert(c_str_bytes(name).to_vec(), c_str_bytes(value).to_vec());
-
-        p = find_byte(s, b'=');
-    }
-
-    drop(cs_buf);
 }
 
 /// void DumpParams (ConnectParams* params);
@@ -324,38 +293,31 @@ pub unsafe fn ExtractDSN(
     if params.is_null() {
         return None;
     }
-    /*
-     * Position ourselves to the beginning of "DSN"
-     */
-    let p = strcasestr(connectString, c"DSN".as_ptr());
-    if p.is_null() {
+    let Some(first) = extract_param(c_str_bytes(connectString), b"DSN") else {
         return None;
-    }
-    /*
-     * Position ourselves to the "="
-     */
-    let q = match r_strchr_pos(c_str_bytes(p), b'=') {
-        Some(off) => p.add(off),
-        None => return None,
     };
-    /*
-     * Skip over any leading spaces
-     */
-    let mut q = q.add(1);
-    while (*q as u8).is_ascii_whitespace() {
-        q = q.add(1);
-    }
-    /*
-     * Save it as a string in the params object. The original split `q` on ';'
-     * (max 2 parts) and used only the first part; replicate by taking the
-     * substring up to the first ';' (or the whole string) as an owned CString.
-     */
-    let first = first_component(c_str_bytes(q));
     (*params).dsnName = Some(first);
     (*params)
         .dsnName
         .as_ref()
         .and_then(|c| NonNull::new(c.as_ptr() as *mut c_char))
+}
+
+/// Shared core of ExtractDSN/ExtractDBQ: locate `key` case-insensitively in
+/// `cs`, skip to past the following '=' and any leading spaces, and return the
+/// first ';'-delimited component as an owned `CString`. `None` if `key` is
+/// absent or has no '=' after it.
+fn extract_param(cs: &[u8], key: &[u8]) -> Option<std::ffi::CString> {
+    let start = strcasestr_pos(cs, key)?;
+    let rest = &cs[start..];
+    let eq = r_strchr_pos(rest, b'=')?;
+    let mut q = &rest[eq + 1..];
+    let skip = q
+        .iter()
+        .position(|&b| !b.is_ascii_whitespace())
+        .unwrap_or(q.len());
+    q = &q[skip..];
+    Some(first_component(q))
 }
 
 /// Return the prefix of `bytes` up to (but not including) the
@@ -373,31 +335,9 @@ pub unsafe fn ExtractDBQ(
     if params.is_null() {
         return None;
     }
-    /*
-     * Position ourselves to the beginning of "DBQ"
-     */
-    let p = strcasestr(connectString, c"DBQ".as_ptr());
-    if p.is_null() {
+    let Some(first) = extract_param(c_str_bytes(connectString), b"DBQ") else {
         return None;
-    }
-    /*
-     * Position ourselves to the "="
-     */
-    let q = match r_strchr_pos(c_str_bytes(p), b'=') {
-        Some(off) => p.add(off),
-        None => return None,
     };
-    /*
-     * Skip over any leading spaces
-     */
-    let mut q = q.add(1);
-    while (*q as u8).is_ascii_whitespace() {
-        q = q.add(1);
-    }
-    /*
-     * Save it as a string in the params object (first ';'-delimited component).
-     */
-    let first = first_component(c_str_bytes(q));
     (*params).dsnName = Some(first);
     (*params)
         .dsnName
@@ -405,19 +345,13 @@ pub unsafe fn ExtractDBQ(
         .and_then(|c| NonNull::new(c.as_ptr() as *mut c_char))
 }
 
-/// strcasestr() helper - locate case-insensitive substring `needle` in `haystack`.
-/// (POSIX/GNU extension; not exposed by the `libc` crate, so provided here.)
-unsafe fn strcasestr(haystack: *const c_char, needle: *const c_char) -> *mut c_char {
-    let needle_bytes = c_str_bytes(needle);
-    if needle_bytes.is_empty() {
-        return haystack as *mut c_char;
+/// strcasestr() helper - byte offset of the first case-insensitive occurrence
+/// of `needle` in `haystack`, or `None`. (POSIX/GNU extension; not exposed by
+/// the `libc` crate, so provided here.)
+fn strcasestr_pos(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(0);
     }
-    let haystack_bytes = c_str_bytes(haystack);
-    let nlen = needle_bytes.len();
-    for i in 0..haystack_bytes.len() {
-        if r_strncasecmp_bytes(&haystack_bytes[i..], needle_bytes, nlen) == 0 {
-            return haystack.add(i) as *mut c_char;
-        }
-    }
-    std::ptr::null_mut()
+    let nlen = needle.len();
+    (0..haystack.len()).find(|&i| r_strncasecmp_bytes(&haystack[i..], needle, nlen) == 0)
 }

@@ -10,7 +10,6 @@ use crate::libmdb::fakeglib::*;
 use crate::libmdb::stats::*;
 use crate::mdbtools::*;
 use crate::sql::mdbsql::*;
-use crate::tools::util::cstr_bytes;
 
 /// MDB_FULL_VERSION "@PACKAGE@ v@VERSION@"
 const MDB_FULL_VERSION: &str = "mdbtools v1.0.1";
@@ -285,8 +284,8 @@ fn sql_columns(sql: &MdbSQL) -> Vec<*mut MdbSQLColumn> {
         .collect()
 }
 
-unsafe fn sql_bound_values<'a>(sql: &'a MdbSQL) -> impl Iterator<Item = &'a [u8]> {
-    (*sql).bound_values.iter().map(|&p| cstr_bytes(p))
+fn sql_bound_values<'a>(sql: &'a MdbSQL) -> impl Iterator<Item = &'a [u8]> {
+    (0..sql.bound_values.len()).map(move |i| mdb_sql_bound_value(sql, i))
 }
 
 /// void dump_results(FILE *out, MdbSQL *sql, char *delimiter)

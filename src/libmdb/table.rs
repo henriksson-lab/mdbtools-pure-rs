@@ -326,6 +326,12 @@ pub fn mdb_column(cols: &[Box<MdbColumn>], i: usize) -> *mut MdbColumn {
     cols[i].as_ref() as *const MdbColumn as *mut MdbColumn
 }
 
+/// Safe shared-reference accessor for a column list element.
+#[inline]
+pub fn mdb_column_ref(cols: &[Box<MdbColumn>], i: usize) -> &MdbColumn {
+    &cols[i]
+}
+
 /// Append a cloned column definition to `columns`.
 pub fn mdb_append_column(columns: &mut Vec<Box<MdbColumn>>, in_col: &mut MdbColumn) {
     columns.push(Box::new((*in_col).clone()));
@@ -430,8 +436,6 @@ pub unsafe fn mdb_read_columns(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> 
      ** column names - ordered the same as the column attributes table
      */
     for i in 0..table.num_cols {
-        pcol = mdb_column(&table.columns, i as usize);
-
         if is_jet3(&mut *mdb) {
             name_sz = read_pg_if_8(&mut *mdb, &mut cur_pos) as usize;
         } else {
@@ -439,7 +443,7 @@ pub unsafe fn mdb_read_columns(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> 
         }
         let mut tmp_buf: Vec<u8> = vec![0u8; name_sz];
         if read_pg_if_n(&mut *mdb, Some(&mut tmp_buf), &mut cur_pos, name_sz) {
-            let pc = &mut *pcol;
+            let pc = &mut table.columns[i as usize];
             mdb_unicode2ascii(&mut *mdb, &tmp_buf, &mut pc.name);
         }
     }
@@ -452,8 +456,7 @@ pub unsafe fn mdb_read_columns(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> 
     let allprops = &(*table.entry).props;
     if !allprops.is_empty() {
         for i in 0..table.num_cols {
-            pcol = mdb_column(&table.columns, i as usize);
-            let pc = &mut *pcol;
+            let pc = &mut table.columns[i as usize];
             for j in 0..allprops.len() {
                 let props = &allprops[j];
                 if props.name.as_deref() == Some(pc.name().to_bytes()) {
@@ -476,7 +479,6 @@ pub unsafe fn mdb_table_dump(
     entry: &mut MdbCatalogEntry,
     outfile: &mut dyn Write,
 ) {
-    let mut col: *mut MdbColumn;
     let mut coln: i32;
     let mut idx: *mut MdbIndex;
     let mut pgnum: u32;
@@ -503,11 +505,10 @@ pub unsafe fn mdb_table_dump(
 
     let t = &*table;
     for i in 0..t.num_cols {
-        col = mdb_column(&t.columns, i as usize);
-        let c = &*col;
+        let c = mdb_column_ref(&t.columns, i as usize);
 
         let name_s = c.name_str();
-        let type_p = mdb_get_colbacktype_string(&*mdb, &*col);
+        let type_p = mdb_get_colbacktype_string(&*mdb, c);
         let type_s = String::from_utf8_lossy(&type_p);
         let _ = writeln!(
             outfile,
