@@ -2030,7 +2030,6 @@ pub fn mdb_print_schema(
     dbnamespace: Option<&[u8]>,
     mut export_options: u32,
 ) -> i32 {
-    let mut entry: *mut MdbCatalogEntry;
     let mut success = tabname.is_none() as i32;
     let ns = dbnamespace;
     let tab = tabname;
@@ -2068,11 +2067,14 @@ pub fn mdb_print_schema(
             && (tab.map_or(false, |t| e.name_bytes() == t)
                 || (tab.is_none() && mdb_is_user_table(e) != 0))
         {
-            // `generate_table_schema` needs `&mut *mdb` and a mutable alias of
-            // the catalog entry living inside it — genuine self-aliasing, so the
-            // entry handoff stays raw.
-            entry = mdb_catalog_entry(&mdb.catalog, idx);
-            generate_table_schema(&mut *mdb, outfile, unsafe { &mut *entry }, ns, export_options);
+            // `generate_table_schema` needs `&mut *mdb` and the catalog entry,
+            // which lives inside `mdb` — move it out (leaving a `Default`
+            // placeholder) for two disjoint borrows, then put it back. `gts`
+            // only reads the entry + `mdb_read_table` (which never reads
+            // `mdb.catalog`), so the placeholder is invisible. (No clone, no raw.)
+            let mut entry_owned = std::mem::take(&mut mdb.catalog[idx]);
+            generate_table_schema(&mut *mdb, outfile, &mut entry_owned, ns, export_options);
+            mdb.catalog[idx] = entry_owned;
             success = 1;
         }
     }

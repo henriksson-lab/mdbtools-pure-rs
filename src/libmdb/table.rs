@@ -229,11 +229,15 @@ pub fn mdb_read_table_by_name(
             mdb_catalog_entry_ref(&mdb.catalog, idx).name().to_bytes(),
             table_name,
         ) {
-            // `mdb_read_table` needs `&mut *mdb` and a mutable alias of the
-            // catalog entry living inside it — genuine self-aliasing, so the
-            // entry handoff stays raw.
-            let entry = mdb_catalog_entry(&mdb.catalog, idx);
-            return mdb_read_table(&mut *mdb, unsafe { &mut *entry });
+            // `mdb_read_table` needs `&mut *mdb` and the catalog entry, which
+            // lives inside `mdb` — so move it out (leaving a `Default`
+            // placeholder) to get two disjoint borrows, then put it back.
+            // `mdb_read_table` never reads `mdb.catalog`, so the placeholder is
+            // invisible for the duration. (No clone, no raw alias.)
+            let mut entry = std::mem::take(&mut mdb.catalog[idx]);
+            let result = mdb_read_table(&mut *mdb, &mut entry);
+            mdb.catalog[idx] = entry;
+            return result;
         }
     }
 
