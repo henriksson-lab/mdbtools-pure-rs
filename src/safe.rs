@@ -591,10 +591,10 @@ impl<'a> Table<'a> {
 
     /// Iterator over the table's columns.
     pub fn columns(&self) -> ColumnsIter<'_> {
-        let t = self.table() as *const MdbTableDef;
-        let len = unsafe { (*t).columns.len() };
+        let t = self.table();
+        let len = t.columns.len();
         ColumnsIter {
-            table: t,
+            table: t as *const MdbTableDef,
             idx: 0,
             len,
             _t: PhantomData,

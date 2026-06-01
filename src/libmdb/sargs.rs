@@ -34,13 +34,11 @@ pub fn mdb_sql_walk_tree(node: &mut MdbSargNode, func: &mut dyn FnMut(&mut MdbSa
     if func(node) != 0 {
         return;
     }
-    let left = sarg_child_ptr(&node.left);
-    let right = sarg_child_ptr(&node.right);
-    if !left.is_null() {
-        unsafe { mdb_sql_walk_tree(&mut *left, &mut *func); }
+    if let Some(left) = node.left.as_deref_mut() {
+        mdb_sql_walk_tree(left, func);
     }
-    if !right.is_null() {
-        unsafe { mdb_sql_walk_tree(&mut *right, &mut *func); }
+    if let Some(right) = node.right.as_deref_mut() {
+        mdb_sql_walk_tree(right, func);
     }
 }
 
@@ -253,27 +251,24 @@ pub fn mdb_test_sarg_node(
         }
     } else {
         /* logical op */
-        match node_ref.op {
+        let op = node_ref.op;
+        match op {
             MDB_NOT => {
-                let left = sarg_child_ptr(&node_ref.left);
-                let rc = mdb_test_sarg_node(mdb, table, unsafe { &mut *left }, fields);
+                let left = node.left.as_deref_mut().unwrap();
+                let rc = mdb_test_sarg_node(mdb, table, left, fields);
                 return (rc == 0) as i32;
             }
             MDB_AND => {
-                let left = sarg_child_ptr(&node_ref.left);
-                let right = sarg_child_ptr(&node_ref.right);
-                if mdb_test_sarg_node(mdb, table, unsafe { &mut *left }, fields) == 0 {
+                if mdb_test_sarg_node(mdb, table, node.left.as_deref_mut().unwrap(), fields) == 0 {
                     return 0;
                 }
-                return mdb_test_sarg_node(mdb, table, unsafe { &mut *right }, fields);
+                return mdb_test_sarg_node(mdb, table, node.right.as_deref_mut().unwrap(), fields);
             }
             MDB_OR => {
-                let left = sarg_child_ptr(&node_ref.left);
-                let right = sarg_child_ptr(&node_ref.right);
-                if mdb_test_sarg_node(mdb, table, unsafe { &mut *left }, fields) != 0 {
+                if mdb_test_sarg_node(mdb, table, node.left.as_deref_mut().unwrap(), fields) != 0 {
                     return 1;
                 }
-                return mdb_test_sarg_node(mdb, table, unsafe { &mut *right }, fields);
+                return mdb_test_sarg_node(mdb, table, node.right.as_deref_mut().unwrap(), fields);
             }
             _ => {}
         }

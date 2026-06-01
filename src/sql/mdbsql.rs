@@ -1183,9 +1183,7 @@ pub fn mdb_sql_describe_table(sql: &mut MdbSQL) {
     // SAFETY: `ttable` is the live temp table just created.
     let ttable_ref = unsafe { &mut *ttable };
     mdb_sql_add_temp_col(sql, ttable_ref, 0, b"Column Name", MDB_TEXT, 30, false);
-    let ttable_ref = unsafe { &mut *ttable };
     mdb_sql_add_temp_col(sql, ttable_ref, 1, b"Type", MDB_TEXT, 20, false);
-    let ttable_ref = unsafe { &mut *ttable };
     mdb_sql_add_temp_col(sql, ttable_ref, 2, b"Size", MDB_TEXT, 10, false);
 
     // SAFETY: `table` is live for the duration of this read-only column scan.

@@ -99,7 +99,7 @@ pub fn mdb_read_table(
     mdb: &mut MdbHandle,
     entry: &mut MdbCatalogEntry,
 ) -> Option<NonNull<MdbTableDef>> {
-    let table: *mut MdbTableDef;
+    let mut table: Box<MdbTableDef>;
     let fmt: &'static MdbFormatConstants = mdb.fmt;
     let mut row_start: i32 = 0;
     let mut pg_row: i32;
@@ -122,14 +122,17 @@ pub fn mdb_read_table(
         );
         return None;
     }
-    table = mdb_alloc_tabledef(entry);
+    // SAFETY: `mdb_alloc_tabledef` returns a fresh `Box::into_raw` allocation;
+    // re-own it as a `Box` so the body can use safe references, and only hand
+    // back a raw `NonNull` at the very end.
+    table = unsafe { Box::from_raw(mdb_alloc_tabledef(entry)) };
 
     mdb_get_int16(&mdb.pg_buf, 8); /* len */
 
     /* Note that num_rows may be zero if the database was improperly closed.
      * See https://github.com/mdbtools/mdbtools/issues/120 for discussion. */
     {
-        let t = unsafe { &mut *table };
+        let t = &mut *table;
         t.num_rows = mdb_get_int32(&mdb.pg_buf, fmt.tab_num_rows_offset as i32) as u32;
         t.num_var_cols = mdb_get_int16(&mdb.pg_buf, fmt.tab_num_cols_offset as i32 - 2) as u32;
         t.num_cols = mdb_get_int16(&mdb.pg_buf, fmt.tab_num_cols_offset as i32) as u32;
@@ -143,21 +146,21 @@ pub fn mdb_read_table(
         &mut *mdb,
         pg_row,
         &mut row_start,
-        unsafe { &mut (*table).map_sz },
+        &mut table.map_sz,
     ) != 0
     {
         eprintln!("mdb_read_table: Unable to find page row {}", pg_row);
-        unsafe { mdb_free_tabledef(table); }
+        drop(table);
         return None;
     }
     /* First byte of usage_map is the map-type and must always be present */
-    if unsafe { (*table).map_sz } < 1 {
-        eprintln!("mdb_read_table: invalid map-size: {}", unsafe { (*table).map_sz });
-        unsafe { mdb_free_tabledef(table); }
+    if table.map_sz < 1 {
+        eprintln!("mdb_read_table: invalid map-size: {}", table.map_sz);
+        drop(table);
         return None;
     }
     {
-        let t = unsafe { &mut *table };
+        let t = &mut *table;
         let alt = &mdb.alt_pg_buf;
         t.usage_map = alt[row_start as usize..row_start as usize + t.map_sz].to_vec();
         if mdb_get_option(MDB_DEBUG_USAGE as u64) != 0 {
@@ -181,15 +184,15 @@ pub fn mdb_read_table(
         &mut *mdb,
         pg_row,
         &mut row_start,
-        unsafe { &mut (*table).freemap_sz },
+        &mut table.freemap_sz,
     ) != 0
     {
         eprintln!("mdb_read_table: Unable to find page row {}", pg_row);
-        unsafe { mdb_free_tabledef(table); }
+        drop(table);
         return None;
     }
     {
-        let t = unsafe { &mut *table };
+        let t = &mut *table;
         let alt = &mdb.alt_pg_buf;
         t.free_usage_map = alt[row_start as usize..row_start as usize + t.freemap_sz].to_vec();
         mdb_debug!(
@@ -212,7 +215,7 @@ pub fn mdb_read_table(
         }
     }
 
-    Some(unsafe { NonNull::new_unchecked(table) })
+    Some(unsafe { NonNull::new_unchecked(Box::into_raw(table)) })
 }
 
 /// Read a table definition by table name.
@@ -489,24 +492,27 @@ pub fn mdb_table_dump(
     let Some(table) = mdb_read_table(&mut *mdb, entry) else {
         return;
     };
-    let table = table.as_ptr();
+    // SAFETY: `mdb_read_table` returns a fresh `Box::into_raw` allocation; re-own
+    // it as a `Box` so the body uses safe references. (As in the C original this
+    // table def is intentionally not freed here — leak it back via `into_raw`.)
+    let mut table = unsafe { Box::from_raw(table.as_ptr()) };
 
     let entry_ref = &*entry;
     let _ = writeln!(outfile, "definition page     = {}", entry_ref.table_pg);
     {
-        let t = unsafe { &*table };
+        let t = &*table;
         let _ = writeln!(outfile, "number of datarows  = {}", t.num_rows);
         let _ = writeln!(outfile, "number of columns   = {}", t.num_cols);
         let _ = writeln!(outfile, "number of indices   = {}", t.num_real_idxs);
 
         if let Some(pi) = t.props {
-            mdb_dump_props(&(&(*t.entry).props)[pi], outfile, false);
+            mdb_dump_props(&(&t.entry.props)[pi], outfile, false);
         }
     }
-    mdb_read_columns(&mut *mdb, unsafe { &mut *table });
-    mdb_read_indices(&mut *mdb, unsafe { &mut *table });
+    mdb_read_columns(&mut *mdb, &mut table);
+    mdb_read_indices(&mut *mdb, &mut table);
 
-    let t = unsafe { &*table };
+    let t = &*table;
     for i in 0..t.num_cols {
         let c = mdb_column_ref(&t.columns, i as usize);
 
@@ -553,6 +559,9 @@ pub fn mdb_table_dump(
         }
         let _ = writeln!(outfile);
     }
+
+    // Match the C original, which never frees this table def: leak it.
+    let _ = Box::into_raw(table);
 }
 
 /// int mdb_is_user_table(MdbCatalogEntry *entry)

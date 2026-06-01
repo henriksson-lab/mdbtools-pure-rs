@@ -28,8 +28,7 @@ fn quoted_backend_name(
     name: &[u8],
 ) -> Vec<u8> {
     let name = &name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())];
-    // SAFETY: `default_backend_ptr` returns the live backend table for `mdb`.
-    let quote_schema_name = unsafe { (*mdb.default_backend_ptr()).quote_schema_name.unwrap() };
+    let quote_schema_name = mdb.default_backend().unwrap().quote_schema_name.unwrap();
     let quoted = mdb_normalise_and_replace(mdb, quote_schema_name(namespace, name));
     // Own the bytes NUL-terminated for the downstream `write_cstr_bytes`.
     let mut buf = quoted;

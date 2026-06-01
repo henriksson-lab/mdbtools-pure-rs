@@ -118,60 +118,58 @@ fn mdb_handle_from_stream(
     stream: MdbStream,
     flags: MdbFileFlags,
 ) -> Option<NonNull<MdbHandle>> {
-    // The under-construction handle is held as a raw pointer because the error
-    // paths below hand it to `mdb_close` (a raw-pointer free); the `*mdb` derefs
-    // are the only genuinely-unsafe operations.
-    let mdb = Box::into_raw(Box::new(MdbHandle::default()));
-    mdb_set_default_backend(unsafe { &mut *mdb }, b"access");
-    mdb_set_date_fmt(unsafe { &mut *mdb }, b"%x %X");
-    mdb_set_shortdate_fmt(unsafe { &mut *mdb }, b"%x");
-    mdb_set_bind_size(unsafe { &mut *mdb }, MDB_BIND_SIZE);
-    mdb_set_boolean_fmt_numbers(unsafe { &mut *mdb });
-    mdb_set_repid_fmt(unsafe { &mut *mdb }, MdbUuidFormat::MDB_BRACES_4_2_2_8);
+    // The under-construction handle is owned as a `Box` so the body uses safe
+    // references; the error paths re-raw it (`Box::into_raw`) for `mdb_close`
+    // (a raw-pointer free) and success hands back a raw `NonNull`.
+    let mut mdb = Box::new(MdbHandle::default());
+    mdb_set_default_backend(&mut mdb, b"access");
+    mdb_set_date_fmt(&mut mdb, b"%x %X");
+    mdb_set_shortdate_fmt(&mut mdb, b"%x");
+    mdb_set_bind_size(&mut mdb, MDB_BIND_SIZE);
+    mdb_set_boolean_fmt_numbers(&mut mdb);
+    mdb_set_repid_fmt(&mut mdb, MdbUuidFormat::MDB_BRACES_4_2_2_8);
 
-    unsafe {
-        /* HAVE_ICONV */
-        (*mdb).iconv_in = None;
-        (*mdb).iconv_out = None;
+    /* HAVE_ICONV */
+    mdb.iconv_in = None;
+    mdb.iconv_out = None;
 
-        /* need something to bootstrap with, reassign after page 0 is read */
-        (*mdb).fmt = &MdbJet3Constants;
-        (*mdb).f = Some(Rc::new(RefCell::new(MdbFile {
-            stream,
-            writable: if (flags as i32) & (MdbFileFlags::MDB_WRITABLE as i32) != 0 {
-                1
-            } else {
-                0
-            },
-            jet_version: 0,
-            db_key: 0,
-            db_passwd: [0; 14],
-            code_page: 0,
-            lang_id: 0,
-        })));
-    }
+    /* need something to bootstrap with, reassign after page 0 is read */
+    mdb.fmt = &MdbJet3Constants;
+    mdb.f = Some(Rc::new(RefCell::new(MdbFile {
+        stream,
+        writable: if (flags as i32) & (MdbFileFlags::MDB_WRITABLE as i32) != 0 {
+            1
+        } else {
+            0
+        },
+        jet_version: 0,
+        db_key: 0,
+        db_passwd: [0; 14],
+        code_page: 0,
+        lang_id: 0,
+    })));
 
-    if mdb_read_pg(unsafe { &mut *mdb }, 0) == 0 {
+    if mdb_read_pg(&mut mdb, 0) == 0 {
         // fprintf(stderr,"Couldn't read first page.\n");
-        unsafe { mdb_close(mdb); }
+        unsafe { mdb_close(Box::into_raw(mdb)); }
         return None;
     }
-    if unsafe { (*mdb).pg_buf[0] } != 0 {
-        unsafe { mdb_close(mdb); }
+    if mdb.pg_buf[0] != 0 {
+        unsafe { mdb_close(Box::into_raw(mdb)); }
         return None;
     }
-    let jet_version = mdb_get_byte(unsafe { &(*mdb).pg_buf }, 0x14) as u32;
+    let jet_version = mdb_get_byte(&mdb.pg_buf, 0x14) as u32;
     match jet_version as i32 {
         MDB_VER_JET3 => {
-            unsafe { (*mdb).fmt = &MdbJet3Constants; }
+            mdb.fmt = &MdbJet3Constants;
         }
         MDB_VER_JET4 | MDB_VER_ACCDB_2007 | MDB_VER_ACCDB_2010 | MDB_VER_ACCDB_2013
         | MDB_VER_ACCDB_2016 | MDB_VER_ACCDB_2019 => {
-            unsafe { (*mdb).fmt = &MdbJet4Constants; }
+            mdb.fmt = &MdbJet4Constants;
         }
         _ => {
             eprintln!("Unknown Jet version: {:x}", jet_version);
-            unsafe { mdb_close(mdb); }
+            unsafe { mdb_close(Box::into_raw(mdb)); }
             return None;
         }
     }
@@ -182,25 +180,25 @@ fn mdb_handle_from_stream(
     } else {
         128
     };
-    let pg_buf = unsafe { &mut (*mdb).pg_buf };
+    let pg_buf = &mut mdb.pg_buf;
     mdbi_rc4(&tmp_key, &mut pg_buf[0x18..0x18 + n]);
 
     let lang_id = if jet_version == MDB_VER_JET3 as u32 {
-        mdb_get_int16(unsafe { &(*mdb).pg_buf }, 0x3a) as u16
+        mdb_get_int16(&mdb.pg_buf, 0x3a) as u16
     } else {
-        mdb_get_int16(unsafe { &(*mdb).pg_buf }, 0x6e) as u16
+        mdb_get_int16(&mdb.pg_buf, 0x6e) as u16
     };
-    let code_page = mdb_get_int16(unsafe { &(*mdb).pg_buf }, 0x3c) as u16;
-    let db_key = mdb_get_int32(unsafe { &(*mdb).pg_buf }, 0x3e) as u32;
+    let code_page = mdb_get_int16(&mdb.pg_buf, 0x3c) as u16;
+    let db_key = mdb_get_int32(&mdb.pg_buf, 0x3e) as u32;
     let mut db_passwd = [0u8; 14];
     if jet_version == MDB_VER_JET3 as u32 {
         /* JET4 needs additional masking with the DB creation date, currently unsupported */
         /* Bug - JET3 supports 20 byte passwords, this is currently just 14 bytes */
-        let pg = unsafe { &(*mdb).pg_buf };
+        let pg = &mdb.pg_buf;
         db_passwd.copy_from_slice(&pg[0x42..0x42 + 14]);
     }
     {
-        let f_rc = unsafe { (*mdb).f.clone().unwrap() };
+        let f_rc = mdb.f.clone().unwrap();
         let mut fb = f_rc.borrow_mut();
         fb.jet_version = jet_version;
         fb.lang_id = lang_id;
@@ -209,9 +207,9 @@ fn mdb_handle_from_stream(
         fb.db_passwd = db_passwd;
     }
 
-    mdb_iconv_init(unsafe { &mut *mdb });
+    mdb_iconv_init(&mut mdb);
 
-    NonNull::new(mdb)
+    NonNull::new(Box::into_raw(mdb))
 }
 
 /// MdbHandle *mdb_open_buffer(void *buffer, size_t len, MdbFileFlags flags)

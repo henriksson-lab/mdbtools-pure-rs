@@ -1097,20 +1097,21 @@ pub unsafe fn SQLDescribeCol(
         return SQL_ERROR;
     };
     let table_ref: &MdbTableDef = &*table;
-    let mut col: *mut MdbColumn = std::ptr::null_mut();
+    let mut col: Option<&MdbColumn> = None;
     let mut i: i32 = 0;
     while (i as u32) < table_ref.num_cols {
-        col = mdb_column(&table_ref.columns, i as usize);
-        if bytes_eq_cstr_ignore_ascii_case(sqlcol.name_bytes(), (*col).name_bytes()) {
+        let c = mdb_column_ref(&table_ref.columns, i as usize);
+        if bytes_eq_cstr_ignore_ascii_case(sqlcol.name_bytes(), c.name_bytes()) {
+            col = Some(c);
             break;
         }
         i += 1;
     }
-    if i as u32 == table_ref.num_cols {
+    let Some(col) = col else {
         eprintln!("Column {} lost", sqlcol.name_string());
         r_strcpy((*stmt).sqlState.as_mut_ptr(), c"07009".as_ptr()); // Invalid descriptor index
         return SQL_ERROR;
-    }
+    };
 
     let mut ret: SQLRETURN = SQL_SUCCESS;
     if !pcbColName.is_null() {
@@ -1133,17 +1134,17 @@ pub unsafe fn SQLDescribeCol(
         }
     }
     if !pfSqlType.is_null() {
-        *pfSqlType = _odbc_get_client_type(&*col);
+        *pfSqlType = _odbc_get_client_type(col);
     }
     if !pcbColDef.is_null() {
-        *pcbColDef = (*col).col_size as SQLULEN;
+        *pcbColDef = col.col_size as SQLULEN;
     }
     if !pibScale.is_null() {
         /* FIX ME */
         *pibScale = 0;
     }
     if !pfNullable.is_null() {
-        *pfNullable = ((*col).is_fixed == 0) as SQLSMALLINT;
+        *pfNullable = (col.is_fixed == 0) as SQLSMALLINT;
     }
 
     ret
@@ -1184,19 +1185,20 @@ pub unsafe fn SQLColAttributes(
         return SQL_ERROR;
     };
     let table_ref: &MdbTableDef = &*table;
-    let mut col: *mut MdbColumn = std::ptr::null_mut();
+    let mut col: Option<&MdbColumn> = None;
     let mut i: i32 = 0;
     while (i as u32) < table_ref.num_cols {
-        col = mdb_column(&table_ref.columns, i as usize);
-        if bytes_eq_cstr_ignore_ascii_case(sqlcol.name_bytes(), (*col).name_bytes()) {
+        let c = mdb_column_ref(&table_ref.columns, i as usize);
+        if bytes_eq_cstr_ignore_ascii_case(sqlcol.name_bytes(), c.name_bytes()) {
+            col = Some(c);
             break;
         }
         i += 1;
     }
-    if i as u32 == table_ref.num_cols {
+    let Some(col) = col else {
         r_strcpy((*stmt).sqlState.as_mut_ptr(), c"07009".as_ptr()); // Invalid descriptor index
         return SQL_ERROR;
-    }
+    };
 
     // fprintf(stderr,"fDescType = %d\n", fDescType);
     let mut ret: SQLRETURN = SQL_SUCCESS;
@@ -1219,20 +1221,20 @@ pub unsafe fn SQLColAttributes(
         }
         SQL_COLUMN_TYPE /* =SQL_DESC_CONCISE_TYPE */ => {
             //*pfDesc = SQL_CHAR;
-            *pfDesc = _odbc_get_client_type(&*col) as SQLLEN;
+            *pfDesc = _odbc_get_client_type(col) as SQLLEN;
         }
         SQL_COLUMN_TYPE_NAME => {
-            let type_name = _odbc_get_client_type_name(&*col);
+            let type_name = _odbc_get_client_type_name(col);
             if !type_name.is_null() {
                 *pcbDesc = r_snprintf_s(rgbDesc as *mut c_char, cbDescMax as usize, type_name) as SQLSMALLINT;
             }
         }
         SQL_COLUMN_LENGTH => {}
         SQL_COLUMN_DISPLAY_SIZE /* =SQL_DESC_DISPLAY_SIZE */ => {
-            *pfDesc = mdb_col_disp_size(&*col) as SQLLEN;
+            *pfDesc = mdb_col_disp_size(col) as SQLLEN;
         }
         SQL_DESC_UNSIGNED => {
-            match (*col).col_type {
+            match col.col_type {
                 MDB_INT | MDB_LONGINT | MDB_FLOAT | MDB_DOUBLE | MDB_NUMERIC => {
                     *pfDesc = SQL_FALSE as SQLLEN;
                 }
@@ -1621,7 +1623,6 @@ pub unsafe fn SQLColumns(
     let mut row_size: i32;
     let mut entry: *mut MdbCatalogEntry;
     let mut table: *mut MdbTableDef;
-    let mut col: *mut MdbColumn;
     let mut ts2: u32;
     let mut ts3: u32;
     let mut ts5: u32;
@@ -1829,19 +1830,19 @@ pub unsafe fn SQLColumns(
         let table_columns = &(*table).columns;
         let table_name_bytes = (*table).name_bytes().to_vec();
         for j in 0..num_cols {
-            col = mdb_column(table_columns, j as usize);
+            let col = mdb_column_ref(table_columns, j as usize);
 
             ts2 = mdb_ascii2unicode(&mut *mdb, &table_name_bytes, &mut t2) as u32;
-            ts3 = mdb_ascii2unicode(&mut *mdb, (*col).name_bytes(), &mut t3) as u32;
+            ts3 = mdb_ascii2unicode(&mut *mdb, col.name_bytes(), &mut t3) as u32;
             ts5 = mdb_ascii2unicode(
                 &mut *mdb,
-                c_str_bytes(_odbc_get_client_type_name(&*col)),
+                c_str_bytes(_odbc_get_client_type_name(col)),
                 &mut t5,
             ) as u32;
 
             nullable = SQL_NO_NULLS;
-            datatype = _odbc_get_client_type(&*col);
-            sqldatatype = _odbc_get_client_type(&*col);
+            datatype = _odbc_get_client_type(col);
+            sqldatatype = _odbc_get_client_type(col);
             ordinal = (j + 1) as SQLINTEGER;
 
             /* Set all fields to NULL */
@@ -3055,7 +3056,6 @@ pub unsafe fn SQLTables(
     };
     let ttable: *mut MdbTableDef;
     let mut fields: [MdbField; 5] = std::array::from_fn(|_| MdbField::default());
-    let mut entry: *mut MdbCatalogEntry;
     let mut row_buffer: [u8; MDB_PGSIZE] = [0; MDB_PGSIZE];
     let table_types: [&[u8]; 3] = [b"TABLE", b"SYSTEM TABLE", b"VIEW"];
     let mut row_size: u32;
@@ -3121,12 +3121,11 @@ pub unsafe fn SQLTables(
     let num_catalog = (*mdb).num_catalog;
     let catalog = &(*mdb).catalog;
     for i in 0..num_catalog {
-        entry = mdb_catalog_entry(catalog, i as usize);
-        let entry_ref: &MdbCatalogEntry = &*entry;
+        let entry_ref: &MdbCatalogEntry = mdb_catalog_entry_ref(catalog, i as usize);
 
-        if mdb_is_user_table(&*entry) != 0 {
+        if mdb_is_user_table(entry_ref) != 0 {
             ttype = 0;
-        } else if mdb_is_system_table(&*entry) != 0 {
+        } else if mdb_is_system_table(entry_ref) != 0 {
             ttype = 1;
         } else if entry_ref.object_type == MDB_QUERY {
             ttype = 2;

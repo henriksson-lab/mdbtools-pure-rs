@@ -8,7 +8,6 @@ use crate::mdbtools::*;
 use std::io::Write;
 use std::os::raw::c_char;
 use std::ptr;
-use std::ptr::NonNull;
 
 /// Helper: format a backend "template" (a `*const c_char` C printf format
 /// string that only ever uses `%s` placeholders) by substituting C-string
@@ -1338,23 +1337,17 @@ pub fn mdb_set_default_backend(mdb: &mut MdbHandle, backend_name: &[u8]) -> i32 
     if mdb.backends.is_empty() {
         mdb_init_backends(mdb);
     }
-    // `None` when no backend is registered under `backend_name`. A raw alias
-    // (`NonNull`) into `(*mdb).backends`, so the backend's fields can be read
-    // while `*mdb` is mutated below without a borrow-checker conflict.
-    let backend: Option<NonNull<MdbBackend>> = mdb
+    // Snapshot the (Copy) format fields from the registered backend up front so
+    // we don't need to keep the `mdb.backends` borrow alive while mutating `mdb`.
+    let fmts: Option<(Option<&'static [u8]>, Option<&'static [u8]>)> = mdb
         .backends
         .get(backend_name)
-        .and_then(|b| NonNull::new(b.as_ref() as *const MdbBackend as *mut MdbBackend));
-    if let Some(backend) = backend {
-        let date_fmt;
-        let shortdate_fmt;
+        .map(|b| (b.date_fmt, b.shortdate_fmt));
+    if let Some((date_fmt, shortdate_fmt)) = fmts {
         {
             let m = &mut *mdb;
             m.backend_name = backend_name.to_vec();
             m.relationships_table = None;
-            let b = unsafe { backend.as_ref() };
-            date_fmt = b.date_fmt;
-            shortdate_fmt = b.shortdate_fmt;
         }
         match date_fmt {
             Some(s) => mdb_set_date_fmt(&mut *mdb, s),
@@ -1365,7 +1358,7 @@ pub fn mdb_set_default_backend(mdb: &mut MdbHandle, backend_name: &[u8]) -> i32 
             None => mdb_set_shortdate_fmt(&mut *mdb, b"%x"),
         }
     }
-    backend.is_some() as i32
+    fmts.is_some() as i32
 }
 
 /// static char *mdb_get_index_name(int backend, MdbTableDef *table, MdbIndex *idx)
@@ -1468,9 +1461,9 @@ fn mdb_print_indexes(
     let quote_schema_name = be.quote_schema_name.unwrap();
     let normalise_case = be.normalise_case.unwrap();
     let ns: Option<&[u8]> = dbnamespace;
-    // Re-derive via a raw pointer so this read-only view doesn't hold a borrow
-    // of `table` across the `&mut`-taking calls below (e.g. mdb_get_index_name).
-    let t = unsafe { &*(table as *const MdbTableDef) };
+    // Read-only view of the table; the `&mut`-taking calls below only borrow
+    // `mdb` (a separate parameter), so a plain shared borrow borrow-checks.
+    let t = &*table;
     let quoted_table_name = normalise_case(&quote_schema_name(ns, t.name().to_bytes()));
 
     for i in 0..t.num_idxs {

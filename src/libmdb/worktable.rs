@@ -78,12 +78,14 @@ pub fn mdb_create_temp_table(_mdb: &mut MdbHandle, name: &[u8]) -> *mut MdbTable
     entry.table_pg = 0;
     copy_cstr_bounded(&mut entry.object_name, name);
 
-    let table = mdb_alloc_tabledef(&mut entry);
+    // SAFETY: `mdb_alloc_tabledef` returns a fresh `Box::into_raw` allocation;
+    // re-own it to set the field via a safe reference, then hand the raw ptr back.
+    let mut table = unsafe { Box::from_raw(mdb_alloc_tabledef(&mut entry)) };
     // `columns` defaults to an empty `Vec` (see `MdbTableDef::default`).
-    unsafe { (*table).is_temp_table = 1; }
+    table.is_temp_table = 1;
     // `temp_table_pages` defaults to an empty `Vec` (see `MdbTableDef::default`).
 
-    table
+    Box::into_raw(table)
 }
 
 /// void mdb_temp_table_add_col(MdbTableDef *table, MdbColumn *col)

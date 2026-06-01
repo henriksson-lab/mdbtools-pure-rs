@@ -164,30 +164,34 @@ pub fn mdb_read_catalog(mdb: &mut MdbHandle, objtype: i32) -> bool {
             mdb_free_catalog(mdb);
             break 'cleanup;
         };
-        let table_raw = table_ptr.as_ptr();
+        // SAFETY: `mdb_read_table` returns a fresh `Box::into_raw` allocation;
+        // re-own it as a `Box` for safe-reference access in the body. The
+        // `table = None` clears the cleanup ownership so it isn't double-freed.
+        table = None;
+        let mut table_box = unsafe { Box::from_raw(table_ptr.as_ptr()) };
 
-        if !mdb_read_columns(&mut *mdb, unsafe { &mut *table_raw }) {
+        if !mdb_read_columns(&mut *mdb, &mut table_box) {
             let n = msysobj.name_str();
             eprintln!("Unable to read columns of table {}", n);
             mdb_free_catalog(mdb);
             break 'cleanup;
         }
 
-        let col_id = mdb_bind_column_by_name(unsafe { &mut *table_raw }, b"Id", bind_size);
-        let col_name = mdb_bind_column_by_name(unsafe { &mut *table_raw }, b"Name", bind_size);
-        let col_type = mdb_bind_column_by_name(unsafe { &mut *table_raw }, b"Type", bind_size);
-        let col_flags = mdb_bind_column_by_name(unsafe { &mut *table_raw }, b"Flags", bind_size);
+        let col_id = mdb_bind_column_by_name(&mut table_box, b"Id", bind_size);
+        let col_name = mdb_bind_column_by_name(&mut table_box, b"Name", bind_size);
+        let col_type = mdb_bind_column_by_name(&mut table_box, b"Type", bind_size);
+        let col_flags = mdb_bind_column_by_name(&mut table_box, b"Flags", bind_size);
         if col_id == -1 || col_name == -1 || col_type == -1 || col_flags == -1 {
             let n = msysobj.name_str();
             eprintln!(
                 "Unable to bind columns from table {} ({} columns found)",
                 n,
-                unsafe { (*table_raw).num_cols }
+                table_box.num_cols
             );
             mdb_free_catalog(mdb);
             break 'cleanup;
         }
-        let i = mdb_bind_column_by_name(unsafe { &mut *table_raw }, b"LvProp", bind_size);
+        let i = mdb_bind_column_by_name(&mut table_box, b"LvProp", bind_size);
         if i == -1 {
             let n = msysobj.name_str();
             eprintln!("Unable to bind column LvProp from table {}", n);
@@ -203,10 +207,10 @@ pub fn mdb_read_catalog(mdb: &mut MdbHandle, objtype: i32) -> bool {
         let col_flags_i = (col_flags - 1) as usize;
         let col_props_i = (i - 1) as usize;
 
-        mdb_rewind_table(unsafe { &mut *table_raw });
+        mdb_rewind_table(&mut table_box);
 
-        while mdb_fetch_row(&mut *mdb, unsafe { &mut *table_raw }) != 0 {
-            let cols = unsafe { &(*table_raw).columns };
+        while mdb_fetch_row(&mut *mdb, &mut table_box) != 0 {
+            let cols = &table_box.columns;
             let col_type_p = mdb_column_ref(cols, col_type_i);
             let type_ = c_atoi_bytes(nul_terminated_bytes(mdb_col_bound_value(col_type_p)));
             if objtype == MDB_ANY || type_ == objtype {
@@ -214,7 +218,7 @@ pub fn mdb_read_catalog(mdb: &mut MdbHandle, objtype: i32) -> bool {
                 //	(atol(obj_id) & 0x00FFFFFF), type, type, obj_name);
                 let mut entry_val = MdbCatalogEntry::default();
                 {
-                    let cols = unsafe { &(*table_raw).columns };
+                    let cols = &table_box.columns;
                     let col_name_p = mdb_column_ref(cols, col_name_i);
                     let col_id_p = mdb_column_ref(cols, col_id_i);
                     let col_flags_p = mdb_column_ref(cols, col_flags_i);
@@ -236,8 +240,8 @@ pub fn mdb_read_catalog(mdb: &mut MdbHandle, objtype: i32) -> bool {
                     m.catalog.push(entry_val);
                     m.catalog.last_mut().unwrap() as *mut MdbCatalogEntry
                 };
-                if mdb_col_bound_len(mdb_column_ref(unsafe { &(*table_raw).columns }, col_props_i)) != 0 {
-                    let col_props = unsafe { &mut (&mut (*table_raw).columns)[col_props_i] };
+                if mdb_col_bound_len(mdb_column_ref(&table_box.columns, col_props_i)) != 0 {
+                    let col_props = &mut table_box.columns[col_props_i];
                     let kkd = mdb_ole_read_full(&mut *mdb, col_props);
                     if !kkd.is_empty() {
                         unsafe { (*entry).props = mdb_kkd_to_props(&mut *mdb, &kkd); }
@@ -247,10 +251,11 @@ pub fn mdb_read_catalog(mdb: &mut MdbHandle, objtype: i32) -> bool {
         }
         //mdb_dump_catalog(mdb, MDB_TABLE);
 
+        // `table_box` drops here, freeing the table def (Vec fields drop with it).
         break 'cleanup;
     }
 
-    // cleanup:
+    // cleanup: only reached when `table` allocation was never re-owned as a Box.
     if let Some(table) = table {
         unsafe { mdb_free_tabledef(table.as_ptr()); }
     }
