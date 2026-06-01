@@ -102,7 +102,13 @@ impl OutputColumn {
 ///    the current row's value.
 pub(super) struct RawBuffer {
     data: Box<[u8]>,
-    /// When `Some`, this buffer aliases a bound column's owned storage.
+    /// When `Some`, this buffer aliases a bound column's owned per-fetch
+    /// storage. KEEP: the bind model captures the column at bind time to read
+    /// its `bound_value` buffer on each subsequent fetch; the alias holds no
+    /// table reference, so it cannot be reduced to a column index without
+    /// threading the owning table through every read/write accessor
+    /// (`as_bytes`/`as_mut_bytes`/`bound_len`/`set_value`) and all their tools
+    /// callers — major churn for no ownership change.
     col: Option<std::ptr::NonNull<MdbColumn>>,
 }
 

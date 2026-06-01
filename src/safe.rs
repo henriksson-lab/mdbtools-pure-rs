@@ -990,9 +990,9 @@ impl Sql {
         let q = CString::new(sql_text).map_err(|_| {
             io::Error::new(io::ErrorKind::InvalidInput, "SQL text contains NUL byte")
         })?;
-        let res = unsafe { mdb_sql_run_query(&mut *self.raw_ptr(), q.to_bytes()) };
-        if res.is_none() {
-            return Err(io::Error::other("mdb_sql_run_query returned NULL"));
+        let ok = unsafe { mdb_sql_run_query(&mut *self.raw_ptr(), q.to_bytes()) };
+        if !ok {
+            return Err(io::Error::other("mdb_sql_run_query failed"));
         }
         // After a successful query, sql.cur_table is the result-set table
         // and sql.columns + sql.bound_values describe the bound output

@@ -250,7 +250,7 @@ fn test_sql_list_tables() {
         let q = CString::new("list tables").unwrap();
         let res = mdb_sql_run_query(&mut *sql, q.to_bytes());
         assert!(
-            res.is_some(),
+            res,
             "list tables failed: {}",
             String::from_utf8_lossy(mdb_sql_last_error(&mut *sql)).into_owned()
         );
@@ -301,7 +301,7 @@ fn test_sql_describe_table() {
         let q = CString::new("describe table Customers").unwrap();
         let res = mdb_sql_run_query(&mut *sql, q.to_bytes());
         assert!(
-            res.is_some(),
+            res,
             "describe table failed: {}",
             String::from_utf8_lossy(mdb_sql_last_error(&mut *sql)).into_owned()
         );

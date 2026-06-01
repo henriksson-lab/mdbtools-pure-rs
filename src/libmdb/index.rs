@@ -582,6 +582,11 @@ pub fn mdb_index_page_init(mdb: &MdbHandle, ipg: &mut MdbIndexPage) {
  * pages at the end of the chain have been peeled off before the call.
  */
 /// MdbIndexPage *mdb_find_next_leaf(MdbHandle *mdb, MdbIndex *idx, MdbIndexChain *chain)
+// KEEP: returns an alias into `chain.pages`, but callers mutate `*ipg` through
+// this alias while concurrently passing `&mut chain` to the recursive
+// traversal helpers (mutate-through-alias while the chain is borrowed). An
+// index-into-pages conversion would require restructuring every borrow in the
+// find/unwind loops, so the raw alias is kept.
 pub fn mdb_find_next_leaf(
     mdb: &mut MdbHandle,
     idx: &mut MdbIndex,
@@ -634,6 +639,9 @@ pub fn mdb_find_next_leaf(
 }
 
 /// static MdbIndexPage *mdb_chain_add_page(MdbHandle *mdb, MdbIndexChain *chain, u32 pg)
+// KEEP: alias into `chain.pages[cur_depth-1]`; the returned page is mutated
+// through this alias by callers while the chain stays borrowed in the
+// traversal loop (see mdb_find_next_leaf rationale).
 fn mdb_chain_add_page(
     mdb: &mut MdbHandle,
     chain: &mut MdbIndexChain,
@@ -656,6 +664,10 @@ fn mdb_chain_add_page(
  * initializes it by reading idx->first_pg (the root page)
  */
 /// static MdbIndexPage *mdb_index_read_bottom_pg(MdbHandle *mdb, MdbIndex *idx, MdbIndexChain *chain)
+// KEEP: alias into `chain.pages[cur_depth-1]`; callers (mdb_index_find_next /
+// mdb_index_find_row) hold this `*mut` live across subsequent `&mut chain`
+// calls (mdb_index_find_next_on_page, mdb_index_unwind), so it can't become a
+// re-resolved index without restructuring those loops.
 fn mdb_index_read_bottom_pg(
     mdb: &mut MdbHandle,
     idx: &mut MdbIndex,
@@ -690,6 +702,9 @@ fn mdb_index_read_bottom_pg(
  * unwind the stack and search for new leaf node
  */
 /// MdbIndexPage *mdb_index_unwind(MdbHandle *mdb, MdbIndex *idx, MdbIndexChain *chain)
+// KEEP: forwards the alias returned by mdb_find_next_leaf into `chain.pages`;
+// callers reassign their live `ipg` from it while the chain is still borrowed
+// (see mdb_find_next_leaf rationale).
 pub fn mdb_index_unwind(
     mdb: &mut MdbHandle,
     idx: &mut MdbIndex,

@@ -123,6 +123,9 @@ pub struct MdbSQL {
     pub num_tables: u32,
     pub tables: Vec<MdbSQLTable>,
     pub cur_table: Option<Box<MdbTableDef>>,
+    /// Non-owning alias to the current `sarg_stack` root (the most recently
+    /// pushed node). KEEP: it is a genuine intra-struct alias into the
+    /// owned `sarg_stack`, not an owner — the stack frees the nodes.
     pub sarg_tree: Option<NonNull<MdbSargNode>>,
     /// Pending sarg nodes during parse, owned end-to-end (was
     /// `Vec<*mut MdbSargNode>` paired with `Box::into_raw`/`from_raw`). The
@@ -141,7 +144,11 @@ pub struct MdbSQL {
     /// (each column buffer is read NUL-terminated, exactly as the C-string
     /// aliases were).
     pub bound_values: Vec<usize>,
-    pub kludge_ttable_pg: Option<NonNull<u8>>,
+    /// C: `void *kludge_ttable_pg`. Dead in this port (only ever initialised to
+    /// `None`; never read or written elsewhere), so the raw pointer is replaced
+    /// with a pointer-free page-number placeholder rather than kept as a
+    /// `NonNull`.
+    pub kludge_ttable_pg: Option<u32>,
     pub max_rows: i64,
     pub error_msg: [u8; 1024],
     pub limit: i32,
@@ -154,8 +161,11 @@ pub struct MdbSQLColumn {
     pub name: Vec<u8>,
     pub disp_size: i32,
     /// if Some then cp parameter to here (caller-supplied result-binding target)
+    /// KEEP: genuinely external FFI buffer — the application's own ODBC result
+    /// buffer, owned outside this library; not convertible to an index/Box.
     pub bind_addr: Option<NonNull<c_void>>,
     pub bind_type: i32,
+    /// KEEP: caller-supplied ODBC result-length target (external FFI buffer).
     pub bind_len: Option<NonNull<i32>>,
     pub bind_max: i32,
 }
@@ -274,11 +284,18 @@ pub fn mdb_sql_init() -> *mut MdbSQL {
     Box::into_raw(boxed)
 }
 
-/// Parse and run a SQL query, returning the SQL handle on success.
+/// Parse and run a SQL query.
+///
+/// Returns `true` on success and `false` on error (was
+/// `Option<NonNull<MdbSQL>>`: the `NonNull` was redundant — it only re-handed
+/// the caller the `sql` it already owns, and every caller merely tested
+/// `is_some()`/`is_none()` for success). The success/failure semantics are
+/// preserved exactly: `false` where the C contract returned `NULL`, `true`
+/// where it returned the handle.
 pub fn mdb_sql_run_query(
     sql: &mut MdbSQL,
     querystr: &[u8],
-) -> Option<NonNull<MdbSQL>> {
+) -> bool {
     sql.error_msg[0] = 0;
 
     if parse_sql(sql, querystr) != 0 {
@@ -290,7 +307,7 @@ pub fn mdb_sql_run_query(
             ),
         );
         mdb_sql_reset(sql);
-        return None;
+        return false;
     }
 
     if sql.cur_table.is_none() {
@@ -303,7 +320,7 @@ pub fn mdb_sql_run_query(
                 String::from_utf8_lossy(querystr)
             ),
         );
-        return None;
+        return false;
     }
 
     if mdb_sql_bind_all(sql) == -1 {
@@ -314,10 +331,10 @@ pub fn mdb_sql_run_query(
                 String::from_utf8_lossy(querystr)
             ),
         );
-        return None;
+        return false;
     }
 
-    Some(NonNull::from(sql))
+    true
 }
 
 /// void mdb_sql_set_maxrow(MdbSQL *sql, int maxrow)
@@ -384,8 +401,12 @@ pub fn mdb_sql_close(sql: &mut MdbSQL) {
 
 /// Open a database for a SQL session.
 ///
-/// Returns a non-owning `NonNull` alias to the opened handle (now owned by
-/// `sql.mdb` as a `Box`), or `None` on failure.
+/// Returns a non-owning `NonNull` alias to the opened handle (still owned by
+/// `sql.mdb` as a `Box`), or `None` on failure. KEPT as `Option<NonNull<..>>`
+/// rather than collapsed to `bool` because at least one caller dereferences
+/// the returned handle to configure it (e.g. `odbc::do_connect` calls
+/// `mdb_set_date_fmt`/`mdb_set_shortdate_fmt` on it); it is a transient,
+/// borrow-lifetime alias into `sql.mdb`, not a new owner.
 pub fn mdb_sql_open(sql: &mut MdbSQL, db_name: &[u8]) -> Option<NonNull<MdbHandle>> {
     // SAFETY: libmdb file open; the returned `NonNull` points at a freshly
     // heap-allocated handle (via `Box::into_raw` inside `mdb_open`), which we
@@ -440,13 +461,13 @@ fn mdb_sql_pop_node_owned(sql: &mut MdbSQL) -> Option<Box<MdbSargNode>> {
     }
 }
 
-/// Pop the oldest pending sarg node from the parser stack.
+/// Pop the oldest pending sarg node from the parser stack, returning ownership.
 ///
-/// Public API (used by tests): returns a `NonNull` alias. Ownership of the
-/// popped box is handed to the raw pointer via `Box::into_raw`, matching the
-/// historical contract where the caller received a bare pointer.
-pub fn mdb_sql_pop_node(sql: &mut MdbSQL) -> Option<NonNull<MdbSargNode>> {
-    mdb_sql_pop_node_owned(sql).map(|node| NonNull::from(Box::leak(node)))
+/// Public API (used by tests): returns the owned `Box` directly (was a
+/// `NonNull` produced via `Box::leak`, which leaked the node). The caller now
+/// owns the popped node and it is freed when the box drops.
+pub fn mdb_sql_pop_node(sql: &mut MdbSQL) -> Option<Box<MdbSargNode>> {
+    mdb_sql_pop_node_owned(sql)
 }
 
 /// void mdb_sql_add_not(MdbSQL *sql)

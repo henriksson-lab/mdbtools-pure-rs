@@ -215,9 +215,8 @@ fn test_get_catalogentry_by_name() {
         assert!(mdb_read_catalog(&mut *(mdb), MDB_TABLE));
 
         let cust = CString::new("Customers").unwrap();
-        let entry = mdb_get_catalogentry_by_name(&mut *(mdb), cust.as_bytes())
-            .expect("Customers not found by name")
-            .as_ptr();
+        let idx = mdb_get_catalogentry_by_name(&mut *(mdb), cust.as_bytes()).expect("Customers not found by name");
+        let entry = mdb_catalog_entry(&(*mdb).catalog, idx);
         assert_eq!(
             (*entry).name_str(),
             "Customers",
@@ -232,7 +231,7 @@ fn test_get_catalogentry_by_name() {
         // case-insensitive lookup (g_ascii_strcasecmp).
         let lower = CString::new("customers").unwrap();
         let entry_lc = mdb_get_catalogentry_by_name(&mut *(mdb), lower.as_bytes());
-        let entry_lc = entry_lc.expect("case-insensitive lookup failed").as_ptr();
+        let entry_lc = mdb_catalog_entry(&(*mdb).catalog, entry_lc.expect("case-insensitive lookup failed"));
         assert_eq!(
             entry_lc, entry,
             "case-insensitive lookup returned a different entry"

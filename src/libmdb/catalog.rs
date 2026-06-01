@@ -258,16 +258,14 @@ pub fn mdb_read_catalog(mdb: &mut MdbHandle, objtype: i32) -> bool {
     true
 }
 
-/// Find a catalog entry by name.
-pub fn mdb_get_catalogentry_by_name(
-    mdb: &mut MdbHandle,
-    name: &[u8],
-) -> Option<NonNull<MdbCatalogEntry>> {
+/// Find a catalog entry by name. Returns the 0-based index into `mdb.catalog`
+/// (resolve via `mdb_catalog_entry_ref(&mdb.catalog, idx)`), or `None`.
+pub fn mdb_get_catalogentry_by_name(mdb: &mut MdbHandle, name: &[u8]) -> Option<usize> {
     let mdb_ref = &*mdb;
     for i in 0..mdb_ref.num_catalog {
         let entry = mdb_catalog_entry_ref(&mdb_ref.catalog, i as usize);
         if ascii_str_eq_ignore_case(entry.name().to_bytes(), name) {
-            return NonNull::new(entry as *const MdbCatalogEntry as *mut MdbCatalogEntry);
+            return Some(i as usize);
         }
     }
     None

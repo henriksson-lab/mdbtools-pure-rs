@@ -50,7 +50,7 @@ unsafe fn run_query(sql: *mut MdbSQL, query: &str) -> (Vec<String>, Vec<Vec<Stri
     let q = CString::new(query).unwrap();
     let res = mdb_sql_run_query(&mut *sql, q.to_bytes());
     assert!(
-        res.is_some(),
+        res,
         "query failed: `{query}` err=`{}`",
         String::from_utf8_lossy(mdb_sql_last_error(&mut *sql)).into_owned()
     );
@@ -84,7 +84,7 @@ unsafe fn assert_query_fails(sql: *mut MdbSQL, query: &str) {
     let q = CString::new(query).unwrap();
     let res = mdb_sql_run_query(&mut *sql, q.to_bytes());
     assert!(
-        res.is_none(),
+        !res,
         "query should have failed but did not: `{query}`"
     );
     assert_ne!(
@@ -635,7 +635,7 @@ fn test_malformed_queries_fail() {
         // unknown column should fail at mdb_sql_select
         let q = CString::new("select NoSuchColumn from Customers").unwrap();
         let res = mdb_sql_run_query(&mut *sql, q.to_bytes());
-        assert!(res.is_none(), "selecting a nonexistent column should fail");
+        assert!(!res, "selecting a nonexistent column should fail");
         assert_ne!(mdb_sql_has_error(&*sql), 0);
         mdb_sql_reset(&mut *sql);
         mdb_sql_exit(sql);

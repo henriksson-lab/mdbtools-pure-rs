@@ -1567,16 +1567,21 @@ fn mdb_get_relationships(
     dbnamespace: Option<&[u8]>,
     tablename: Option<&[u8]>,
 ) -> Option<Vec<u8>> {
-    // Raw pointer to the bound-column links so the `colval` closure does not
-    // hold a borrow of `*mdb` across the surrounding mutations.
-    let bound: *const [Option<NonNull<MdbColumn>>; 5] = &mdb.relationships_cols;
+    // Raw pointer to `mdb` so the `colval` closure can resolve the bound-column
+    // indices against the relationships table without holding a borrow of
+    // `*mdb` across the surrounding mutations.
+    let mdb_ptr: *const MdbHandle = mdb;
     // NUL-terminated value of bound column `i` for the current row. An absent
-    // slot (`None`) yields a null pointer, matching the old behaviour.
+    // slot (`None`) yields a null pointer, matching the old behaviour. The
+    // index is resolved against the relationships table's columns at use time.
     let colval = |i: usize| -> *const c_char {
         unsafe {
-            match (*bound)[i] {
+            match (*mdb_ptr).relationships_cols[i] {
                 None => ptr::null(),
-                Some(c) => mdb_col_bound_ptr(c.as_ref()),
+                Some(idx) => match (*mdb_ptr).relationships_table.as_deref() {
+                    None => ptr::null(),
+                    Some(rt) => mdb_col_bound_ptr(mdb_column_ref(&rt.columns, idx)),
+                },
             }
         }
     };
@@ -1630,10 +1635,9 @@ fn mdb_get_relationships(
             mdb.relationships_cols[i] = if n < 1 {
                 None
             } else {
-                // Store a stable alias into the relationships table's columns
-                // (later read via `colval` after each fetch). Built from a safe
-                // shared ref rather than a raw `mdb_column` element pointer.
-                Some(NonNull::from(mdb_column_ref(unsafe { &(*rt).columns }, (n - 1) as usize)))
+                // Store the 0-based column index into the relationships table's
+                // columns (resolved via `colval` after each fetch).
+                Some((n - 1) as usize)
             };
         }
         mdb_rewind_table(unsafe { &mut *rt });

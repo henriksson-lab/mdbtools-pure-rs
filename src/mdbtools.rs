@@ -277,10 +277,10 @@ pub struct MdbHandle {
     /// Owned (was a leaked `*mut MdbTableDef`); dropping frees it.
     pub relationships_table: Option<Box<MdbTableDef>>,
     /// The 5 bound columns of MSysRelationships, iterated by
-    /// `mdb_get_relationships`. Each column owns its output buffer (read via
-    /// `mdb_col_bound_*`); these are just non-owning links into the table, and
-    /// a slot is `None` when the corresponding column is absent.
-    pub relationships_cols: [Option<std::ptr::NonNull<MdbColumn>>; 5],
+    /// `mdb_get_relationships`. Stored as 0-based indices into
+    /// `relationships_table`'s `columns` Vec (resolved at use time); a slot is
+    /// `None` when the corresponding column is absent.
+    pub relationships_cols: [Option<usize>; 5],
     pub stats: Option<MdbStatistics>,
     /// Registered SQL backends by name. Owned `Box<MdbBackend>` values (RAII).
     pub backends: HashMap<Vec<u8>, Box<MdbBackend>>,
@@ -734,8 +734,10 @@ pub struct MdbTableDef {
     pub freemap_sz: usize,
     pub free_usage_map: Vec<u8>,
     /* query planner */
-    /// Non-owning alias of the active sarg tree (owned by the driving
-    /// [`MdbSQL`] or a caller stack frame); `None` when no sargs apply.
+    // KEEP: transient non-owning alias of the active sarg tree, owned by the
+    // driving [`MdbSQL`] / caller stack frame. It is a cross-struct alias into
+    // memory not reachable from this struct, so it can be neither a safe
+    // reference (no lifetime to tie it to) nor an index. `None` when no sargs apply.
     pub sarg_tree: Option<std::ptr::NonNull<MdbSargNode>>,
     pub strategy: MdbStrategy,
     /// Index used by an index scan: an index into [`indices`](Self::indices)

@@ -4,7 +4,6 @@ use crate::libmdb::fakeglib::*;
 use crate::mdbtools::*;
 use std::collections::HashMap;
 use std::os::raw::c_char;
-use std::ptr::NonNull;
 
 // ------------------------------------------------------------------
 // Local helpers: small byte-loops standing in for the libc string functions
@@ -161,39 +160,34 @@ pub unsafe fn FreeConnectParams(params: *mut ConnectParams) {
 
 /// c_char* GetConnectParam (ConnectParams* params, const c_char* paramName);
 ///
-/// Returns a pointer into a thread-local scratch buffer, or `None` if the
-/// parameter was not found (the original returned NULL for "not found").
+/// Returns the looked-up parameter value bytes (no trailing NUL), or `None` if
+/// the parameter was not found (the original returned NULL for "not found").
+/// The C original returned a pointer into a thread-local scratch buffer; in
+/// Rust we return an owned `Vec<u8>` of the value instead.
 pub unsafe fn GetConnectParam(
     params: *mut ConnectParams,
     paramName: *const c_char,
-) -> Option<NonNull<c_char>> {
+) -> Option<Vec<u8>> {
     /* use old servername */
-    /* static TLS char tmp[FILENAME_MAX]; */
-    thread_local! {
-        static TMP: std::cell::UnsafeCell<[u8; FILENAME_MAX]> =
-            const { std::cell::UnsafeCell::new([0; FILENAME_MAX]) };
-    }
-
-    TMP.with(|cell| {
-        let tmp = (*cell).get() as *mut u8;
-        *tmp = b'\0';
-        let dsn_str = (*params)
-            .dsnName
-            .as_ref()
-            .map_or(std::ptr::null(), |c| c.as_ptr());
-        if SQLGetPrivateProfileString(
-            dsn_str,
-            paramName,
-            c"".as_ptr(),
-            tmp.cast::<c_char>(),
-            FILENAME_MAX as i32,
-            c"odbc.ini".as_ptr(),
-        ) > 0
-        {
-            return NonNull::new(tmp.cast::<c_char>());
-        }
+    let mut tmp = [0u8; FILENAME_MAX];
+    let dsn_str = (*params)
+        .dsnName
+        .as_ref()
+        .map_or(std::ptr::null(), |c| c.as_ptr());
+    let n = SQLGetPrivateProfileString(
+        dsn_str,
+        paramName,
+        c"".as_ptr(),
+        tmp.as_mut_ptr().cast::<c_char>(),
+        FILENAME_MAX as i32,
+        c"odbc.ini".as_ptr(),
+    );
+    if n > 0 {
+        // `n` is the number of value bytes written (excluding the NUL terminator).
+        Some(tmp[..n as usize].to_vec())
+    } else {
         None
-    })
+    }
 }
 
 /// void SetConnectString (ConnectParams* params, const c_char* connectString);
@@ -285,22 +279,23 @@ pub unsafe fn DumpParams(params: *mut ConnectParams) {
 
 /// c_char* ExtractDSN (ConnectParams* params, const c_char* connectString);
 ///
-/// Return the value of the DSN from the conneciton string
+/// Return the value of the DSN from the connection string (value bytes, no
+/// trailing NUL), or `None` if absent. The C original returned a pointer to the
+/// `params->dsnName` GString; here we still store the value into `dsnName` and
+/// return an owned `Vec<u8>` of the same bytes.
 pub unsafe fn ExtractDSN(
     params: *mut ConnectParams,
     connectString: *const c_char,
-) -> Option<NonNull<c_char>> {
+) -> Option<Vec<u8>> {
     if params.is_null() {
         return None;
     }
     let Some(first) = extract_param(c_str_bytes(connectString), b"DSN") else {
         return None;
     };
+    let bytes = first.as_bytes().to_vec();
     (*params).dsnName = Some(first);
-    (*params)
-        .dsnName
-        .as_ref()
-        .and_then(|c| NonNull::new(c.as_ptr() as *mut c_char))
+    Some(bytes)
 }
 
 /// Shared core of ExtractDSN/ExtractDBQ: locate `key` case-insensitively in
@@ -328,21 +323,23 @@ fn first_component(bytes: &[u8]) -> std::ffi::CString {
 }
 
 /// c_char* ExtractDBQ (ConnectParams* params, const c_char* connectString);
+///
+/// Returns the DBQ value bytes (no trailing NUL), or `None` if absent; the value
+/// is also stored into `params->dsnName` as in the C original (which returned a
+/// pointer into that GString).
 pub unsafe fn ExtractDBQ(
     params: *mut ConnectParams,
     connectString: *const c_char,
-) -> Option<NonNull<c_char>> {
+) -> Option<Vec<u8>> {
     if params.is_null() {
         return None;
     }
     let Some(first) = extract_param(c_str_bytes(connectString), b"DBQ") else {
         return None;
     };
+    let bytes = first.as_bytes().to_vec();
     (*params).dsnName = Some(first);
-    (*params)
-        .dsnName
-        .as_ref()
-        .and_then(|c| NonNull::new(c.as_ptr() as *mut c_char))
+    Some(bytes)
 }
 
 /// strcasestr() helper - byte offset of the first case-insensitive occurrence

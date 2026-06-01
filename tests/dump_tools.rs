@@ -240,9 +240,8 @@ fn test_table_dump_customers() {
         // Populate the catalog and locate the Customers entry.
         let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
         let name = CString::new("Customers").unwrap();
-        let entry = mdb_get_catalogentry_by_name(&mut *(mdb), name.as_bytes())
-            .expect("Customers catalog entry not found")
-            .as_ptr();
+        let idx = mdb_get_catalogentry_by_name(&mut *(mdb), name.as_bytes()).expect("Customers catalog entry not found");
+        let entry = mdb_catalog_entry(&(*mdb).catalog, idx);
 
         let out = capture_dump("tbl_cust", |w| mdb_table_dump(&mut *(mdb), &mut *(entry), w));
         eprintln!("--- mdb_table_dump(Customers) ---\n{out}");

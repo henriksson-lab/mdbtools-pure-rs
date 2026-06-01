@@ -30,7 +30,7 @@ unsafe fn run_query(sql: *mut MdbSQL, query: &str) -> (Vec<String>, Vec<Vec<Stri
     let q = CString::new(query).unwrap();
     let res = mdb_sql_run_query(&mut *sql, q.to_bytes());
     assert!(
-        res.is_some(),
+        res,
         "query failed: `{query}` err=`{}`",
         String::from_utf8_lossy(mdb_sql_last_error(&mut *sql)).into_owned()
     );
@@ -146,7 +146,7 @@ fn test_sql_parse_error_is_reported() {
 
         let q = CString::new("this is not valid sql").unwrap();
         let res = mdb_sql_run_query(&mut *sql, q.to_bytes());
-        assert!(res.is_none(), "invalid SQL should fail");
+        assert!(!res, "invalid SQL should fail");
         assert_ne!(mdb_sql_has_error(&*sql), 0, "error flag should be set");
         eprintln!("parse error msg: {}", String::from_utf8_lossy(mdb_sql_last_error(&mut *sql)).into_owned());
 

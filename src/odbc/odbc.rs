@@ -615,10 +615,10 @@ pub unsafe fn SQLDriverConnect(
             );
             return SQL_ERROR;
         };
-        return do_connect(hdbc, c_str_bytes(database.as_ptr()));
+        return do_connect(hdbc, &database);
     }
     if let Some(database) = ExtractDBQ(params, szConnStrIn as *const c_char) {
-        return do_connect(hdbc, c_str_bytes(database.as_ptr()));
+        return do_connect(hdbc, &database);
     }
     let s = String::from_utf8_lossy(c_str_bytes(szConnStrIn as *const c_char));
     log_handle_error(
@@ -1069,7 +1069,7 @@ pub unsafe fn SQLConnect(
         return SQL_ERROR;
     };
 
-    do_connect(hdbc, c_str_bytes(database.as_ptr()))
+    do_connect(hdbc, &database)
 }
 
 /// SQLRETURN SQL_API SQLDescribeCol(SQLHSTMT hstmt, SQLUSMALLINT icol, SQLCHAR *szColName, SQLSMALLINT cbColNameMax, SQLSMALLINT *pcbColName, SQLSMALLINT *pfSqlType, SQLULEN *pcbColDef, SQLSMALLINT *pibScale, SQLSMALLINT *pfNullable);
@@ -1283,8 +1283,10 @@ pub unsafe fn SQLError(
 
     TRACE!("SQLError");
     //if(pfNativeError)fprintf(stderr,"NativeError %05d\n", *pfNativeError);
-    // `src`/`state` point into whichever supplied handle's lastError/sqlState
-    // buffer; `None` means no handle of that kind was passed.
+    // FFI: `src`/`state` are raw aliases into the chosen SQLHANDLE's
+    // (`_hstmt`/`_hdbc`/`_henv`) lastError/sqlState buffer, used as NUL-terminated
+    // C strings (read via r_snprintf_s and written back via r_strcpy). `None`
+    // means no handle of that kind was passed. KEEP: handle-derived pointers.
     let mut src: Option<NonNull<c_char>> = None;
     let mut state: Option<NonNull<c_char>> = None;
     if !hstmt.is_null() {
@@ -2285,8 +2287,9 @@ unsafe fn get_data_to_c_char(
         r_strcpy((*stmt).sqlState.as_mut_ptr(), c"HY090".as_ptr()); // Invalid string or buffer length
         return SQL_ERROR;
     }
-    // `None` outside the SQL_C_WCHAR branch; `Some` selects the wide copy path.
-    let mut wstr: Option<NonNull<SQLWCHAR>> = None;
+    // `false` outside the SQL_C_WCHAR branch; `true` selects the wide copy path
+    // (reading from the locally-owned `wstr_buf`).
+    let mut is_wide = false;
     // Core value-formatters now return owned bytes; build a Rust-owned,
     // NUL-terminated buffer for the C-shaped ODBC code below.
     let v: Vec<u8> = if (*col).col_type == MDB_NUMERIC {
@@ -2315,14 +2318,14 @@ unsafe fn get_data_to_c_char(
     let str_: *mut c_char = str_buf.as_mut_ptr() as *mut c_char;
     let mut len: usize = cstr_len(str_);
     let mut charsize: usize = 1;
-    // Owned wide buffer backing `wstr` (only used in the SQL_C_WCHAR branch);
-    // declared here so it outlives all uses of `wstr`.
+    // Owned wide buffer (only populated/read in the SQL_C_WCHAR branch); declared
+    // here so it outlives all uses guarded by `is_wide`.
     let mut wstr_buf: Vec<SQLWCHAR> = Vec::new();
     if fCType == SQL_C_WCHAR {
         charsize = std::mem::size_of::<SQLWCHAR>();
         wstr_buf = vec![0 as SQLWCHAR; len + 1];
         let wstr_ptr = wstr_buf.as_mut_ptr();
-        wstr = NonNull::new(wstr_ptr);
+        is_wide = true;
         len = _mdb_odbc_ascii2unicode((*(hstmt as *mut _hstmt)).hdbc, str_, len, wstr_ptr, len + 1);
     }
 
@@ -2344,9 +2347,9 @@ unsafe fn get_data_to_c_char(
         total_characters_remaining
     };
 
-    if let Some(wstr) = wstr {
+    if is_wide {
         std::ptr::copy_nonoverlapping(
-            wstr.as_ptr().add((*stmt).pos as usize) as *const u8,
+            wstr_buf.as_ptr().add((*stmt).pos as usize) as *const u8,
             rgbValue as *mut u8,
             characters_to_read_this_part as usize * std::mem::size_of::<SQLWCHAR>(),
         );
@@ -2360,9 +2363,10 @@ unsafe fn get_data_to_c_char(
         *(rgbValue as *mut SQLCHAR).add(characters_to_read_this_part as usize) = b'\0';
     }
 
-    // `str_buf` / `wstr_buf` own the buffers; the raw `str_`/`wstr` aliases are
-    // no longer used past this point. Explicitly drop the owners (they would
-    // otherwise drop at function exit) to mirror the original free site.
+    // `str_buf` / `wstr_buf` own the buffers; the raw `str_` alias and the
+    // `wstr_buf` reads are no longer used past this point. Explicitly drop the
+    // owners (they would otherwise drop at function exit) to mirror the original
+    // free site.
     drop(str_buf);
     drop(wstr_buf);
 

@@ -28,10 +28,10 @@ unsafe fn cstr_to_string(p: *const c_char) -> String {
     CStr::from_ptr(p).to_string_lossy().into_owned()
 }
 
-/// `ExtractDSN`/`ExtractDBQ`/`GetConnectParam` now return `Option<NonNull<..>>`
-/// (`None` == the old NULL); render lossily for the assertions below.
-unsafe fn opt_cstr_to_string(p: Option<std::ptr::NonNull<c_char>>) -> String {
-    cstr_to_string(p.map_or(std::ptr::null(), |p| p.as_ptr()))
+/// `ExtractDSN`/`ExtractDBQ`/`GetConnectParam` now return `Option<Vec<u8>>`
+/// (`None` == the old NULL; the bytes exclude the trailing NUL); render lossily.
+fn opt_cstr_to_string(p: Option<Vec<u8>>) -> String {
+    p.map_or(String::new(), |v| String::from_utf8_lossy(&v).into_owned())
 }
 
 // ---------------------------------------------------------------------------

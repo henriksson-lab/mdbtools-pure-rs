@@ -67,19 +67,13 @@ unsafe fn eval(sql: *mut MdbSQL, a: &str, op: i32, b: &str) -> i32 {
         rc, 0,
         "mdb_sql_eval_expr({a:?},{op},{b:?}) returned error rc={rc}"
     );
-    let node = mdb_sql_pop_node(&mut *sql)
-        .expect("eval_expr pushed no node")
-        .as_ptr();
-    assert!(
-        !node.is_null(),
-        "eval_expr pushed no node for ({a:?},{op},{b:?})"
-    );
+    let node = mdb_sql_pop_node(&mut *sql).expect("eval_expr pushed no node");
     assert_eq!(
-        (*node).op,
+        node.op,
         MDB_EQUAL,
         "eval_expr should push an MDB_EQUAL node"
     );
-    (*node).value.as_i32()
+    node.value.as_i32()
 }
 
 // -------------------- 1. mdb_sql_eval_expr --------------------
@@ -285,7 +279,7 @@ fn test_limit_caps_fetch() {
         // (the path that enforces LIMIT).
         let q = CString::new("select CustomerID from Customers").unwrap();
         let res = mdb_sql_run_query(&mut *sql, q.to_bytes());
-        assert!(res.is_some());
+        assert!(res);
 
         let five = CString::new("5").unwrap();
         assert_eq!(
@@ -307,7 +301,7 @@ fn test_limit_caps_fetch() {
 
         // Without a limit, the same query yields all 91 rows via the raw path.
         let res = mdb_sql_run_query(&mut *sql, q.to_bytes());
-        assert!(res.is_some());
+        assert!(res);
         let mut all = 0;
         let cur_table = (*sql).cur_table.as_deref_mut().expect("cur_table") as *mut MdbTableDef;
         let mdb = (*sql).mdb.as_deref_mut().expect("mdb") as *mut MdbHandle;
@@ -437,7 +431,7 @@ fn test_programmatic_matches_run_query() {
         let sql = open();
         let q = CString::new("select * from Customers").unwrap();
         let res = mdb_sql_run_query(&mut *sql, q.to_bytes());
-        assert!(res.is_some());
+        assert!(res);
         let mut rq = 0;
         let cur_table = (*sql).cur_table.as_deref_mut().expect("cur_table") as *mut MdbTableDef;
         let mdb = (*sql).mdb.as_deref_mut().expect("mdb") as *mut MdbHandle;
@@ -516,7 +510,7 @@ fn test_error_state_nonexistent_column() {
 
         let q = CString::new("select CustomerID from Customers").unwrap();
         let res = mdb_sql_run_query(&mut *sql, q.to_bytes());
-        assert!(res.is_some(), "valid query after error should succeed");
+        assert!(res, "valid query after error should succeed");
         assert_eq!(
             mdb_sql_has_error(&*sql),
             0,
