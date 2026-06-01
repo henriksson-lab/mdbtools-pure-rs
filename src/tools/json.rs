@@ -175,34 +175,30 @@ fn print_col<W: Write + ?Sized>(
 }
 
 pub fn run(args: Args) -> i32 {
-    unsafe {
+    {
         let drop_nonascii = args.no_unprintable;
 
         let mut db = match Db::open(&args.database) {
             Ok(db) => db,
             Err(_) => return 1,
         };
-        let mdb = db.as_raw();
 
         if let Some(fmt) = args.datetime_format.as_ref() {
-            mdb_set_date_fmt(&mut *mdb, fmt.as_bytes());
+            mdb_set_date_fmt(db.handle_mut(), fmt.as_bytes());
         }
         if let Some(fmt) = args.date_format.as_ref() {
-            mdb_set_shortdate_fmt(&mut *mdb, fmt.as_bytes());
+            mdb_set_shortdate_fmt(db.handle_mut(), fmt.as_bytes());
         }
 
-        mdb_set_bind_size(&mut *mdb, EXPORT_BIND_SIZE);
+        mdb_set_bind_size(db.handle_mut(), EXPORT_BIND_SIZE);
 
-        let Some(table_owner) = db.read_table(&args.table) else {
+        let Some(mut table_owner) = db.read_table(&args.table) else {
             eprintln!(
                 "Error: Table {} does not exist in this database.",
                 args.table
             );
             return 1;
         };
-        let table = table_owner.as_raw();
-
-        mdb_rewind_table(&mut *table);
 
         // Cache fields that are stable across the fetch loop.
         let columns: Vec<OutputColumn> = table_owner
@@ -211,8 +207,11 @@ pub fn run(args: Args) -> i32 {
             .collect();
         let num_cols = columns.len();
 
+        let (mdb, table) = table_owner.handle_and_def();
+        mdb_rewind_table(table);
+
         let mut bound = BindBuffers::new(num_cols, EXPORT_BIND_SIZE);
-        if let Err(column) = bound.bind_all(&mut *table) {
+        if let Err(column) = bound.bind_all(table) {
             eprintln!("Failed to bind column {column}");
             return 1;
         }
@@ -220,7 +219,7 @@ pub fn run(args: Args) -> i32 {
         {
             let stdout = std::io::stdout();
             let mut outfile = stdout.lock();
-            while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
+            while mdb_fetch_row(mdb, table) != 0 {
                 outfile.write_all(ROW_START).ok();
                 let mut add_delimiter = false;
                 for (i, col) in columns.iter().enumerate() {
@@ -232,7 +231,7 @@ pub fn run(args: Args) -> i32 {
                     }
 
                     if col.col_type() == MDB_OLE {
-                        let value = mdb_ole_read_full(&mut *mdb, &mut *col.raw());
+                        let value = mdb_ole_read_full(mdb, &mut table.columns[i]);
                         let length = value.len();
                         print_col(
                             &mut outfile,

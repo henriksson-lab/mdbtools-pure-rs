@@ -54,24 +54,21 @@ pub fn run(args: Args) -> i32 {
             std::process::exit(1);
         }
     };
-    let mdb_raw = db.as_raw();
-
-    if let Some(table_owner) = db.read_table(&args.table) {
-        let table_raw = table_owner.as_raw();
-        // SAFETY: `mdb_raw`/`table_raw` are the live handle/table owned by `db`
-        // and `table_owner` respectively; no other live alias exists here.
-        let mdb: &mut MdbHandle = unsafe { &mut *mdb_raw };
-        let table: &mut MdbTableDef = unsafe { &mut *table_raw };
+    if let Some(mut table_owner) = db.read_table(&args.table) {
+        let (mdb, table) = table_owner.handle_and_def();
         mdb_read_indices(mdb, table);
-        for idx in table_indices(table) {
-            // SAFETY: `idx` aliases an entry in `table.indices`; the upstream
-            // tool deliberately walks the index while reading the same table.
-            // `mdb_raw`/`idx`/`table_raw` are all live for the duration.
-            let idx_ref = unsafe { &mut *idx };
-            if idx_ref.name() == idxname.as_c_str() {
-                let mdb_ref = unsafe { &mut *mdb_raw };
-                let table_ref = unsafe { &mut *table_raw };
-                walk_index(mdb_ref, idx_ref, table_ref);
+        let num_idxs = table.indices.len();
+        for j in 0..num_idxs {
+            if mdb_index_ref(&table.indices, j).name() == idxname.as_c_str() {
+                // The index entry lives inside `table.indices`; the upstream
+                // tool deliberately walks that index while reading the same
+                // table, so `idx` and `table` genuinely alias. Take a raw
+                // pointer to the entry to satisfy the borrow checker.
+                let idx: *mut MdbIndex = &mut table.indices[j];
+                // SAFETY: `idx` points at a live entry in `table.indices`; it
+                // is not invalidated for the duration of `walk_index` (no
+                // entries are added/removed), and the aliasing is intentional.
+                walk_index(mdb, unsafe { &mut *idx }, table);
             }
         }
     } else {
@@ -80,15 +77,6 @@ pub fn run(args: Args) -> i32 {
     }
 
     0
-}
-
-fn table_indices(table: &MdbTableDef) -> std::vec::IntoIter<*mut MdbIndex> {
-    (*table)
-        .indices
-        .iter()
-        .map(|idx| idx as *const MdbIndex as *mut MdbIndex)
-        .collect::<Vec<_>>()
-        .into_iter()
 }
 
 fn table_column(table: &MdbTableDef, one_based_idx: usize) -> Option<&MdbColumn> {
@@ -208,19 +196,14 @@ pub fn walk_index(mdb: &mut MdbHandle, idx: &mut MdbIndex, table: &mut MdbTableD
     println!("root page {}", first_pg as u64);
     /* clone the handle to search the index, and use the original to read
      * the data */
-    // SAFETY: `mdb` is a live handle; `mdb_clone_handle` returns a fresh
-    // Box::into_raw'ed clone, which `Db::from_raw` takes ownership of.
-    let idx_db = Db::from_raw(mdb_clone_handle(mdb));
-    let mdbidx = idx_db.as_raw();
-    // SAFETY: `mdbidx` is the live handle owned by `idx_db`; no other alias
-    // exists, so reborrowing it mutably is sound.
-    let mdbidx: &mut MdbHandle = unsafe { &mut *mdbidx };
+    // `mdb_clone_handle` returns a fresh Box::into_raw'ed clone, which
+    // `Db::from_raw` takes ownership of (closed on drop).
+    let mut idx_db = Db::from_raw(mdb_clone_handle(mdb));
+    let mdbidx = idx_db.handle_mut();
     mdb_read_pg(mdbidx, first_pg as u64);
     //printf("page type %02x %s\n", mdbidx->pg_buf[0], page_name(mdbidx->pg_buf[0]));
-    // SAFETY: all arguments are live; `mdb_index_find_next` only reads via the
-    // supplied references.
     while {
-        mdb_index_find_next(mdbidx, idx, &table.columns, &mut chain, &mut pg, &mut row)
+        mdb_index_find_next(mdbidx, idx, &mut table.columns, &mut chain, &mut pg, &mut row)
     } != 0
     {
         // C: printf("row = %d pg = %lu\n", row, (unsigned long)pg);

@@ -359,12 +359,11 @@ fn mdb_sql_free_tables(tables: &mut Vec<MdbSQLTable>) {
 fn mdb_sql_free(sql: &mut MdbSQL) {
     /* Free MdbTableDef structures	*/
     if let Some(mut cur_table) = sql.cur_table.take() {
-        // SAFETY: libmdb teardown of the table; `mdb_free_tabledef` reclaims the
-        // box (it calls `Box::from_raw`), so we hand it `Box::into_raw`.
-        unsafe {
-            mdb_index_scan_free(&mut *cur_table);
-            mdb_free_tabledef(Box::into_raw(cur_table));
-        }
+        mdb_index_scan_free(&mut cur_table);
+        // `mdb_free_tabledef` only `.clear()`s the table's Vecs and `Box::from_raw`
+        // drops it (and never frees the raw `sarg_tree` alias) — dropping the owned
+        // box here is equivalent.
+        drop(cur_table);
     }
 
     /* Free MdbSQLColumns and MdbSQLTables */
@@ -555,19 +554,15 @@ pub fn mdb_sql_dump_node(node: &mut MdbSargNode, level: i32) {
         }
         _ => {}
     }
-    // Take raw child pointers out of the Option<Box> links so we can drop the
-    // shared `&*node` borrow before recursing with a fresh &mut.
-    let left = sarg_child_ptr(&n.left);
-    let right = sarg_child_ptr(&n.right);
-    if let Some(left) = NonNull::new(left) {
+    // The `&*node` match borrow ended above; recurse straight into the owned
+    // child boxes via safe mutable borrows.
+    if let Some(left) = node.left.as_deref_mut() {
         print!("left  ");
-        // SAFETY: `left` aliases a live child box owned by `node.left`.
-        mdb_sql_dump_node(unsafe { &mut *left.as_ptr() }, mylevel);
+        mdb_sql_dump_node(left, mylevel);
     }
-    if let Some(right) = NonNull::new(right) {
+    if let Some(right) = node.right.as_deref_mut() {
         print!("right ");
-        // SAFETY: `right` aliases a live child box owned by `node.right`.
-        mdb_sql_dump_node(unsafe { &mut *right.as_ptr() }, mylevel);
+        mdb_sql_dump_node(right, mylevel);
     }
 }
 
@@ -1053,20 +1048,17 @@ pub fn mdb_sql_listtables(sql: &mut MdbSQL) {
     let mut row_buffer: [u8; MDB_PGSIZE] = [0; MDB_PGSIZE];
     let mut tmpstr: [u8; 100] = [0; 100];
 
-    // `ttable` stays a heap-owned raw `*mut MdbTableDef` (as returned by
-    // `mdb_create_temp_table`) until it is finally stored into `sql.cur_table`
-    // as a `Box`; this avoids aliasing `sql.mdb` (also borrowed below) through
-    // `sql` while we mutate the temp table.
-    let ttable: *mut MdbTableDef = {
+    // Re-own the freshly heap-allocated temp table as a `Box` for the body, so
+    // its fields can be accessed via safe references. It is `mdb`-independent,
+    // so `&mut *ttable` and `sql.mdb` are disjoint borrows. Stored into
+    // `sql.cur_table` (a `Box`) at the end.
+    let mut ttable: Box<MdbTableDef> = {
         let mdb = sql.mdb.as_deref_mut().unwrap();
-        // SAFETY: libmdb catalog read + temp-table creation on the live handle.
-        {
-            mdb_read_catalog(mdb, MDB_TABLE);
-            mdb_create_temp_table(mdb, b"#listtables")
-        }
+        mdb_read_catalog(mdb, MDB_TABLE);
+        // SAFETY: `mdb_create_temp_table` returns a fresh `Box::into_raw` ptr we own.
+        unsafe { Box::from_raw(mdb_create_temp_table(mdb, b"#listtables")) }
     };
-    // SAFETY: `ttable` is the live temp table just created.
-    mdb_sql_add_temp_col(sql, unsafe { &mut *ttable }, 0, b"Tables", MDB_TEXT, 30, false);
+    mdb_sql_add_temp_col(sql, &mut ttable, 0, b"Tables", MDB_TEXT, 30, false);
 
     let num_catalog = sql.mdb.as_deref().unwrap().num_catalog;
     /* add all user tables in catalog to list */
@@ -1081,20 +1073,11 @@ pub fn mdb_sql_listtables(sql: &mut MdbSQL) {
         let name = entry.name_bytes().to_vec();
         let tmpsiz = mdb_ascii2unicode(mdb, &name, &mut tmpstr);
         mdb_fill_temp_field(&mut fields[0], &tmpstr, tmpsiz, false, false, 0, 0);
-        // SAFETY: `ttable` is the live temp table; `mdb` is the live handle.
-        unsafe {
-            let row_size = mdb_pack_row(mdb, &mut *ttable, &mut row_buffer, 1, &fields);
-            mdb_add_row_to_pg(
-                mdb,
-                &mut *ttable,
-                &row_buffer[..row_size as usize],
-                row_size,
-            );
-            (*ttable).num_rows += 1;
-        }
+        let row_size = mdb_pack_row(mdb, &mut ttable, &mut row_buffer, 1, &fields);
+        mdb_add_row_to_pg(mdb, &mut ttable, &row_buffer[..row_size as usize], row_size);
+        ttable.num_rows += 1;
     }
-    // SAFETY: reclaim the heap temp table created above as an owned box.
-    sql.cur_table = Some(unsafe { Box::from_raw(ttable) });
+    sql.cur_table = Some(ttable);
 }
 
 /// int mdb_sql_add_temp_col(MdbSQL *sql, MdbTableDef *ttable, int col_num, char *name, int col_type, int col_size, int is_fixed)
@@ -1136,14 +1119,17 @@ pub fn mdb_sql_describe_table(sql: &mut MdbSQL) {
     let tab_name: Vec<u8> = sql.tables[0].name_bytes().to_vec();
     let tab_name_string = bytes_lossy(&tab_name);
 
-    // `table` and `ttable` are heap-owned raw `*mut MdbTableDef`; they are not
-    // borrowed from `sql`, so accessing `sql.mdb` in tight scopes does not alias
-    // them.
-    let table: *mut MdbTableDef = {
+    // Re-own the read table as a `Box` for the body, so its fields/columns are
+    // reached via safe references. It is `mdb`-independent, so `&mut *table` and
+    // `sql.mdb` are disjoint borrows. The original intentionally never frees
+    // `table`, so on the success path it is `Box::leak`ed at the end; on the
+    // read-columns error path the `Box` is dropped (equivalent to
+    // `mdb_free_tabledef`, which only `.clear()`s the table's Vecs).
+    let mut table: Box<MdbTableDef> = {
         let mdb = sql.mdb.as_deref_mut().unwrap();
-        // SAFETY: libmdb table lookup on the live handle.
-        match { mdb_read_table_by_name(mdb, &tab_name, MDB_TABLE) } {
-            Some(t) => t.as_ptr(),
+        match mdb_read_table_by_name(mdb, &tab_name, MDB_TABLE) {
+            // SAFETY: fresh heap allocation from `mdb_read_table_by_name`.
+            Some(t) => unsafe { Box::from_raw(t.as_ptr()) },
             None => {
                 mdb_sql_set_error(
                     sql,
@@ -1158,69 +1144,61 @@ pub fn mdb_sql_describe_table(sql: &mut MdbSQL) {
 
     {
         let mdb = sql.mdb.as_deref_mut().unwrap();
-        // SAFETY: `table` is the live table just read; `mdb` is the live handle.
-        if !unsafe { mdb_read_columns(mdb, &mut *table) } {
+        // `table` is the live table just read; `mdb` is the live handle.
+        if !mdb_read_columns(mdb, &mut table) {
             mdb_sql_set_error(
                 sql,
                 &format!("Could not read columns of table {}", tab_name_string),
             );
             /* the column and table names are no good now */
-            // SAFETY: reclaim the table allocated above before resetting.
-            unsafe {
-                mdb_free_tabledef(table);
-            }
+            // `table` drops here, equivalent to `mdb_free_tabledef(table)`.
+            drop(table);
             mdb_sql_reset(sql);
             return;
         }
     }
 
-    let ttable: *mut MdbTableDef = {
+    // Re-own the freshly heap-allocated temp table as a `Box` for the body.
+    // SAFETY: `mdb_create_temp_table` returns a fresh `Box::into_raw` ptr we own.
+    let mut ttable: Box<MdbTableDef> = {
         let mdb = sql.mdb.as_deref_mut().unwrap();
-        // SAFETY: temp-table creation on the live handle.
-        mdb_create_temp_table(mdb, b"#describe")
+        unsafe { Box::from_raw(mdb_create_temp_table(mdb, b"#describe")) }
     };
 
-    // SAFETY: `ttable` is the live temp table just created.
-    let ttable_ref = unsafe { &mut *ttable };
-    mdb_sql_add_temp_col(sql, ttable_ref, 0, b"Column Name", MDB_TEXT, 30, false);
-    mdb_sql_add_temp_col(sql, ttable_ref, 1, b"Type", MDB_TEXT, 20, false);
-    mdb_sql_add_temp_col(sql, ttable_ref, 2, b"Size", MDB_TEXT, 10, false);
+    mdb_sql_add_temp_col(sql, &mut ttable, 0, b"Column Name", MDB_TEXT, 30, false);
+    mdb_sql_add_temp_col(sql, &mut ttable, 1, b"Type", MDB_TEXT, 20, false);
+    mdb_sql_add_temp_col(sql, &mut ttable, 2, b"Size", MDB_TEXT, 10, false);
 
-    // SAFETY: `table` is live for the duration of this read-only column scan.
-    let num_cols = unsafe { (*table).num_cols };
+    let num_cols = table.num_cols;
     for i in 0..num_cols {
         let mdb = sql.mdb.as_deref_mut().unwrap();
-        // SAFETY: `table`/`ttable` are live; `mdb` is the live handle.
-        unsafe {
-            let col: &MdbColumn = mdb_column_ref(&(*table).columns, i as usize);
-            let mut tmpsiz: i32 = mdb_ascii2unicode(mdb, col.name_bytes(), &mut col_name);
-            mdb_fill_temp_field(&mut fields[0], &col_name, tmpsiz, false, false, 0, 0);
+        let col: &MdbColumn = mdb_column_ref(&table.columns, i as usize);
+        let mut tmpsiz: i32 = mdb_ascii2unicode(mdb, col.name_bytes(), &mut col_name);
+        mdb_fill_temp_field(&mut fields[0], &col_name, tmpsiz, false, false, 0, 0);
 
-            // C: snprintf(tmpstr, sizeof, "%s", mdb_get_colbacktype_string(col))
-            {
-                let src = mdb_get_colbacktype_string(mdb, col);
-                write_into_cbuf_bytes(&mut tmpstr, &String::from_utf8_lossy(&src));
-            }
-            tmpsiz = mdb_ascii2unicode(mdb, cstr_prefix(&tmpstr), &mut col_type);
-            mdb_fill_temp_field(&mut fields[1], &col_type, tmpsiz, false, false, 0, 1);
-
-            // C: snprintf(tmpstr, sizeof, "%d", col->col_size)
-            write_into_cbuf_bytes(&mut tmpstr, &col.col_size.to_string());
-            tmpsiz = mdb_ascii2unicode(mdb, cstr_prefix(&tmpstr), &mut col_size);
-            mdb_fill_temp_field(&mut fields[2], &col_size, tmpsiz, false, false, 0, 2);
-
-            let row_size: i32 =
-                mdb_pack_row(mdb, &mut *ttable, &mut row_buffer, 3, &fields) as i32;
-            mdb_add_row_to_pg(mdb, &mut *ttable, &row_buffer[..row_size as usize], row_size);
-            (*ttable).num_rows += 1;
+        // C: snprintf(tmpstr, sizeof, "%s", mdb_get_colbacktype_string(col))
+        {
+            let src = mdb_get_colbacktype_string(mdb, col);
+            write_into_cbuf_bytes(&mut tmpstr, &String::from_utf8_lossy(&src));
         }
+        tmpsiz = mdb_ascii2unicode(mdb, cstr_prefix(&tmpstr), &mut col_type);
+        mdb_fill_temp_field(&mut fields[1], &col_type, tmpsiz, false, false, 0, 1);
+
+        // C: snprintf(tmpstr, sizeof, "%d", col->col_size)
+        write_into_cbuf_bytes(&mut tmpstr, &col.col_size.to_string());
+        tmpsiz = mdb_ascii2unicode(mdb, cstr_prefix(&tmpstr), &mut col_size);
+        mdb_fill_temp_field(&mut fields[2], &col_size, tmpsiz, false, false, 0, 2);
+
+        let row_size: i32 = mdb_pack_row(mdb, &mut ttable, &mut row_buffer, 3, &fields) as i32;
+        mdb_add_row_to_pg(mdb, &mut ttable, &row_buffer[..row_size as usize], row_size);
+        ttable.num_rows += 1;
     }
 
     /* the column and table names are no good now */
     //mdb_sql_reset(sql);
-    // SAFETY: reclaim the heap temp table created above as an owned box.
-    // (`table` itself is intentionally not freed here, matching the original.)
-    sql.cur_table = Some(unsafe { Box::from_raw(ttable) });
+    // `table` is intentionally not freed here, matching the original; leak it.
+    let _ = Box::leak(table);
+    sql.cur_table = Some(ttable);
 }
 
 
@@ -1284,13 +1262,16 @@ pub fn mdb_sql_select(sql: &mut MdbSQL) {
     let tab_name: Vec<u8> = sql.tables[0].name_bytes().to_vec();
     let tab_name_string = bytes_lossy(&tab_name);
 
-    // `table` is a heap-owned raw `*mut MdbTableDef` (not borrowed from `sql`),
-    // so accessing `sql.mdb` in tight scopes does not alias it.
-    let table: *mut MdbTableDef = {
+    // Re-own the read table as a `Box` for the body, so its fields/columns are
+    // reached via safe references. It is `mdb`-independent, so `&mut *table` and
+    // `sql.mdb` are disjoint borrows. On error paths the `Box` simply drops
+    // (equivalent to `mdb_free_tabledef`, which only `.clear()`s the table's
+    // Vecs); on success it is stored into `sql.cur_table`.
+    let mut table: Box<MdbTableDef> = {
         let mdb = sql.mdb.as_deref_mut().unwrap();
-        // SAFETY: libmdb table lookup on the live handle.
-        match { mdb_read_table_by_name(mdb, &tab_name, MDB_TABLE) } {
-            Some(t) => t.as_ptr(),
+        match mdb_read_table_by_name(mdb, &tab_name, MDB_TABLE) {
+            // SAFETY: fresh heap allocation from `mdb_read_table_by_name`.
+            Some(t) => unsafe { Box::from_raw(t.as_ptr()) },
             None => {
                 mdb_sql_set_error(
                     sql,
@@ -1305,8 +1286,7 @@ pub fn mdb_sql_select(sql: &mut MdbSQL) {
 
     {
         let mdb = sql.mdb.as_deref_mut().unwrap();
-        // SAFETY: `table` is the live table just read; `mdb` is the live handle.
-        if !unsafe { mdb_read_columns(mdb, &mut *table) } {
+        if !mdb_read_columns(mdb, &mut table) {
             mdb_sql_set_error(
                 sql,
                 &format!("Could not read columns of table {}", tab_name_string),
@@ -1318,71 +1298,51 @@ pub fn mdb_sql_select(sql: &mut MdbSQL) {
     }
 
     if sql.sel_count != 0 && sql.sarg_tree.is_none() {
-        let ttable: *mut MdbTableDef = {
+        // SAFETY: `mdb_create_temp_table` returns a fresh `Box::into_raw` ptr we own.
+        let mut ttable: Box<MdbTableDef> = {
             let mdb = sql.mdb.as_deref_mut().unwrap();
-            // SAFETY: temp-table creation on the live handle.
-            mdb_create_temp_table(mdb, b"#count")
+            unsafe { Box::from_raw(mdb_create_temp_table(mdb, b"#count")) }
         };
         let mut tmpstr: [u8; 32] = [0; 32];
         let mut row_cnt: [u8; 32] = [0; 32];
         let mut row_buffer: [u8; MDB_PGSIZE] = [0; MDB_PGSIZE];
         let mut fields: [MdbField; 1] = std::array::from_fn(|_| MdbField::default());
 
-        // SAFETY: `ttable` is the live temp table just created.
-        mdb_sql_add_temp_col(sql, unsafe { &mut *ttable }, 0, b"count", MDB_TEXT, 30, false);
+        mdb_sql_add_temp_col(sql, &mut ttable, 0, b"count", MDB_TEXT, 30, false);
         // C: snprintf(tmpstr, sizeof, "%d", table->num_rows)
-        // SAFETY: `table` is live.
-        write_into_cbuf_bytes(&mut tmpstr, &unsafe { (*table).num_rows }.to_string());
+        write_into_cbuf_bytes(&mut tmpstr, &table.num_rows.to_string());
         let mdb = sql.mdb.as_deref_mut().unwrap();
         let tmpsiz = mdb_ascii2unicode(mdb, cstr_prefix(&tmpstr), &mut row_cnt);
         mdb_fill_temp_field(&mut fields[0], &row_cnt, tmpsiz, false, false, 0, 0);
-        // SAFETY: `ttable`/`table` are live; `mdb` is the live handle.
-        unsafe {
-            let row_size =
-                mdb_pack_row(mdb, &mut *ttable, &mut row_buffer, 1, &fields) as i32;
-            mdb_add_row_to_pg(mdb, &mut *ttable, &row_buffer[..row_size as usize], row_size);
-            (*ttable).num_rows += 1;
-        }
-        // SAFETY: reclaim heap temp table as a box; free the read table.
-        sql.cur_table = Some(unsafe { Box::from_raw(ttable) });
-        unsafe {
-            mdb_free_tabledef(table);
-        }
+        let row_size = mdb_pack_row(mdb, &mut ttable, &mut row_buffer, 1, &fields) as i32;
+        mdb_add_row_to_pg(mdb, &mut ttable, &row_buffer[..row_size as usize], row_size);
+        ttable.num_rows += 1;
+        sql.cur_table = Some(ttable);
+        // `table` drops here, equivalent to `mdb_free_tabledef(table)`.
+        drop(table);
         return;
     }
 
     {
         let mdb = sql.mdb.as_deref_mut().unwrap();
-        // SAFETY: `table`/`mdb` are live.
-        unsafe {
-            mdb_read_indices(mdb, &mut *table);
-        }
+        mdb_read_indices(mdb, &mut table);
     }
-    // SAFETY: `table` is live.
-    unsafe {
-        mdb_rewind_table(&mut *table);
-    }
+    mdb_rewind_table(&mut table);
 
     if sql.all_columns != 0 {
-        // SAFETY: `table` is live for this read-only column scan.
-        let num_cols = unsafe { (*table).num_cols };
+        let num_cols = table.num_cols;
         for i in 0..num_cols {
-            // SAFETY: `table` is live.
-            let name = unsafe { mdb_column_ref(&(*table).columns, i as usize) }
-                .name_bytes()
-                .to_vec();
+            let name = mdb_column_ref(&table.columns, i as usize).name_bytes().to_vec();
             mdb_sql_add_column_bytes(sql, &name);
         }
     }
     /* verify all specified columns exist in this table */
     for i in 0..sql.num_columns {
         let mut found = 0;
-        // SAFETY: `table` is live.
-        let num_cols = unsafe { (*table).num_cols };
+        let num_cols = table.num_cols;
         let col_name = sql.columns[i as usize].name_bytes().to_vec();
         for j in 0..num_cols {
-            // SAFETY: `table` is live.
-            let col = unsafe { mdb_column_ref(&(*table).columns, j as usize) };
+            let col = mdb_column_ref(&table.columns, j as usize);
             if col_name.eq_ignore_ascii_case(col.name_bytes()) {
                 sql.columns[i as usize].disp_size = mdb_col_disp_size(col);
                 found = 1;
@@ -1394,11 +1354,9 @@ pub fn mdb_sql_select(sql: &mut MdbSQL) {
                 sql,
                 &format!("Column {} not found", sql.columns[i as usize].name_string()),
             );
-            // SAFETY: `table` is live; free it after the failed scan.
-            unsafe {
-                mdb_index_scan_free(&mut *table);
-                mdb_free_tabledef(table);
-            }
+            mdb_index_scan_free(&mut table);
+            // `table` drops here, equivalent to `mdb_free_tabledef(table)`.
+            drop(table);
             mdb_sql_reset(sql);
             return;
         }
@@ -1407,17 +1365,15 @@ pub fn mdb_sql_select(sql: &mut MdbSQL) {
     /*
      * resolve column names to MdbColumn structs
      */
-    if let Some(sarg_tree) = sql.sarg_tree {
-        let sarg_tree = sarg_tree.as_ptr();
-        // SAFETY: `sarg_tree` aliases the live root box owned by `sarg_stack`;
-        // `table` is live. The closures only touch the disjoint node/table.
-        unsafe {
-            mdb_sql_walk_tree(&mut *sarg_tree, &mut |n| {
-                mdb_sql_find_sargcol(n, &mut *table)
-            });
-            mdb_sql_walk_tree(&mut *sarg_tree, &mut |n| {
-                mdb_find_indexable_sargs(&mut *table, n)
-            });
+    if sql.sarg_tree.is_some() {
+        // The root box aliased by `sarg_tree` is the most recently pushed entry
+        // of the owned `sarg_stack`, so borrow it directly from the stack. The
+        // closures only touch the disjoint node and the (owned) `table`.
+        if let Some(sarg_tree) = sql.sarg_stack.last_mut() {
+            mdb_sql_walk_tree(sarg_tree, &mut |n| mdb_sql_find_sargcol(n, &mut table));
+        }
+        if let Some(sarg_tree) = sql.sarg_stack.last_mut() {
+            mdb_sql_walk_tree(sarg_tree, &mut |n| mdb_find_indexable_sargs(&mut table, n));
         }
     }
     /*
@@ -1430,21 +1386,17 @@ pub fn mdb_sql_select(sql: &mut MdbSQL) {
      * the one place ownership crosses into a raw pointer, mirroring the C
      * `sql->sarg_tree = node` handoff. Clear the (now-empty) alias.
      */
-    // SAFETY: `table` is live.
-    unsafe {
-        (*table).sarg_tree = sql
-            .sarg_stack
-            .pop()
-            .map(|root| NonNull::from(Box::leak(root)));
-    }
+    table.sarg_tree = sql
+        .sarg_stack
+        .pop()
+        .map(|root| NonNull::from(Box::leak(root)));
     sql.sarg_tree = None;
     sql.sarg_stack.clear();
 
-    // SAFETY: `table` is live; the index scan reads from the table and handle.
-    let num_rows = unsafe {
+    let num_rows = {
         let mdb = sql.mdb.as_deref_mut().unwrap();
-        mdb_index_scan_init(mdb, &mut *table);
-        (*table).num_rows
+        mdb_index_scan_init(mdb, &mut table);
+        table.num_rows
     };
 
     /* We know how many rows there are, so convert limit percentage
@@ -1454,8 +1406,7 @@ pub fn mdb_sql_select(sql: &mut MdbSQL) {
         sql.limit_percent = 0;
     }
 
-    // SAFETY: reclaim the heap result table as an owned box.
-    sql.cur_table = Some(unsafe { Box::from_raw(table) });
+    sql.cur_table = Some(table);
 }
 
 /// Bind SQL output column `colnum` (1-based): the underlying table column

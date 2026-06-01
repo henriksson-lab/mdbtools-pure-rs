@@ -120,37 +120,37 @@ impl RawBuffer {
         }
     }
 
-    unsafe fn capture(&mut self, table: *mut MdbTableDef, ret: i32) -> i32 {
+    fn capture(&mut self, table: &MdbTableDef, ret: i32) -> i32 {
         self.col = if ret >= 1 {
-            std::ptr::NonNull::new(mdb_column(&(*table).columns, (ret - 1) as usize))
+            std::ptr::NonNull::new(mdb_column(&table.columns, (ret - 1) as usize))
         } else {
             None
         };
         ret
     }
 
-    pub(super) unsafe fn bind_by_name(
+    pub(super) fn bind_by_name(
         &mut self,
-        table: *mut MdbTableDef,
+        table: &mut MdbTableDef,
         name: &[u8],
         _len: Option<&mut i32>,
     ) -> i32 {
-        let ret = mdb_bind_column_by_name(&mut *table, name, self.data.len());
+        let ret = mdb_bind_column_by_name(table, name, self.data.len());
         self.capture(table, ret)
     }
 
-    pub(super) unsafe fn bind_by_cstr(
+    pub(super) fn bind_by_cstr(
         &mut self,
-        table: *mut MdbTableDef,
+        table: &mut MdbTableDef,
         name: &CStr,
         len: Option<&mut i32>,
     ) -> i32 {
         self.bind_by_name(table, name.to_bytes(), len)
     }
 
-    pub(super) unsafe fn bind_by_bytes(
+    pub(super) fn bind_by_bytes(
         &mut self,
-        table: *mut MdbTableDef,
+        table: &mut MdbTableDef,
         name: &[u8],
         len: Option<&mut i32>,
     ) -> i32 {

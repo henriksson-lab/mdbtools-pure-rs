@@ -1071,13 +1071,9 @@ pub fn mdb_init_backends(mdb: &mut MdbHandle) {
     }
     mdb.backends = std::collections::HashMap::new();
 
-    // The backend-name literals are NUL-terminated `*mut c_char` (a caller
-    // precondition of the raw-name register API, which is re-exported for ODBC);
-    // the registration calls themselves are the only `unsafe` operations here.
-    unsafe {
     mdb_register_backend(
         mdb,
-        c"access".as_ptr() as *mut c_char,
+        b"access",
         (MDB_SHEXP_DROPTABLE | MDB_SHEXP_CST_NOTNULL | MDB_SHEXP_DEFVALUES) as u32,
         &mdb_access_types,
         None,
@@ -1097,7 +1093,7 @@ pub fn mdb_init_backends(mdb: &mut MdbHandle) {
     );
     mdb_register_backend(
         mdb,
-        c"sybase".as_ptr() as *mut c_char,
+        b"sybase",
         (MDB_SHEXP_DROPTABLE
             | MDB_SHEXP_CST_NOTNULL
             | MDB_SHEXP_CST_NOTEMPTY
@@ -1121,7 +1117,7 @@ pub fn mdb_init_backends(mdb: &mut MdbHandle) {
     );
     mdb_register_backend(
         mdb,
-        c"oracle".as_ptr() as *mut c_char,
+        b"oracle",
         (MDB_SHEXP_DROPTABLE
             | MDB_SHEXP_CST_NOTNULL
             | MDB_SHEXP_COMMENTS
@@ -1146,7 +1142,7 @@ pub fn mdb_init_backends(mdb: &mut MdbHandle) {
     );
     mdbi_register_backend2(
         mdb,
-        c"postgres".as_ptr() as *mut c_char,
+        b"postgres",
         (MDB_SHEXP_DROPTABLE
             | MDB_SHEXP_CST_NOTNULL
             | MDB_SHEXP_CST_NOTEMPTY
@@ -1175,7 +1171,7 @@ pub fn mdb_init_backends(mdb: &mut MdbHandle) {
     );
     mdb_register_backend(
         mdb,
-        c"mysql".as_ptr() as *mut c_char,
+        b"mysql",
         (MDB_SHEXP_DROPTABLE
             | MDB_SHEXP_CST_NOTNULL
             | MDB_SHEXP_CST_NOTEMPTY
@@ -1201,7 +1197,7 @@ pub fn mdb_init_backends(mdb: &mut MdbHandle) {
     );
     mdb_register_backend(
         mdb,
-        c"sqlite".as_ptr() as *mut c_char,
+        b"sqlite",
         (MDB_SHEXP_DROPTABLE
             | MDB_SHEXP_DEFVALUES
             | MDB_SHEXP_BULK_INSERT
@@ -1223,13 +1219,12 @@ pub fn mdb_init_backends(mdb: &mut MdbHandle) {
         None,
         Some(quote_schema_name_rquotes_merge),
     );
-    } // unsafe
 }
 
 /// MdbBackend *mdbi_register_backend2(...)
-pub unsafe fn mdbi_register_backend2(
+pub fn mdbi_register_backend2(
     mdb: &mut MdbHandle,
-    backend_name: *mut c_char,
+    backend_name: &[u8],
     capabilities: u32,
     backend_type: &'static [MdbBackendType],
     type_shortdate: Option<&'static MdbBackendType>,
@@ -1269,7 +1264,7 @@ pub unsafe fn mdbi_register_backend2(
         create_table_statement,
         normalise_case,
     });
-    let key = c_str_bytes(backend_name).to_vec();
+    let key = backend_name.to_vec();
     (*mdb).backends.insert(key.clone(), backend);
     // Return a raw alias into the owned `Box` (stable heap address); the
     // `default_backend` field still holds such a raw pointer (Phase 3 target).
@@ -1281,9 +1276,9 @@ pub unsafe fn mdbi_register_backend2(
 }
 
 /// void mdb_register_backend(...)
-pub unsafe fn mdb_register_backend(
+pub fn mdb_register_backend(
     mdb: &mut MdbHandle,
-    backend_name: *mut c_char,
+    backend_name: &[u8],
     capabilities: u32,
     backend_type: &'static [MdbBackendType],
     type_shortdate: Option<&'static MdbBackendType>,
@@ -1827,7 +1822,9 @@ fn generate_table_schema(
     dbnamespace: Option<&[u8]>,
     export_options: u32,
 ) {
-    let entry_ref = unsafe { &*(entry as *const MdbCatalogEntry) };
+    // Copy the entry name out up front so no borrow of `entry` survives across
+    // the later `mdb_read_table(&mut *mdb, entry)` (&mut) call.
+    let entry_name: Vec<u8> = entry.name_bytes().to_vec();
     let mut quoted_name: Vec<u8>;
     // Copy the (Copy) backend fields we need into locals up front, releasing
     // the `&MdbBackend` borrow so the `&mut *mdb` helpers below can run.
@@ -1846,7 +1843,7 @@ fn generate_table_schema(
 
     let quoted_table_name: Vec<u8> = mdb_normalise_and_replace(
         &mut *mdb,
-        quote_schema_name(ns, entry_ref.name().to_bytes()),
+        quote_schema_name(ns, &entry_name),
     );
 
     /* drop the table if it exists */
@@ -1859,20 +1856,22 @@ fn generate_table_schema(
     let _ = write!(outfile, " (\n");
 
     let Some(table) = mdb_read_table(&mut *mdb, entry) else {
-        let name_s = entry_ref.name_str();
-        eprintln!("Error: Table {} does not exist", name_s);
+        eprintln!("Error: Table {} does not exist", String::from_utf8_lossy(&entry_name));
         return;
     };
-    let table = table.as_ptr();
+    // Re-own the freshly read table as a `Box` so the body reads it via safe
+    // references; dropped at the end (equivalent to `mdb_free_tabledef`, which
+    // only `.clear()`s the table's Vecs).
+    // SAFETY: `table` is the fresh heap allocation from `mdb_read_table`.
+    let mut table: Box<MdbTableDef> = unsafe { Box::from_raw(table.as_ptr()) };
 
     /* get the columns */
-    mdb_read_columns(&mut *mdb, unsafe { &mut *table });
+    mdb_read_columns(&mut *mdb, &mut table);
 
-    let num_cols = unsafe { (*table).num_cols };
-    let columns = unsafe { &(*table).columns };
+    let num_cols = table.num_cols;
     /* loop over the columns, dumping the names and types */
     for i in 0..num_cols {
-        let c: &MdbColumn = &columns[i as usize];
+        let c: &MdbColumn = &table.columns[i as usize];
 
         quoted_name = mdb_normalise_and_replace(
             &mut *mdb,
@@ -1961,14 +1960,14 @@ fn generate_table_schema(
 
     if export_options & MDB_SHEXP_INDEXES as u32 != 0 {
         // sqlite does not support ALTER TABLE PRIMARY KEY, so we need to place it directly into CREATE TABLE
-        mdb_print_pk_if_sqlite(&mut *mdb, outfile, unsafe { &mut *table });
+        mdb_print_pk_if_sqlite(&mut *mdb, outfile, &mut table);
     }
 
     let _ = write!(outfile, ")");
     if per_table_comment_statement.is_some()
         && export_options & MDB_SHEXP_COMMENTS as u32 != 0
     {
-        if let Some(pv) = mdb_table_get_prop(unsafe { &*table }, b"Description") {
+        if let Some(pv) = mdb_table_get_prop(&table, b"Description") {
             let comment = quote_with_squotes(&pv);
             let _ = write!(outfile, " ");
             write_cprintf_args(outfile, per_table_comment_statement, &[&comment]);
@@ -1978,7 +1977,7 @@ fn generate_table_schema(
 
     /* Add the constraints on columns */
     for i in 0..num_cols {
-        let c: &MdbColumn = &columns[i as usize];
+        let c: &MdbColumn = &table.columns[i as usize];
         if c.props.is_none() {
             continue;
         }
@@ -2016,7 +2015,7 @@ fn generate_table_schema(
     if table_comment_statement.is_some()
         && export_options & MDB_SHEXP_COMMENTS as u32 != 0
     {
-        if let Some(prop_value) = mdb_table_get_prop(unsafe { &*table }, b"Description") {
+        if let Some(prop_value) = mdb_table_get_prop(&table, b"Description") {
             let comment = quote_with_squotes(&prop_value);
             write_cprintf_args(
                 outfile,
@@ -2029,10 +2028,11 @@ fn generate_table_schema(
 
     if export_options & MDB_SHEXP_INDEXES as u32 != 0 {
         // prints all the indexes of that table
-        mdb_print_indexes(&mut *mdb, outfile, unsafe { &mut *table }, dbnamespace);
+        mdb_print_indexes(&mut *mdb, outfile, &mut table, dbnamespace);
     }
 
-    unsafe { mdb_free_tabledef(table); }
+    // `table` drops here, equivalent to `mdb_free_tabledef(table)`.
+    drop(table);
 }
 
 /// int mdb_print_schema(MdbHandle *mdb, FILE *outfile, char *tabname, char *dbnamespace, u32 export_options)

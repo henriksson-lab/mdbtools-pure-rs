@@ -8,10 +8,9 @@ use crate::libmdb::iconv::mdb_unicode2ascii;
 use crate::libmdb::options::mdb_get_option;
 use crate::libmdb::sargs::{mdb_test_sarg, mdb_test_string_bytes};
 use crate::libmdb::table::{
-    mdb_column, mdb_column_ref, read_pg_if_16, read_pg_if_32, read_pg_if_8, read_pg_if_n,
+    mdb_column_ref, read_pg_if_16, read_pg_if_32, read_pg_if_8, read_pg_if_n,
 };
 use crate::mdbtools::*;
-use std::ptr::NonNull;
 
 /// `IS_JET3(mdb)` macro: `mdb->f->jet_version==MDB_VER_JET3`
 ///
@@ -366,73 +365,64 @@ pub fn mdb_index_cache_sarg(
 pub fn mdb_index_test_sargs(
     mdb: &mut MdbHandle,
     idx: &mut MdbIndex,
-    columns: &[Box<MdbColumn>],
+    columns: &mut [Box<MdbColumn>],
     buf: &[u8],
 ) -> i32 {
     // strlen() over the NUL-terminated key buffer (TEXT comparison length).
     let buf_cstr = |b: &[u8]| -> usize { b.iter().position(|&x| x == 0).unwrap_or(b.len()) };
-    let mut col: *mut MdbColumn;
     let mut field = MdbField::default();
     let mut node = MdbSargNode::default();
     let mut c_len: i32;
 
     let mut i: u32 = 0;
     while i < (*idx).num_keys {
-        // LEFT RAW: `*col` is mutated below (`idx_sarg_cache.push`,
-        // `mdb_index_cache_sarg`) through the *immutable* `columns` slice —
-        // genuine aliasing (read a col while the same table's columns are
-        // mutated), so the raw `*mut MdbColumn` is load-bearing here.
-        col = mdb_column(columns, ((*idx).key_col_num[i as usize] - 1) as usize);
+        // Mutable borrow of the column straight out of the table's column slice
+        // — `mdb_index_cache_sarg` / `idx_sarg_cache.push` write through it, so
+        // the old `*mut MdbColumn` alias is no longer needed.
+        let col: &mut MdbColumn = &mut columns[((*idx).key_col_num[i as usize] - 1) as usize];
         /*
          * This will go away eventually
          */
-        if unsafe { (*col).col_type } == MDB_TEXT {
+        if col.col_type == MDB_TEXT {
             c_len = buf_cstr(buf) as i32;
         } else {
-            c_len = unsafe { (*col).col_size };
+            c_len = col.col_size;
         }
         /*
          * If we have no cached index values for this column,
          * create them.
          */
-        if unsafe { (*col).num_sargs != 0 && (*col).idx_sarg_cache.is_empty() } {
+        if col.num_sargs != 0 && col.idx_sarg_cache.is_empty() {
             let mut j: u32 = 0;
-            while j < unsafe { (*col).num_sargs } {
-                // Raw view (untracked) so no `&` borrow of `*col` spans the
-                // `&mut *col` cache call / push below.
-                let sarg: *const MdbSarg = unsafe {
-                    let sargs = &(*col).sargs;
-                    &sargs[j as usize] as *const MdbSarg
-                };
-                // Clone the source sarg (MdbValue is not POD), then let
-                // cache_sarg populate it; push the owned value.
-                let mut idx_sarg_val: MdbSarg = unsafe { (*sarg).clone() };
-                mdb_index_cache_sarg(&mut *mdb, unsafe { &mut *col }, unsafe { &*sarg }, &mut idx_sarg_val);
-                unsafe { (*col).idx_sarg_cache.push(idx_sarg_val); }
+            while j < col.num_sargs {
+                // Clone the source sarg (MdbValue is not POD) so no borrow of
+                // `col.sargs` spans the `&mut col` cache call / push below.
+                let sarg: MdbSarg = col.sargs[j as usize].clone();
+                // cache_sarg populates the clone; push the owned value.
+                let mut idx_sarg_val: MdbSarg = sarg.clone();
+                mdb_index_cache_sarg(&mut *mdb, col, &sarg, &mut idx_sarg_val);
+                col.idx_sarg_cache.push(idx_sarg_val);
                 j += 1;
             }
         }
 
         let mut j: u32 = 0;
-        while j < unsafe { (*col).num_sargs } {
-            let sarg: &MdbSarg = unsafe {
-                let cache = &(*col).idx_sarg_cache;
-                &cache[j as usize]
-            };
+        while j < col.num_sargs {
+            let sarg: &MdbSarg = &col.idx_sarg_cache[j as usize];
             /* XXX - kludge */
             node.op = sarg.op;
             node.value = sarg.value.clone();
             // Decode the index-key bytes into the field's typed value using the
             // same logic as mdb_crack_row, so mdb_test_sarg reads it uniformly.
-            field.value = MdbValue::decode(unsafe { (*col).col_type }, &buf[..c_len.max(0) as usize]);
+            field.value = MdbValue::decode(col.col_type, &buf[..c_len.max(0) as usize]);
             field.siz = c_len;
             field.is_null = 0;
             /* In Jet 4 Index text hashes don't need to be converted from Unicode */
-            if !IS_JET3(&*mdb) && unsafe { (*col).col_type } == MDB_TEXT {
+            if !IS_JET3(&*mdb) && col.col_type == MDB_TEXT {
                 if mdb_test_string_bytes(&mut node, &buf[..buf_cstr(buf)]) == 0 {
                     return 0;
                 }
-            } else if mdb_test_sarg(mdb, unsafe { &*col }, &mut node, &mut field) == 0 {
+            } else if mdb_test_sarg(mdb, col, &mut node, &mut field) == 0 {
                 /* sarg didn't match, no sense going on */
                 return 0;
             }
@@ -582,48 +572,47 @@ pub fn mdb_index_page_init(mdb: &MdbHandle, ipg: &mut MdbIndexPage) {
  * pages at the end of the chain have been peeled off before the call.
  */
 /// MdbIndexPage *mdb_find_next_leaf(MdbHandle *mdb, MdbIndex *idx, MdbIndexChain *chain)
-// KEEP: returns an alias into `chain.pages`, but callers mutate `*ipg` through
-// this alias while concurrently passing `&mut chain` to the recursive
-// traversal helpers (mutate-through-alias while the chain is borrowed). An
-// index-into-pages conversion would require restructuring every borrow in the
-// find/unwind loops, so the raw alias is kept.
+//
+// Returns the index of the "current" page within `chain.pages` (i.e.
+// `(chain.cur_depth - 1) as usize`) instead of a raw alias. The index is stable
+// because `chain.pages` is a fixed-size array, and it is re-resolved after any
+// call that mutates `cur_depth`, so it never goes stale.
 pub fn mdb_find_next_leaf(
     mdb: &mut MdbHandle,
     idx: &mut MdbIndex,
     chain: &mut MdbIndexChain,
-) -> Option<NonNull<MdbIndexPage>> {
+) -> Option<usize> {
     let pg: u32;
     let passed: u32 = 0;
 
-    let ipg = mdb_index_read_bottom_pg(mdb, idx, chain)?;
-    let ipg = ipg.as_ptr();
+    let idx_pg = mdb_index_read_bottom_pg(mdb, idx, chain)?;
 
     /*
      * If we are at the first page deep and it's not an index page then
      * we are simply done. (there is no page to find
      */
 
-    if (*mdb).pg_buf[0] as i32 == MDB_PAGE_LEAF {
+    if mdb.pg_buf[0] as i32 == MDB_PAGE_LEAF {
         /* Indexes can have leaves at the end that don't appear
          * in the upper tree, stash the last index found so
          * we can follow it at the end.  */
-        (*chain).last_leaf_found = unsafe { (*ipg).pg };
-        return NonNull::new(ipg);
+        chain.last_leaf_found = chain.pages[idx_pg].pg;
+        return Some(idx_pg);
     }
 
     /*
      * apply sargs here, currently we don't
      */
     while passed == 0 {
-        unsafe { (*ipg).len = 0; }
-        if mdb_index_find_next_on_page(&*mdb, unsafe { &mut *ipg }) == 0 {
+        chain.pages[idx_pg].len = 0;
+        if mdb_index_find_next_on_page(&*mdb, &mut chain.pages[idx_pg]) == 0 {
             return None;
         }
         pg = (mdb_get_int32_msb(
-            &(*mdb).pg_buf,
-            unsafe { (*ipg).offset + (*ipg).len - 3 },
+            &mdb.pg_buf,
+            chain.pages[idx_pg].offset + chain.pages[idx_pg].len - 3,
         ) >> 8) as u32;
-        unsafe { (*ipg).offset += (*ipg).len; }
+        chain.pages[idx_pg].offset += chain.pages[idx_pg].len;
 
         /*
          * add to the chain and call this function
@@ -639,24 +628,24 @@ pub fn mdb_find_next_leaf(
 }
 
 /// static MdbIndexPage *mdb_chain_add_page(MdbHandle *mdb, MdbIndexChain *chain, u32 pg)
-// KEEP: alias into `chain.pages[cur_depth-1]`; the returned page is mutated
-// through this alias by callers while the chain stays borrowed in the
-// traversal loop (see mdb_find_next_leaf rationale).
+//
+// Returns the index of the newly-added page within `chain.pages` (the new
+// `(chain.cur_depth - 1) as usize`), or `None` when the depth limit is hit.
 fn mdb_chain_add_page(
     mdb: &mut MdbHandle,
     chain: &mut MdbIndexChain,
     pg: u32,
-) -> Option<NonNull<MdbIndexPage>> {
+) -> Option<usize> {
     chain.cur_depth += 1;
     if chain.cur_depth as usize > MDB_MAX_INDEX_DEPTH {
         eprintln!("Error! maximum index depth of {} exceeded.  This is probably due to a programming bug, If you are confident that your indexes really are this deep, adjust MDB_MAX_INDEX_DEPTH in mdbtools.h and recompile.", MDB_MAX_INDEX_DEPTH);
         return None;
     }
-    let ipg = &mut chain.pages[(chain.cur_depth - 1) as usize];
-    mdb_index_page_init(&*mdb, ipg);
-    ipg.pg = pg;
+    let idx_pg = (chain.cur_depth - 1) as usize;
+    mdb_index_page_init(&*mdb, &mut chain.pages[idx_pg]);
+    chain.pages[idx_pg].pg = pg;
 
-    Some(NonNull::from(ipg))
+    Some(idx_pg)
 }
 
 /*
@@ -664,71 +653,66 @@ fn mdb_chain_add_page(
  * initializes it by reading idx->first_pg (the root page)
  */
 /// static MdbIndexPage *mdb_index_read_bottom_pg(MdbHandle *mdb, MdbIndex *idx, MdbIndexChain *chain)
-// KEEP: alias into `chain.pages[cur_depth-1]`; callers (mdb_index_find_next /
-// mdb_index_find_row) hold this `*mut` live across subsequent `&mut chain`
-// calls (mdb_index_find_next_on_page, mdb_index_unwind), so it can't become a
-// re-resolved index without restructuring those loops.
+//
+// Returns the index of the bottom page within `chain.pages`. The index is
+// re-resolved (`(chain.cur_depth - 1) as usize`) after `mdb_find_next_leaf`
+// mutates `cur_depth`, so it is always current.
 fn mdb_index_read_bottom_pg(
     mdb: &mut MdbHandle,
     idx: &mut MdbIndex,
     chain: &mut MdbIndexChain,
-) -> Option<NonNull<MdbIndexPage>> {
-    // Bind-once: idx is read-only here, chain is read+written.
-    let idx_ref: &MdbIndex = &*idx;
-    // `ipg` is reassigned across the `mdb_find_next_leaf` call (which itself
-    // borrows `chain`), so it must outlive a single `&mut chain` borrow.
-    let mut ipg: *mut MdbIndexPage;
+) -> Option<usize> {
+    let idx_pg: usize;
 
     /*
      * if it's new use the root index page (idx->first_pg)
      */
-    if (*chain).cur_depth == 0 {
-        ipg = &mut (*chain).pages[0];
-        mdb_index_page_init(&*mdb, unsafe { &mut *ipg });
-        (*chain).cur_depth = 1;
-        unsafe { (*ipg).pg = idx_ref.first_pg; }
-        ipg = mdb_find_next_leaf(mdb, idx, chain)?.as_ptr();
+    if chain.cur_depth == 0 {
+        mdb_index_page_init(&*mdb, &mut chain.pages[0]);
+        chain.cur_depth = 1;
+        chain.pages[0].pg = idx.first_pg;
+        idx_pg = mdb_find_next_leaf(mdb, idx, chain)?;
     } else {
-        ipg = &mut (*chain).pages[((*chain).cur_depth - 1) as usize];
-        unsafe { (*ipg).len = 0; }
+        idx_pg = (chain.cur_depth - 1) as usize;
+        chain.pages[idx_pg].len = 0;
     }
 
-    mdb_read_pg(mdb, unsafe { (*ipg).pg } as u64);
+    mdb_read_pg(mdb, chain.pages[idx_pg].pg as u64);
 
-    NonNull::new(ipg)
+    Some(idx_pg)
 }
 
 /*
  * unwind the stack and search for new leaf node
  */
 /// MdbIndexPage *mdb_index_unwind(MdbHandle *mdb, MdbIndex *idx, MdbIndexChain *chain)
-// KEEP: forwards the alias returned by mdb_find_next_leaf into `chain.pages`;
-// callers reassign their live `ipg` from it while the chain is still borrowed
-// (see mdb_find_next_leaf rationale).
+//
+// Returns the index of the found page within `chain.pages`, re-resolved by
+// `mdb_find_next_leaf` after each `cur_depth` change.
 pub fn mdb_index_unwind(
     mdb: &mut MdbHandle,
     idx: &mut MdbIndex,
     chain: &mut MdbIndexChain,
-) -> Option<NonNull<MdbIndexPage>> {
-    if (*chain).cur_depth == 1 {
+) -> Option<usize> {
+    if chain.cur_depth == 1 {
         return None;
     }
     /*
      * unwind the stack until we find something or reach
      * the top.
      */
-    let mut ipg = None;
-    while (*chain).cur_depth > 1 && ipg.is_none() {
-        (*chain).cur_depth -= 1;
-        ipg = mdb_find_next_leaf(mdb, idx, chain);
-        if let Some(mut ipg) = ipg {
-            mdb_index_find_next_on_page(&*mdb, unsafe { ipg.as_mut() });
+    let mut idx_pg = None;
+    while chain.cur_depth > 1 && idx_pg.is_none() {
+        chain.cur_depth -= 1;
+        idx_pg = mdb_find_next_leaf(mdb, idx, chain);
+        if let Some(i) = idx_pg {
+            mdb_index_find_next_on_page(&*mdb, &mut chain.pages[i]);
         }
     }
-    if (*chain).cur_depth == 1 {
+    if chain.cur_depth == 1 {
         return None;
     }
-    ipg
+    idx_pg
 }
 
 /*
@@ -747,12 +731,12 @@ pub fn mdb_index_unwind(
 pub fn mdb_index_find_next(
     mdb: &mut MdbHandle,
     idx: &mut MdbIndex,
-    columns: &[Box<MdbColumn>],
+    columns: &mut [Box<MdbColumn>],
     chain: &mut MdbIndexChain,
     pg: &mut u32,
     row: &mut u16,
 ) -> i32 {
-    let mut ipg: *mut MdbIndexPage;
+    let mut ipg: usize;
     let mut passed: i32 = 0;
     let mut idx_sz: i32;
     let mut idx_start: i32;
@@ -762,53 +746,53 @@ pub fn mdb_index_find_next(
     let Some(start) = mdb_index_read_bottom_pg(mdb, idx, chain) else {
         return 0;
     };
-    ipg = start.as_ptr();
+    ipg = start;
 
     /*
      * loop while the sargs don't match
      */
     loop {
-        unsafe { (*ipg).len = 0; }
+        chain.pages[ipg].len = 0;
         /*
          * if no more rows on this leaf, try to find a new leaf
          */
-        if mdb_index_find_next_on_page(&*mdb, unsafe { &mut *ipg }) == 0 {
-            if (*chain).clean_up_mode == 0 {
-                if unsafe { (*ipg).rc } == 1 || {
+        if mdb_index_find_next_on_page(&*mdb, &mut chain.pages[ipg]) == 0 {
+            if chain.clean_up_mode == 0 {
+                if chain.pages[ipg].rc == 1 || {
                     match mdb_index_unwind(mdb, idx, chain) {
                         Some(next) => {
-                            ipg = next.as_ptr();
+                            ipg = next;
                             false
                         }
                         None => true,
                     }
                 } {
-                    (*chain).clean_up_mode = 1;
+                    chain.clean_up_mode = 1;
                 }
             }
-            if (*chain).clean_up_mode != 0 {
-                if (*chain).last_leaf_found == 0 {
+            if chain.clean_up_mode != 0 {
+                if chain.last_leaf_found == 0 {
                     return 0;
                 }
-                mdb_read_pg(mdb, (*chain).last_leaf_found as u64);
-                (*chain).last_leaf_found = mdb_get_int32(
-                    &(*mdb).pg_buf,
+                mdb_read_pg(mdb, chain.last_leaf_found as u64);
+                chain.last_leaf_found = mdb_get_int32(
+                    &mdb.pg_buf,
                     0x0c,
                 ) as u32;
-                mdb_read_pg(mdb, (*chain).last_leaf_found as u64);
+                mdb_read_pg(mdb, chain.last_leaf_found as u64);
                 /* reuse the chain for cleanup mode */
-                (*chain).cur_depth = 1;
-                ipg = &mut (*chain).pages[0];
-                mdb_index_page_init(&*mdb, unsafe { &mut *ipg });
-                unsafe { (*ipg).pg = (*chain).last_leaf_found; }
-                if mdb_index_find_next_on_page(&*mdb, unsafe { &mut *ipg }) == 0 {
+                chain.cur_depth = 1;
+                ipg = 0;
+                mdb_index_page_init(&*mdb, &mut chain.pages[ipg]);
+                chain.pages[ipg].pg = chain.last_leaf_found;
+                if mdb_index_find_next_on_page(&*mdb, &mut chain.pages[ipg]) == 0 {
                     return 0;
                 }
             }
         }
         pg_row = mdb_get_int32_msb(
-            &(*mdb).pg_buf,
-            unsafe { (*ipg).offset + (*ipg).len - 4 },
+            &mdb.pg_buf,
+            chain.pages[ipg].offset + chain.pages[ipg].len - 4,
         ) as u32;
         *row = (pg_row & 0xff) as u16;
         *pg = pg_row >> 8;
@@ -816,47 +800,44 @@ pub fn mdb_index_find_next(
         idx_sz = mdb_col_fixed_size(col);
         /* handle compressed indexes, single key indexes only? */
         if idx_sz < 0 {
-            idx_sz = unsafe { (*ipg).len - (if (*ipg).start_pos == 1 { 5 } else { 4 }) };
+            idx_sz = chain.pages[ipg].len - (if chain.pages[ipg].start_pos == 1 { 5 } else { 4 });
             // Length from Index - the 4 trailing bytes (data page/row), Skip flags on first page
         }
         compress_bytes = mdb_get_int16(
-            &(*mdb).pg_buf,
+            &mdb.pg_buf,
             if IS_JET3(&*mdb) { 0x14 } else { 0x18 },
         ) as std::os::raw::c_ushort;
-        if (*idx).num_keys == 1 && idx_sz > 0 && compress_bytes > 1 && unsafe { (*ipg).start_pos } > 1 {
-            unsafe {
-                let off = (*ipg).offset as usize;
-                let n = (*ipg).len as usize;
-                let dst = (compress_bytes - 1) as usize;
-                let cache = &mut (*ipg).cache_value;
-                let pg = &(*mdb).pg_buf;
-                cache[dst..dst + n].copy_from_slice(&pg[off..off + n]);
-            }
+        if idx.num_keys == 1 && idx_sz > 0 && compress_bytes > 1 && chain.pages[ipg].start_pos > 1 {
+            let off = chain.pages[ipg].offset as usize;
+            let n = chain.pages[ipg].len as usize;
+            let dst = (compress_bytes - 1) as usize;
+            let (pg_buf, page) = (&mdb.pg_buf, &mut chain.pages[ipg]);
+            page.cache_value[dst..dst + n].copy_from_slice(&pg_buf[off..off + n]);
         } else {
-            unsafe {
-                idx_start = (*ipg).offset + ((*ipg).len - 4 - idx_sz);
-                let off = idx_start as usize;
-                let n = idx_sz as usize;
-                let cache = &mut (*ipg).cache_value;
-                let pg = &(*mdb).pg_buf;
-                cache[..n].copy_from_slice(&pg[off..off + n]);
-            }
+            idx_start = chain.pages[ipg].offset + (chain.pages[ipg].len - 4 - idx_sz);
+            let off = idx_start as usize;
+            let n = idx_sz as usize;
+            let (pg_buf, page) = (&mdb.pg_buf, &mut chain.pages[ipg]);
+            page.cache_value[..n].copy_from_slice(&pg_buf[off..off + n]);
         }
 
-        passed = mdb_index_test_sargs(mdb, idx, columns, unsafe { &(*ipg).cache_value });
+        // Snapshot the cache bytes the sarg test reads; `mdb_index_test_sargs`
+        // borrows `mdb` mutably, so we can't hold a `&chain.pages[ipg]` across it.
+        let cache_value = chain.pages[ipg].cache_value;
+        passed = mdb_index_test_sargs(mdb, idx, columns, &cache_value);
         if passed != 0 {
-            unsafe { (*ipg).rc = 1; }
-        } else if unsafe { (*ipg).rc } != 0 {
+            chain.pages[ipg].rc = 1;
+        } else if chain.pages[ipg].rc != 0 {
             return 0;
         }
 
-        unsafe { (*ipg).offset += (*ipg).len; }
+        chain.pages[ipg].offset += chain.pages[ipg].len;
         if passed != 0 {
             break;
         }
     }
 
-    unsafe { (*ipg).len }
+    chain.pages[ipg].len
 }
 
 /*
@@ -874,7 +855,7 @@ pub fn mdb_index_find_row(
     pg: u32,
     row: u16,
 ) -> i32 {
-    let mut ipg: *mut MdbIndexPage;
+    let mut ipg: usize;
     let mut passed: i32 = 0;
     let pg_row: u32 = (pg << 8) | (row as u32 & 0xff);
     let mut datapg_row: u32;
@@ -882,16 +863,16 @@ pub fn mdb_index_find_row(
     let Some(start) = mdb_index_read_bottom_pg(mdb, idx, chain) else {
         return 0;
     };
-    ipg = start.as_ptr();
+    ipg = start;
 
     loop {
-        unsafe { (*ipg).len = 0; }
+        chain.pages[ipg].len = 0;
         /*
          * if no more rows on this leaf, try to find a new leaf
          */
-        if mdb_index_find_next_on_page(&*mdb, unsafe { &mut *ipg }) == 0 {
+        if mdb_index_find_next_on_page(&*mdb, &mut chain.pages[ipg]) == 0 {
             /* back to top? We're done */
-            if (*chain).cur_depth == 1 {
+            if chain.cur_depth == 1 {
                 return 0;
             }
 
@@ -899,27 +880,27 @@ pub fn mdb_index_find_row(
              * unwind the stack until we find something or reach
              * the top.
              */
-            while (*chain).cur_depth > 1 {
-                (*chain).cur_depth -= 1;
+            while chain.cur_depth > 1 {
+                chain.cur_depth -= 1;
                 let Some(next) = mdb_find_next_leaf(mdb, idx, chain) else {
                     return 0;
                 };
-                ipg = next.as_ptr();
-                mdb_index_find_next_on_page(&*mdb, unsafe { &mut *ipg });
+                ipg = next;
+                mdb_index_find_next_on_page(&*mdb, &mut chain.pages[ipg]);
             }
-            if (*chain).cur_depth == 1 {
+            if chain.cur_depth == 1 {
                 return 0;
             }
         }
         /* test row and pg */
         datapg_row = mdb_get_int32_msb(
-            &(*mdb).pg_buf,
-            unsafe { (*ipg).offset + (*ipg).len - 4 },
+            &mdb.pg_buf,
+            chain.pages[ipg].offset + chain.pages[ipg].len - 4,
         ) as u32;
         if pg_row == datapg_row {
             passed = 1;
         }
-        unsafe { (*ipg).offset += (*ipg).len; }
+        chain.pages[ipg].offset += chain.pages[ipg].len;
         if passed != 0 {
             break;
         }

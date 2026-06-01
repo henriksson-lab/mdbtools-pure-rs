@@ -1,38 +1,38 @@
 //! Safe, lifetime-checked Rust API over the raw-pointer `mdb_*` core.
 //!
-//! This module wraps the C-translated `mdb_*` API in lifetime-parameterized
-//! types. Each safe type owns or borrows from another (via `PhantomData`):
+//! This module wraps the now-mostly-safe `mdb_*` API in lifetime-parameterized
+//! types. Owners hold their resource in an `Option<Box<…>>` and free it once on
+//! `Drop`; views hold real `&'a` references into their parent:
 //!
 //! ```text
-//!   Db                       (owns *mut MdbHandle, drops via mdb_close)
-//!   └── Catalog<'a>          (borrows &Db)
-//!   │     └── CatalogEntry<'a>  (borrows &Catalog)
-//!   └── Table<'a>            (borrows &mut Db, drops via mdb_free_tabledef)
-//!         ├── Column<'a>     (borrows &Table)
-//!         └── Rows<'a>       (borrows &mut Table; owns bind buffers)
-//!               └── Row<'a>  (borrows &Rows; lifetime ties view to next fetch)
+//!   Db                       (owns Box<MdbHandle>, drops via mdb_close)
+//!   └── Catalog<'a>          (borrows &MdbHandle)
+//!   │     └── CatalogEntry<'a>  (borrows &MdbCatalogEntry)
+//!   └── Table<'a>            (owns Box<MdbTableDef> + borrows &mut MdbHandle;
+//!   │                         drops via mdb_free_tabledef)
+//!         ├── Column<'a>     (borrows &MdbColumn)
+//!         └── Rows<'a>       (borrows &mut MdbHandle + &mut MdbTableDef)
+//!               └── Row<'a>  (borrows &MdbTableDef; tied to next fetch)
 //! ```
 //!
-//! The raw API is `unsafe`; the safe layer encapsulates the necessary
-//! `unsafe` calls in short blocks at well-defined boundaries.
+//! The remaining `unsafe` is confined to owner boundaries: `Box::from_raw` /
+//! `Box::into_raw` paired with the two `unsafe fn`s `mdb_close` and
+//! `mdb_free_tabledef`.
 //!
 //! There is also a small [`Sql`] wrapper over the SQL engine (`MdbSQL`).
 
 use std::ffi::CString;
 use std::io;
 use std::iter::FusedIterator;
-use std::marker::PhantomData;
-use std::os::raw::c_char;
 use std::path::Path;
-use std::ptr::NonNull;
 
-use crate::libmdb::catalog::{mdb_catalog_entry, mdb_read_catalog};
+use crate::libmdb::catalog::{mdb_catalog_entry_ref, mdb_read_catalog};
 use crate::libmdb::data::{
     mdb_bind_column, mdb_col_bound_len, mdb_col_bound_value, mdb_fetch_row, mdb_rewind_table,
 };
 use crate::libmdb::file::{mdb_close, mdb_open, mdb_read_pg};
 use crate::libmdb::table::{
-    mdb_column, mdb_column_ref, mdb_free_tabledef, mdb_is_system_table, mdb_read_columns,
+    mdb_column_ref, mdb_free_tabledef, mdb_is_system_table, mdb_read_columns,
     mdb_read_table_by_name,
 };
 use crate::mdbtools::{
@@ -191,14 +191,23 @@ impl<'a> IntoIterator for &'a TableData {
 /* Db                                                            */
 /* ============================================================ */
 
-/// An open MDB database. Owns the underlying `*mut MdbHandle` and closes it
-/// on `Drop`.
+/// An open MDB database. Owns the underlying `MdbHandle` (as a `Box`) and
+/// closes it on `Drop`.
 ///
-/// `Db` is intentionally `!Send`/`!Sync` (because `*mut MdbHandle` is) — the
-/// underlying C state machine is not thread-safe.
-#[derive(Debug)]
+/// `Db` is `!Send`/`!Sync` (the handle holds an `Rc<RefCell<…>>`) — the
+/// underlying state machine is not thread-safe.
 pub struct Db {
-    raw: NonNull<MdbHandle>,
+    /// Owned handle. `Option` so `Drop` can `take` it and hand the raw pointer
+    /// to `mdb_close` exactly once.
+    mdb: Option<Box<MdbHandle>>,
+}
+
+impl std::fmt::Debug for Db {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Db")
+            .field("open", &self.mdb.is_some())
+            .finish()
+    }
 }
 
 impl Db {
@@ -222,10 +231,12 @@ impl Db {
         })?;
         let cpath = CString::new(s)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL byte"))?;
-        let raw = { mdb_open(cpath.to_bytes(), flags) };
-        let raw =
-            raw.ok_or_else(|| io::Error::other(format!("mdb_open failed for `{}`", p.display())))?;
-        Ok(Db { raw })
+        let raw = mdb_open(cpath.to_bytes(), flags)
+            .ok_or_else(|| io::Error::other(format!("mdb_open failed for `{}`", p.display())))?;
+        // SAFETY: `mdb_open` returned a freshly allocated, non-null handle that
+        // we now take sole ownership of.
+        let mdb = unsafe { Box::from_raw(raw.as_ptr()) };
+        Ok(Db { mdb: Some(mdb) })
     }
 
     /// Wrap an already-opened raw handle.
@@ -234,19 +245,21 @@ impl Db {
     /// `raw` must be a non-null pointer obtained from a `mdb_*` call and not
     /// already owned by another `Db`. On drop, `mdb_close` will be called.
     pub fn from_raw(raw: *mut MdbHandle) -> Self {
-        Db {
-            raw: NonNull::new(raw).expect("Db::from_raw received NULL"),
-        }
-    }
-
-    #[inline]
-    fn raw_ptr(&self) -> *mut MdbHandle {
-        self.raw.as_ptr()
+        assert!(!raw.is_null(), "Db::from_raw received NULL");
+        // SAFETY: caller contract — `raw` is a valid `mdb_*`-allocated handle
+        // not owned elsewhere; we take sole ownership of it here.
+        let mdb = unsafe { Box::from_raw(raw) };
+        Db { mdb: Some(mdb) }
     }
 
     #[inline]
     fn handle(&self) -> &MdbHandle {
-        unsafe { self.raw.as_ref() }
+        self.mdb.as_deref().unwrap()
+    }
+
+    #[inline]
+    fn handle_box_mut(&mut self) -> &mut MdbHandle {
+        self.mdb.as_deref_mut().unwrap()
     }
 
     /// The Jet/ACCDB version of the file.
@@ -258,7 +271,7 @@ impl Db {
 
     /// Read `page` into the database handle's page buffer and return it.
     pub fn read_page(&mut self, page: u64) -> io::Result<&[u8]> {
-        let rc = unsafe { mdb_read_pg(&mut *self.raw_ptr(), page as u64) };
+        let rc = mdb_read_pg(self.handle_box_mut(), page);
         if rc == 0 {
             Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
@@ -280,12 +293,11 @@ impl Db {
     /// The returned `Catalog` borrows from `self`; you can iterate its
     /// entries, look up by name, etc.
     pub fn read_catalog(&mut self, obj_type: i32) -> Option<Catalog<'_>> {
-        if !unsafe { mdb_read_catalog(&mut *(self.raw_ptr()), obj_type) } {
+        if !mdb_read_catalog(self.handle_box_mut(), obj_type) {
             return None;
         }
         Some(Catalog {
-            mdb: self.raw_ptr(),
-            _db: PhantomData,
+            mdb: self.handle(),
         })
     }
 
@@ -321,22 +333,25 @@ impl Db {
         let cname = CString::new(name).map_err(|_| {
             io::Error::new(io::ErrorKind::InvalidInput, "table name contains NUL byte")
         })?;
-        let raw =
-            unsafe { mdb_read_table_by_name(&mut *self.raw_ptr(), cname.to_bytes(), MDB_TABLE) };
-        let raw = raw.ok_or_else(|| {
-            io::Error::new(io::ErrorKind::NotFound, format!("table `{name}` not found"))
-        })?;
-        if unsafe { !mdb_read_columns(&mut *self.raw_ptr(), &mut *raw.as_ptr()) } {
+        let raw = mdb_read_table_by_name(self.handle_box_mut(), cname.to_bytes(), MDB_TABLE)
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::NotFound, format!("table `{name}` not found"))
+            })?;
+        // SAFETY: `mdb_read_table_by_name` returned a freshly allocated table
+        // def that we now take sole ownership of (freed in `Table`'s `Drop`).
+        let mut tabledef = unsafe { Box::from_raw(raw.as_ptr()) };
+        if !mdb_read_columns(self.handle_box_mut(), &mut tabledef) {
             // free the partial table so we don't leak
-            unsafe { mdb_free_tabledef(raw.as_ptr()) };
+            // SAFETY: `tabledef` is the sole owner of this allocation; we
+            // surrender it to `mdb_free_tabledef` and never touch it again.
+            unsafe { mdb_free_tabledef(Box::into_raw(tabledef)) };
             return Err(io::Error::other(format!(
                 "failed to read columns for table `{name}`"
             )));
         }
         Ok(Table {
-            raw,
-            mdb: self.raw_ptr(),
-            _db: PhantomData,
+            tabledef: Some(tabledef),
+            mdb: self.handle_box_mut(),
         })
     }
 
@@ -375,13 +390,27 @@ impl Db {
 
     /// Access the raw handle (for code that needs to drop into the C API).
     pub fn as_raw(&self) -> *mut MdbHandle {
-        self.raw_ptr()
+        // We only ever expose a pointer derived from the owned `Box`; the `Db`
+        // retains ownership.
+        self.mdb.as_deref().unwrap() as *const MdbHandle as *mut MdbHandle
+    }
+
+    /// Borrow the underlying handle mutably for the now-safe `mdb_*` table-op
+    /// API (which takes `&mut MdbHandle`). Encapsulates the single raw-pointer
+    /// deref so callers don't need their own `unsafe`.
+    #[inline]
+    pub fn handle_mut(&mut self) -> &mut MdbHandle {
+        self.handle_box_mut()
     }
 }
 
 impl Drop for Db {
     fn drop(&mut self) {
-        unsafe { mdb_close(self.raw_ptr()) };
+        if let Some(b) = self.mdb.take() {
+            // SAFETY: we surrender the uniquely-owned handle to `mdb_close`,
+            // which frees it; `take` guarantees this runs at most once.
+            unsafe { mdb_close(Box::into_raw(b)) };
+        }
     }
 }
 
@@ -393,16 +422,22 @@ impl Drop for Db {
 ///
 /// The lifetime ties the catalog to its `Db`; the entries themselves live on
 /// the `MdbHandle` and are freed when the `Db` is dropped.
-#[derive(Debug)]
 pub struct Catalog<'a> {
-    mdb: *const MdbHandle,
-    _db: PhantomData<&'a Db>,
+    mdb: &'a MdbHandle,
+}
+
+impl std::fmt::Debug for Catalog<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Catalog")
+            .field("len", &self.len())
+            .finish()
+    }
 }
 
 impl<'a> Catalog<'a> {
     /// Number of entries in the catalog.
     pub fn len(&self) -> usize {
-        unsafe { (*self.mdb).catalog.len() }
+        self.mdb.catalog.len()
     }
 
     /// True if the catalog has no entries.
@@ -416,7 +451,6 @@ impl<'a> Catalog<'a> {
             mdb: self.mdb,
             idx: 0,
             len: self.len(),
-            _cat: PhantomData,
         }
     }
 
@@ -425,10 +459,8 @@ impl<'a> Catalog<'a> {
         if idx >= self.len() {
             return None;
         }
-        let raw = NonNull::new(unsafe { mdb_catalog_entry(&(*self.mdb).catalog, idx) })?;
         Some(CatalogEntry {
-            raw,
-            _cat: PhantomData,
+            entry: mdb_catalog_entry_ref(&self.mdb.catalog, idx),
         })
     }
 
@@ -461,27 +493,29 @@ impl<'a, 'b> IntoIterator for &'b Catalog<'a> {
 }
 
 /// Iterator over a [`Catalog`]'s entries.
-#[derive(Debug)]
 pub struct CatalogIter<'a> {
-    mdb: *const MdbHandle,
+    mdb: &'a MdbHandle,
     idx: usize,
     len: usize,
-    _cat: PhantomData<&'a ()>,
+}
+
+impl std::fmt::Debug for CatalogIter<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CatalogIter")
+            .field("idx", &self.idx)
+            .field("len", &self.len)
+            .finish()
+    }
 }
 
 impl<'a> Iterator for CatalogIter<'a> {
     type Item = CatalogEntry<'a>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        while self.idx < self.len {
-            let raw = NonNull::new(unsafe { mdb_catalog_entry(&(*self.mdb).catalog, self.idx) });
+        if self.idx < self.len {
+            let entry = mdb_catalog_entry_ref(&self.mdb.catalog, self.idx);
             self.idx += 1;
-            if let Some(raw) = raw {
-                return Some(CatalogEntry {
-                    raw,
-                    _cat: PhantomData,
-                });
-            }
+            return Some(CatalogEntry { entry });
         }
         None
     }
@@ -494,21 +528,34 @@ impl<'a> Iterator for CatalogIter<'a> {
 impl FusedIterator for CatalogIter<'_> {}
 
 /// One entry in the catalog.
-#[derive(Debug)]
 pub struct CatalogEntry<'a> {
-    raw: NonNull<MdbCatalogEntry>,
-    _cat: PhantomData<&'a ()>,
+    entry: &'a MdbCatalogEntry,
+}
+
+impl std::fmt::Debug for CatalogEntry<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CatalogEntry")
+            .field("name", &self.name())
+            .field("object_type", &self.object_type())
+            .finish()
+    }
 }
 
 impl<'a> CatalogEntry<'a> {
     #[inline]
     fn entry(&self) -> &MdbCatalogEntry {
-        unsafe { self.raw.as_ref() }
+        self.entry
     }
 
     /// The object's name (borrowed from the entry).
     pub fn name(&self) -> &str {
         self.entry().name().to_str().unwrap_or("")
+    }
+
+    /// The object's name as a borrowed `&CStr` (byte-faithful, no UTF-8
+    /// assumption).
+    pub fn name_cstr(&self) -> &std::ffi::CStr {
+        self.entry().name()
     }
 
     /// One of the `MDB_TABLE`/`MDB_FORM`/`MDB_QUERY`/... constants.
@@ -523,7 +570,7 @@ impl<'a> CatalogEntry<'a> {
 
     /// True if this is a system table (e.g. `MSysObjects`).
     pub fn is_system(&self) -> bool {
-        unsafe { mdb_is_system_table(self.raw.as_ref()) != 0 }
+        mdb_is_system_table(self.entry) != 0
     }
 
     /// True if this is a user table (non-system MDB_TABLE).
@@ -543,7 +590,7 @@ impl<'a> CatalogEntry<'a> {
 
     /// Access the raw entry pointer (for interop with the C API).
     pub fn as_raw(&self) -> *mut MdbCatalogEntry {
-        self.raw.as_ptr()
+        self.entry as *const MdbCatalogEntry as *mut MdbCatalogEntry
     }
 }
 
@@ -553,24 +600,33 @@ impl<'a> CatalogEntry<'a> {
 
 /// A table whose columns have been read. Frees the underlying `MdbTableDef`
 /// on drop.
-#[derive(Debug)]
 pub struct Table<'a> {
-    raw: NonNull<MdbTableDef>,
+    /// Owned table definition. `Option` so `Drop` can `take` it and free the
+    /// allocation exactly once via `mdb_free_tabledef`.
+    tabledef: Option<Box<MdbTableDef>>,
     /// The owning database handle (needed by the table-op API now that the
-    /// `entry.mdb` back-pointer is gone).
-    mdb: *mut MdbHandle,
-    _db: PhantomData<&'a mut Db>,
+    /// `entry.mdb` back-pointer is gone). Borrowed mutably from the `Db`.
+    mdb: &'a mut MdbHandle,
+}
+
+impl std::fmt::Debug for Table<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Table")
+            .field("name", &self.name())
+            .field("num_cols", &self.num_cols())
+            .finish()
+    }
 }
 
 impl<'a> Table<'a> {
     #[inline]
-    fn raw_ptr(&self) -> *mut MdbTableDef {
-        self.raw.as_ptr()
+    fn table(&self) -> &MdbTableDef {
+        self.tabledef.as_deref().unwrap()
     }
 
     #[inline]
-    fn table(&self) -> &MdbTableDef {
-        unsafe { self.raw.as_ref() }
+    fn table_mut(&mut self) -> &mut MdbTableDef {
+        self.tabledef.as_deref_mut().unwrap()
     }
 
     /// Table name.
@@ -594,10 +650,9 @@ impl<'a> Table<'a> {
         let t = self.table();
         let len = t.columns.len();
         ColumnsIter {
-            table: t as *const MdbTableDef,
+            table: t,
             idx: 0,
             len,
-            _t: PhantomData,
         }
     }
 
@@ -630,30 +685,51 @@ impl<'a> Table<'a> {
     /// (the same behaviour you get from the C `mdb-export` tool).
     pub fn rows(&mut self) -> Rows<'_> {
         let ncols = self.num_cols() as usize;
-        unsafe {
+        {
+            let def = self.table_mut();
             for i in 0..ncols {
-                mdb_bind_column(&mut *self.raw_ptr(), (i + 1) as i32, MDB_BIND_SIZE);
+                mdb_bind_column(def, (i + 1) as i32, MDB_BIND_SIZE);
             }
-            mdb_rewind_table(&mut *self.raw_ptr());
+            mdb_rewind_table(def);
         }
+        // Borrow the handle and the (disjoint) owned table-def mutably at once.
+        let mdb: &mut MdbHandle = &mut *self.mdb;
+        let def: &mut MdbTableDef = self.tabledef.as_deref_mut().unwrap();
         Rows {
-            raw: self.raw,
-            mdb: self.mdb,
+            def,
+            mdb,
             ncols,
             exhausted: false,
-            _t: PhantomData,
         }
     }
 
     /// Access the raw `MdbTableDef` pointer.
     pub fn as_raw(&self) -> *mut MdbTableDef {
-        self.raw_ptr()
+        self.tabledef.as_deref().unwrap() as *const MdbTableDef as *mut MdbTableDef
     }
 
     /// Access the owning raw `MdbHandle` pointer (for the table-op C API, which
     /// now takes the handle explicitly).
     pub fn as_raw_handle(&self) -> *mut MdbHandle {
-        self.mdb
+        &*self.mdb as *const MdbHandle as *mut MdbHandle
+    }
+
+    /// Borrow the table definition mutably for the now-safe `mdb_*` table-op
+    /// API.
+    #[inline]
+    pub fn def_mut(&mut self) -> &mut MdbTableDef {
+        self.table_mut()
+    }
+
+    /// Borrow both the owning handle and the table definition mutably at once.
+    /// They live in disjoint allocations (the table-def is owned by this
+    /// `Table`, the handle is borrowed from the `Db`), so handing out two
+    /// `&mut` is sound and expressible directly.
+    #[inline]
+    pub fn handle_and_def(&mut self) -> (&mut MdbHandle, &mut MdbTableDef) {
+        let mdb: &mut MdbHandle = &mut *self.mdb;
+        let def: &mut MdbTableDef = self.tabledef.as_deref_mut().unwrap();
+        (mdb, def)
     }
 }
 
@@ -668,7 +744,12 @@ impl<'a, 'b> IntoIterator for &'b Table<'a> {
 
 impl<'a> Drop for Table<'a> {
     fn drop(&mut self) {
-        unsafe { mdb_free_tabledef(self.raw_ptr()) };
+        if let Some(b) = self.tabledef.take() {
+            // SAFETY: we surrender the uniquely-owned table-def to
+            // `mdb_free_tabledef`, which frees it; `take` guarantees this runs
+            // at most once.
+            unsafe { mdb_free_tabledef(Box::into_raw(b)) };
+        }
     }
 }
 
@@ -677,27 +758,29 @@ impl<'a> Drop for Table<'a> {
 /* ============================================================ */
 
 /// Iterator over [`Column`]s in a [`Table`].
-#[derive(Debug)]
 pub struct ColumnsIter<'a> {
-    table: *const MdbTableDef,
+    table: &'a MdbTableDef,
     idx: usize,
     len: usize,
-    _t: PhantomData<&'a Table<'a>>,
+}
+
+impl std::fmt::Debug for ColumnsIter<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ColumnsIter")
+            .field("idx", &self.idx)
+            .field("len", &self.len)
+            .finish()
+    }
 }
 
 impl<'a> Iterator for ColumnsIter<'a> {
     type Item = Column<'a>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        while self.idx < self.len {
-            let raw = unsafe { mdb_column(&(*self.table).columns, self.idx) };
+        if self.idx < self.len {
+            let col = mdb_column_ref(&self.table.columns, self.idx);
             self.idx += 1;
-            if let Some(raw) = NonNull::new(raw) {
-                return Some(Column {
-                    raw,
-                    _t: PhantomData,
-                });
-            }
+            return Some(Column { col });
         }
         None
     }
@@ -710,16 +793,23 @@ impl<'a> Iterator for ColumnsIter<'a> {
 impl FusedIterator for ColumnsIter<'_> {}
 
 /// One column of a [`Table`].
-#[derive(Debug)]
 pub struct Column<'a> {
-    raw: NonNull<MdbColumn>,
-    _t: PhantomData<&'a ()>,
+    col: &'a MdbColumn,
+}
+
+impl std::fmt::Debug for Column<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Column")
+            .field("name", &self.name())
+            .field("col_type", &self.col_type())
+            .finish()
+    }
 }
 
 impl<'a> Column<'a> {
     #[inline]
     fn column(&self) -> &MdbColumn {
-        unsafe { self.raw.as_ref() }
+        self.col
     }
 
     /// Column name (borrowed from the underlying `MdbColumn`).
@@ -759,7 +849,7 @@ impl<'a> Column<'a> {
 
     /// Access the raw `MdbColumn` pointer.
     pub fn as_raw(&self) -> *mut MdbColumn {
-        self.raw.as_ptr()
+        self.col as *const MdbColumn as *mut MdbColumn
     }
 }
 
@@ -772,13 +862,22 @@ impl<'a> Column<'a> {
 ///
 /// Use [`Rows::next_row`] to fetch the next row as a borrowed [`Row<'_>`], or
 /// the `Iterator` impl which yields owned `Vec<String>` per row.
-#[derive(Debug)]
 pub struct Rows<'a> {
-    raw: NonNull<MdbTableDef>,
-    mdb: *mut MdbHandle,
+    /// Borrowed (disjoint) table definition owned by the parent `Table`.
+    def: &'a mut MdbTableDef,
+    /// Borrowed handle from the parent `Db`.
+    mdb: &'a mut MdbHandle,
     ncols: usize,
     exhausted: bool,
-    _t: PhantomData<&'a mut Table<'a>>,
+}
+
+impl std::fmt::Debug for Rows<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Rows")
+            .field("ncols", &self.ncols)
+            .field("exhausted", &self.exhausted)
+            .finish()
+    }
 }
 
 impl<'a> Rows<'a> {
@@ -789,15 +888,14 @@ impl<'a> Rows<'a> {
         if self.exhausted {
             return None;
         }
-        let rc = unsafe { mdb_fetch_row(&mut *self.mdb, &mut *self.raw.as_ptr()) };
+        let rc = mdb_fetch_row(self.mdb, self.def);
         if rc == 0 {
             self.exhausted = true;
             None
         } else {
             Some(Row {
-                raw: self.raw,
+                def: self.def,
                 ncols: self.ncols,
-                _t: PhantomData,
             })
         }
     }
@@ -826,11 +924,15 @@ impl FusedIterator for Rows<'_> {}
 
 /// A view of the most recently fetched row. Lifetime borrows the `Rows`
 /// iterator, so the view is invalidated by the next fetch.
-#[derive(Debug)]
 pub struct Row<'a> {
-    raw: NonNull<MdbTableDef>,
+    def: &'a MdbTableDef,
     ncols: usize,
-    _t: PhantomData<&'a ()>,
+}
+
+impl std::fmt::Debug for Row<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Row").field("ncols", &self.ncols).finish()
+    }
 }
 
 impl<'a> Row<'a> {
@@ -854,16 +956,14 @@ impl<'a> Row<'a> {
         if idx >= self.ncols {
             return None;
         }
-        unsafe {
-            let col = mdb_column_ref(&self.raw.as_ref().columns, idx);
-            let len = mdb_col_bound_len(col) as usize;
-            let buf = mdb_col_bound_value(col);
-            // Some columns NUL-terminate within `len`; trim to the first NUL.
-            let upper = std::cmp::min(len, buf.len());
-            let slice = &buf[..upper];
-            let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
-            Some(std::str::from_utf8(&slice[..end]).unwrap_or(""))
-        }
+        let col = mdb_column_ref(&self.def.columns, idx);
+        let len = mdb_col_bound_len(col) as usize;
+        let buf = mdb_col_bound_value(col);
+        // Some columns NUL-terminate within `len`; trim to the first NUL.
+        let upper = std::cmp::min(len, buf.len());
+        let slice = &buf[..upper];
+        let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
+        Some(std::str::from_utf8(&slice[..end]).unwrap_or(""))
     }
 
     /// Iterate column values.
@@ -923,7 +1023,7 @@ impl FusedIterator for RowIter<'_> {}
 /* ============================================================ */
 
 use crate::sql::mdbsql::{
-    mdb_sql_bound_value, mdb_sql_close, mdb_sql_exit, mdb_sql_fetch_row, mdb_sql_init,
+    mdb_sql_bound_value, mdb_sql_close, mdb_sql_exit, mdb_sql_fetch_cur_row, mdb_sql_init,
     mdb_sql_open, mdb_sql_run_query, MdbSQL, MdbSQLColumn,
 };
 
@@ -938,9 +1038,18 @@ use crate::sql::mdbsql::{
 ///     println!("{} | {}", row.get(0).unwrap_or(""), row.get(1).unwrap_or(""));
 /// }
 /// ```
-#[derive(Debug)]
 pub struct Sql {
-    raw: NonNull<MdbSQL>,
+    /// Owned SQL state. `Option` so `Drop` can `take` it and hand the raw
+    /// pointer to `mdb_sql_exit` exactly once.
+    sql: Option<Box<MdbSQL>>,
+}
+
+impl std::fmt::Debug for Sql {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Sql")
+            .field("open", &self.sql.is_some())
+            .finish()
+    }
 }
 
 impl Sql {
@@ -956,27 +1065,29 @@ impl Sql {
         if raw.is_null() {
             return Err(io::Error::other("mdb_sql_init returned NULL"));
         }
-        let h = unsafe { mdb_sql_open(&mut *raw, cpath.to_bytes()) };
+        // SAFETY: `mdb_sql_init` returned a freshly allocated, non-null state
+        // that we now take sole ownership of.
+        let mut boxed = unsafe { Box::from_raw(raw) };
+        let h = mdb_sql_open(&mut boxed, cpath.to_bytes());
         if h.is_none() {
-            mdb_sql_exit(raw);
+            // `mdb_sql_exit` frees the state; surrender ownership to it.
+            mdb_sql_exit(Box::into_raw(boxed));
             return Err(io::Error::other(format!(
                 "mdb_sql_open failed for `{}`",
                 p.display()
             )));
         }
-        Ok(Sql {
-            raw: NonNull::new(raw).expect("mdb_sql_init returned non-null"),
-        })
-    }
-
-    #[inline]
-    fn raw_ptr(&self) -> *mut MdbSQL {
-        self.raw.as_ptr()
+        Ok(Sql { sql: Some(boxed) })
     }
 
     #[inline]
     fn sql(&self) -> &MdbSQL {
-        unsafe { self.raw.as_ref() }
+        self.sql.as_deref().unwrap()
+    }
+
+    #[inline]
+    fn sql_box_mut(&mut self) -> &mut MdbSQL {
+        self.sql.as_deref_mut().unwrap()
     }
 
     /// Run a query. Returns a `SqlRows` iterator over the result set, or
@@ -990,7 +1101,7 @@ impl Sql {
         let q = CString::new(sql_text).map_err(|_| {
             io::Error::new(io::ErrorKind::InvalidInput, "SQL text contains NUL byte")
         })?;
-        let ok = unsafe { mdb_sql_run_query(&mut *self.raw_ptr(), q.to_bytes()) };
+        let ok = mdb_sql_run_query(self.sql_box_mut(), q.to_bytes());
         if !ok {
             return Err(io::Error::other("mdb_sql_run_query failed"));
         }
@@ -1001,15 +1112,14 @@ impl Sql {
             return Err(io::Error::other("query did not produce a result table"));
         }
         Ok(SqlRows {
-            sql: self.raw,
+            sql: self.sql_box_mut(),
             exhausted: false,
-            _s: PhantomData,
         })
     }
 
     /// Access the raw `MdbSQL` pointer.
     pub fn as_raw(&self) -> *mut MdbSQL {
-        self.raw_ptr()
+        self.sql.as_deref().unwrap() as *const MdbSQL as *mut MdbSQL
     }
 }
 
@@ -1018,22 +1128,31 @@ impl Drop for Sql {
         // mdb_sql_close closes the handle if open; mdb_sql_exit frees
         // the rest. mdb_sql_exit also calls mdb_close internally when
         // mdb is non-null, so just call exit.
-        mdb_sql_exit(self.raw_ptr());
+        if let Some(b) = self.sql.take() {
+            mdb_sql_exit(Box::into_raw(b));
+        }
     }
 }
 
 /// Iterator over rows from a [`Sql::query`].
-#[derive(Debug)]
 pub struct SqlRows<'a> {
-    sql: NonNull<MdbSQL>,
+    sql: &'a mut MdbSQL,
     exhausted: bool,
-    _s: PhantomData<&'a mut Sql>,
+}
+
+impl std::fmt::Debug for SqlRows<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SqlRows")
+            .field("num_columns", &self.num_columns())
+            .field("exhausted", &self.exhausted)
+            .finish()
+    }
 }
 
 impl<'a> SqlRows<'a> {
     #[inline]
     fn sql(&self) -> &MdbSQL {
-        unsafe { self.sql.as_ref() }
+        self.sql
     }
 
     /// Number of columns in the result set.
@@ -1065,24 +1184,16 @@ impl<'a> SqlRows<'a> {
         if self.exhausted {
             return None;
         }
-        // `cur_table` lives inside `*self.sql`; take a raw pointer to it (no live
-        // borrow) so the two `&mut` args of `mdb_sql_fetch_row` don't conflict.
-        let cur: *mut MdbTableDef = match unsafe { (*self.sql.as_ptr()).cur_table.as_deref_mut() } {
-            Some(t) => t,
-            None => {
-                self.exhausted = true;
-                return None;
-            }
-        };
-        let rc = unsafe { mdb_sql_fetch_row(&mut *self.sql.as_ptr(), &mut *cur) };
+        // `mdb_sql_fetch_cur_row` fetches against the SQL state's own current
+        // table, taking disjoint `&mut` borrows of `sql.mdb` and
+        // `sql.cur_table` internally — no interior aliasing needed here. It
+        // returns 0 when there is no current table (treated as end-of-rows).
+        let rc = mdb_sql_fetch_cur_row(self.sql);
         if rc == 0 {
             self.exhausted = true;
             None
         } else {
-            Some(SqlRow {
-                sql: self.sql,
-                _r: PhantomData,
-            })
+            Some(SqlRow { sql: self.sql })
         }
     }
 
@@ -1138,25 +1249,29 @@ impl<'a> Drop for SqlRows<'a> {
         // Close the result set so the engine is ready for the next query.
         // (mdb_sql_close closes the *file*; here we just reset the result
         // set.)
-        unsafe {
-            // mdb_sql_reset is the canonical reset; call via the public
-            // re-export.
-            crate::sql::mdbsql::mdb_sql_reset(&mut *self.sql.as_ptr());
-        }
+        // mdb_sql_reset is the canonical reset; call via the public
+        // re-export.
+        crate::sql::mdbsql::mdb_sql_reset(self.sql);
     }
 }
 
 /// A SQL result row. Borrows from the [`SqlRows`] iterator.
-#[derive(Debug)]
 pub struct SqlRow<'a> {
-    sql: NonNull<MdbSQL>,
-    _r: PhantomData<&'a ()>,
+    sql: &'a MdbSQL,
+}
+
+impl std::fmt::Debug for SqlRow<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SqlRow")
+            .field("len", &self.len())
+            .finish()
+    }
 }
 
 impl<'a> SqlRow<'a> {
     #[inline]
     fn sql(&self) -> &MdbSQL {
-        unsafe { self.sql.as_ref() }
+        self.sql
     }
 
     /// Number of columns.

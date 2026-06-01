@@ -1,10 +1,8 @@
 //! Translation of `src/libmdb/like.c`
 
-use crate::libmdb::fakeglib::c_str_bytes;
 use crate::libmdb::options::*;
 use crate::mdb_debug;
 use crate::mdbtools::MDB_DEBUG_LIKE;
-use std::os::raw::c_char;
 
 /// strncmp-like compare over byte slices: stops at first NUL or after `n`
 /// bytes, returning a C-`strncmp`-shaped int (`0` on equal-prefix).
@@ -21,11 +19,6 @@ fn r_strncmp_bytes(a: &[u8], b: &[u8], n: usize) -> i32 {
         }
     }
     0
-}
-
-#[inline]
-unsafe fn cstr_bytes<'a>(p: *const c_char) -> &'a [u8] {
-    c_str_bytes(p)
 }
 
 /// Tests the byte string @s to see if it matches the search pattern @r.  In

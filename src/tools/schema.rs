@@ -150,7 +150,7 @@ impl SchemaExportOptions {
 }
 
 pub fn run(args: Args) -> i32 {
-    unsafe {
+    {
         if args.version {
             println!("{}", MDB_FULL_VERSION);
             let extra = args.file.is_some() || args.backend.is_some();
@@ -172,10 +172,8 @@ pub fn run(args: Args) -> i32 {
                 std::process::exit(1);
             }
         };
-        let mdb = db.as_raw();
-
         if let Some(backend) = args.backend.as_deref() {
-            if mdb_set_default_backend(&mut *mdb, backend.as_bytes()) == 0 {
+            if mdb_set_default_backend(db.handle_mut(), backend.as_bytes()) == 0 {
                 eprintln!("Invalid backend type");
                 std::process::exit(1);
             }
@@ -194,7 +192,7 @@ pub fn run(args: Args) -> i32 {
         let success = {
             let mut out = std::io::stdout().lock();
             mdb_print_schema(
-                &mut *mdb,
+                db.handle_mut(),
                 &mut out,
                 tabname_bytes,
                 namespace_bytes,

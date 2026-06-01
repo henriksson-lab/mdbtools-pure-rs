@@ -67,9 +67,7 @@ pub fn run(args: Args) -> i32 {
         Ok(db) => db,
         Err(_) => return 1,
     };
-    if let Some(table_owner) = db.read_table(&args.table) {
-        let table_raw = table_owner.as_raw();
-        let mdb_raw = table_owner.as_raw_handle();
+    if let Some(mut table_owner) = db.read_table(&args.table) {
         let columns: Vec<UpdateColumn> = (&table_owner)
             .into_iter()
             .map(|col| UpdateColumn {
@@ -77,9 +75,8 @@ pub fn run(args: Args) -> i32 {
                 name: col.name().to_owned(),
             })
             .collect();
-        // SAFETY: `mdb_raw`/`table_raw` are the live, disjoint handle and
-        // table-def owned by `table_owner`.
-        mdb_read_indices(unsafe { &mut *mdb_raw }, unsafe { &mut *table_raw });
+        let (mdb, table) = table_owner.handle_and_def();
+        mdb_read_indices(mdb, table);
         // C: printf("updstr %s\n", updstr);
         {
             let stdout = std::io::stdout();
@@ -94,17 +91,10 @@ pub fn run(args: Args) -> i32 {
             Some(pos) => (&updstr[..pos], &updstr[pos + 1..]),
             None => (updstr, b"".as_slice()),
         };
-        // SAFETY: `data` outlives the use of the bound column below; `table_raw`
-        // is live.
-        let colnum = unsafe { data.bind_by_bytes(&mut *table_raw, colname, None) };
+        let colnum = data.bind_by_bytes(table, colname, None);
         // C: printf("column %d\n", colnum);
         println!("column {colnum}");
-        read_to_row(
-            unsafe { &mut *mdb_raw },
-            unsafe { &mut *table_raw },
-            args.sargs.as_bytes(),
-            &columns,
-        );
+        read_to_row(mdb, table, args.sargs.as_bytes(), &columns);
         // C: printf("current value of %s is %s, changing to %s\n", colname, data, colval);
         {
             let stdout = std::io::stdout();
@@ -119,10 +109,7 @@ pub fn run(args: Args) -> i32 {
         }
 
         data.set_value(colval);
-        // SAFETY: `mdb_raw`/`table_raw` are live and disjoint.
-        unsafe {
-            mdb_update_row(&mut *mdb_raw, &mut *table_raw);
-        }
+        mdb_update_row(mdb, table);
     }
 
     0

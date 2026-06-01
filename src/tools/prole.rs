@@ -34,17 +34,14 @@ pub fn run(args: Args) -> i32 {
         Ok(db) => db,
         Err(_) => return 1,
     };
-    let Some(table) = db.read_table(table_name) else {
+    let Some(mut table) = db.read_table(table_name) else {
         return 0;
     };
 
-    let mdb_raw = table.as_raw_handle();
-    let table_raw = table.as_raw();
-    // SAFETY: `mdb_raw`/`table_raw` are the live, disjoint handle and table-def
-    // owned by `table`.
+    let (mdb, table_def) = table.handle_and_def();
     dump_ole(
-        unsafe { &mut *mdb_raw },
-        unsafe { &mut *table_raw },
+        mdb,
+        table_def,
         column_name.as_bytes(),
         args.sargs.as_deref().map(str::as_bytes),
     );
@@ -61,11 +58,7 @@ fn dump_ole(
     let mut ole_data = RawBuffer::new(200000);
     let mut sarg = MdbSarg::default();
 
-    // SAFETY: `ole_data` outlives the fetch loop, keeping the bound buffer alive
-    // while the raw layer aliases it.
-    unsafe {
-        ole_data.bind_by_bytes(table, colname, None);
-    }
+    ole_data.bind_by_bytes(table, colname, None);
 
     if let Some(sargname) = sargname {
         let mut parts = sargname.split(|&b| b == b' ').filter(|p| !p.is_empty());

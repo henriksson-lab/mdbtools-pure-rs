@@ -231,20 +231,18 @@ pub fn mdb_read_catalog(mdb: &mut MdbHandle, objtype: i32) -> bool {
                     e.flags =
                         c_atol_bytes(nul_terminated_bytes(mdb_col_bound_value(col_flags_p))) as i32;
                 }
-                // Push the value, then re-derive a raw pointer to it from the
-                // Vec for the `(*entry).props = …` write below (no further
-                // catalog push happens this iteration, so the address is stable).
-                let entry: *mut MdbCatalogEntry = {
-                    let m = &mut *mdb;
-                    m.num_catalog += 1;
-                    m.catalog.push(entry_val);
-                    m.catalog.last_mut().unwrap() as *mut MdbCatalogEntry
-                };
+                // Push the value; the entry we just appended stays the last
+                // catalog element for the rest of this iteration (no further
+                // push happens), so we re-borrow it via `last_mut()` to write
+                // its `props` after the intervening `&mut *mdb` calls finish.
+                mdb.num_catalog += 1;
+                mdb.catalog.push(entry_val);
                 if mdb_col_bound_len(mdb_column_ref(&table_box.columns, col_props_i)) != 0 {
                     let col_props = &mut table_box.columns[col_props_i];
                     let kkd = mdb_ole_read_full(&mut *mdb, col_props);
                     if !kkd.is_empty() {
-                        unsafe { (*entry).props = mdb_kkd_to_props(&mut *mdb, &kkd); }
+                        let props = mdb_kkd_to_props(&mut *mdb, &kkd);
+                        mdb.catalog.last_mut().unwrap().props = props;
                     }
                 }
             }

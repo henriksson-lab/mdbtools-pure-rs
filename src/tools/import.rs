@@ -52,7 +52,7 @@ const USAGE_LINE: &str =
     "Usage:\n  mdbtools import [OPTION...] <mdbfile> <table> <csvfile> - import data into MDB file";
 
 pub fn run(args: Args) -> i32 {
-    unsafe {
+    {
         let header_rows: i32 = args.header;
 
         // -d delimiter; default ",".
@@ -80,13 +80,10 @@ pub fn run(args: Args) -> i32 {
             Ok(db) => db,
             Err(_) => return 1,
         };
-        let Some(table_owner) = db.read_table(&args.rest[1]) else {
+        let Some(mut table_owner) = db.read_table(&args.rest[1]) else {
             eprintln!("Table {} not found in database", args.rest[1]);
             return 1;
         };
-        let table = table_owner.as_raw();
-        mdb_read_indices(&mut *table_owner.as_raw_handle(), &mut *table);
-        mdb_rewind_table(&mut *table);
         let columns: Vec<ImportColumn> = table_owner
             .columns()
             .map(|col| ImportColumn {
@@ -96,6 +93,9 @@ pub fn run(args: Args) -> i32 {
                 col_type: col.col_type(),
             })
             .collect();
+        let (mdb, table) = table_owner.handle_and_def();
+        mdb_read_indices(mdb, table);
+        mdb_rewind_table(table);
 
         /*
          * open the CSV file and read any header rows
@@ -120,7 +120,7 @@ pub fn run(args: Args) -> i32 {
         }
 
         let row: i32 = 1; // Mirrors the original, which reports a constant row number.
-        let table_num_cols = (*table).num_cols;
+        let table_num_cols = table.num_cols;
         let mut row_fields = ImportRow::new(table_num_cols as usize);
 
         loop {
@@ -130,12 +130,10 @@ pub fn run(args: Args) -> i32 {
             };
             // Ensure NUL-terminated (the C code passes a C string into prep_row).
             line_bytes.push(0);
-            let num_fields = prep_row(
-                &columns,
-                &mut line_bytes,
-                delimiter,
-                &mut row_fields,
-            );
+            // SAFETY: `prep_row` does C-string parsing over the NUL-terminated
+            // `line_bytes` and reads each `ImportColumn`'s captured raw pointer;
+            // the buffer is live and NUL-bounded for the call.
+            let num_fields = unsafe { prep_row(&columns, &mut line_bytes, delimiter, &mut row_fields) };
             if num_fields == 0 {
                 eprintln!("Aborting import at row {}", row);
                 return 1;
@@ -143,7 +141,7 @@ pub fn run(args: Args) -> i32 {
             /*
              * all the prep work is done, let's add the row
              */
-            mdb_insert_row(&mut *table_owner.as_raw_handle(), &mut *table, num_fields, row_fields.as_slice());
+            mdb_insert_row(mdb, table, num_fields, row_fields.as_slice());
         }
 
         drop(in_reader);

@@ -34,7 +34,7 @@ pub fn run(_args: Args) -> i32 {
         }
     };
 
-    let Some(table) = db.read_table(TABLE_NAME.to_str().unwrap_or("Orders")) else {
+    let Some(mut table) = db.read_table(TABLE_NAME.to_str().unwrap_or("Orders")) else {
         std::process::exit(1);
     };
 
@@ -42,12 +42,8 @@ pub fn run(_args: Args) -> i32 {
         .into_iter()
         .map(|col| col.name().to_owned())
         .collect();
-    let mdb_raw = table.as_raw_handle();
-    let table_raw = table.as_raw();
-    // SAFETY: `mdb_raw`/`table_raw` are the live handle and table-def owned by
-    // `table`; they reference disjoint objects, so the two mutable reborrows do
-    // not alias.
-    print_table(unsafe { &mut *mdb_raw }, unsafe { &mut *table_raw }, &column_names);
+    let (mdb, table_def) = table.handle_and_def();
+    print_table(mdb, table_def, &column_names);
     0
 }
 

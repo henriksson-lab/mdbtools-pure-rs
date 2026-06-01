@@ -121,7 +121,7 @@ pub struct Args {
 }
 
 pub fn run(args: Args) -> i32 {
-    unsafe {
+    {
         let mut list_only: i32 = if args.list { 1 } else { 0 };
         let line_break: i32 = if args.newline { 1 } else { 0 };
         let mut query_name_cs: Option<CString> = None;
@@ -167,9 +167,7 @@ pub fn run(args: Args) -> i32 {
                 return 1;
             }
         };
-        let mdb = db.as_raw();
-
-        mdb_set_bind_size(&mut *mdb, bind_size);
+        mdb_set_bind_size(db.handle_mut(), bind_size);
 
         /* read the catalog */
         let catalog = match db.read_catalog(MDB_ANY) {
@@ -193,9 +191,9 @@ pub fn run(args: Args) -> i32 {
             let query_object_name = catalog
                 .iter()
                 .find(|entry| {
-                    entry.object_type() == MDB_QUERY && (*entry.as_raw()).name() == query_name
+                    entry.object_type() == MDB_QUERY && entry.name_cstr() == query_name
                 })
-                .map(|entry| (*entry.as_raw()).name().to_owned());
+                .map(|entry| entry.name_cstr().to_owned());
 
             let Some(query_object_name) = query_object_name else {
                 let qn = query_name.to_string_lossy();
@@ -210,10 +208,10 @@ pub fn run(args: Args) -> i32 {
                 return 0;
             };
 
-            let Some(table_owner) = db.read_table("MSysQueries") else {
+            let Some(mut table_owner) = db.read_table("MSysQueries") else {
                 return 0;
             };
-            let table = table_owner.as_raw();
+            let (mdb, table) = table_owner.handle_and_def();
 
             fields.attribute.bind_by_cstr(table, c"Attribute", None);
             fields.expression.bind_by_cstr(table, c"Expression", None);
@@ -223,9 +221,9 @@ pub fn run(args: Args) -> i32 {
             fields.objectid.bind_by_cstr(table, c"ObjectId", None);
             fields.order.bind_by_cstr(table, c"Order", None);
 
-            mdb_rewind_table(&mut *table);
+            mdb_rewind_table(table);
 
-            while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
+            while mdb_fetch_row(mdb, table) != 0 {
                 if query_id.as_slice() == fields.objectid.cstr_slice() {
                     flagint = catoi(fields.flag.cstr_slice());
                     //we have a row for our query
@@ -328,29 +326,23 @@ fn list_queries(catalog: &Catalog<'_>, line_break: i32, delimiter: Option<&[u8]>
 
 /// char * mdb_get_query_id(MdbHandle *mdb, char *query)
 fn mdb_get_query_id(db: &mut Db, query: &[u8]) -> Option<Vec<u8>> {
-    let mdb_raw = db.as_raw();
-    // SAFETY: `mdb_raw` is the live handle owned by `db`.
-    let bind_size = unsafe { (*mdb_raw).bind_size };
+    let bind_size = db.handle_mut().bind_size;
     let mut id = RawBuffer::new(bind_size);
     let mut name = RawBuffer::new(bind_size);
 
-    let table_owner = db.read_table("MSysObjects")?;
-    let table_raw = table_owner.as_raw();
+    let mut table_owner = db.read_table("MSysObjects")?;
+    let (mdb, table) = table_owner.handle_and_def();
 
     let mut result = None;
-    // SAFETY: `id`/`name` outlive the fetch loop, keeping the bound buffers
-    // alive while the raw layer aliases them; `table_raw` is live.
-    unsafe {
-        id.bind_by_cstr(&mut *table_raw, c"Id", None);
-        name.bind_by_cstr(&mut *table_raw, c"Name", None);
+    id.bind_by_cstr(table, c"Id", None);
+    name.bind_by_cstr(table, c"Name", None);
 
-        mdb_rewind_table(&mut *table_raw);
+    mdb_rewind_table(table);
 
-        while mdb_fetch_row(&mut *mdb_raw, &mut *table_raw) != 0 {
-            if query == name.cstr_slice() {
-                result = Some(id.cstr_slice().to_vec());
-                break;
-            }
+    while mdb_fetch_row(mdb, table) != 0 {
+        if query == name.cstr_slice() {
+            result = Some(id.cstr_slice().to_vec());
+            break;
         }
     }
 

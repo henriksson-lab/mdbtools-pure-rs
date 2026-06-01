@@ -241,7 +241,7 @@ fn opt_to_vec(opt: &Option<String>) -> Option<Vec<u8>> {
 }
 
 pub fn run(args: Args) -> i32 {
-    unsafe {
+    {
         // Translate clap-parsed args into the original C-style locals. Each
         // `*_storage` is an owned, NUL-terminated byte buffer so it can back a
         // C-string pointer for the downstream raw calls.
@@ -323,39 +323,35 @@ pub fn run(args: Args) -> i32 {
             Ok(db) => db,
             Err(_) => return 1,
         };
-        let mdb = db.as_raw();
 
         if let Some(s) = &date_fmt_storage {
-            mdb_set_date_fmt(&mut *mdb, vec_content(s));
+            mdb_set_date_fmt(db.handle_mut(), vec_content(s));
         }
 
         if let Some(s) = &shortdate_fmt_storage {
-            mdb_set_shortdate_fmt(&mut *mdb, vec_content(s));
+            mdb_set_shortdate_fmt(db.handle_mut(), vec_content(s));
         }
 
         if boolean_words != 0 {
-            mdb_set_boolean_fmt_words(&mut *mdb);
+            mdb_set_boolean_fmt_words(db.handle_mut());
         }
 
-        mdb_set_bind_size(&mut *mdb, EXPORT_BIND_SIZE);
+        mdb_set_bind_size(db.handle_mut(), EXPORT_BIND_SIZE);
 
         if let Some(dialect) = insert_dialect {
-            if mdb_set_default_backend(&mut *mdb, dialect) == 0 {
+            if mdb_set_default_backend(db.handle_mut(), dialect) == 0 {
                 eprintln!("Invalid backend type");
                 return 1;
             }
         }
 
-        let Some(table_owner) = db.read_table(&args.table) else {
+        let Some(mut table_owner) = db.read_table(&args.table) else {
             eprintln!(
                 "Error: Table {} does not exist in this database.",
                 args.table
             );
             return 1;
         };
-        let table = table_owner.as_raw();
-
-        mdb_rewind_table(&mut *table);
 
         // Cache fields that are stable across the fetch loop.
         let columns: Vec<OutputColumn> = table_owner
@@ -364,8 +360,11 @@ pub fn run(args: Args) -> i32 {
             .collect();
         let num_cols = columns.len();
 
+        let (mdb, table) = table_owner.handle_and_def();
+        mdb_rewind_table(table);
+
         let mut bound = BindBuffers::new(num_cols, EXPORT_BIND_SIZE);
-        if let Err(column) = bound.bind_all(&mut *table) {
+        if let Err(column) = bound.bind_all(table) {
             eprintln!("Failed to bind column {column}");
             return 1;
         }
@@ -384,12 +383,12 @@ pub fn run(args: Args) -> i32 {
                 write_cstr_bytes(&mut outfile, row_delimiter);
             }
 
-            if (*(*mdb).default_backend_ptr()).capabilities & MDB_SHEXP_BULK_INSERT as u32 != 0 {
+            if mdb.default_backend().unwrap().capabilities & MDB_SHEXP_BULK_INSERT as u32 != 0 {
                 let mut counter: i32 = 0;
-                while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
+                while mdb_fetch_row(mdb, table) != 0 {
                     if counter % batch_size == 0 {
                         counter = 0;
-                        let quoted_name = quoted_backend_name(&mut *mdb, namespace, table_name);
+                        let quoted_name = quoted_backend_name(mdb, namespace, table_name);
                         outfile.write_all(b"INSERT INTO ").ok();
                         write_cstr_bytes(&mut outfile, &quoted_name);
                         outfile.write_all(b" (").ok();
@@ -398,7 +397,7 @@ pub fn run(args: Args) -> i32 {
                                 outfile.write_all(b", ").ok();
                             }
                             let quoted_name =
-                                quoted_backend_name(&mut *mdb, None, col.name_bytes());
+                                quoted_backend_name(mdb, None, col.name_bytes());
                             write_cstr_bytes(&mut outfile, &quoted_name);
                         }
                         outfile.write_all(b") VALUES ").ok();
@@ -418,7 +417,7 @@ pub fn run(args: Args) -> i32 {
                             }
                         } else {
                             if col.col_type() == MDB_OLE {
-                                let value = mdb_ole_read_full(&mut *mdb, &mut *col.raw());
+                                let value = mdb_ole_read_full(mdb, &mut table.columns[_i]);
                                 let length = value.len();
                                 format_value(
                                     &mut outfile,
@@ -430,7 +429,7 @@ pub fn run(args: Args) -> i32 {
                                     quote_char,
                                     bin_mode,
                                     export_flags,
-                                    &(*mdb).backend_name,
+                                    &mdb.backend_name,
                                 );
                             } else {
                                 format_value(
@@ -443,7 +442,7 @@ pub fn run(args: Args) -> i32 {
                                     quote_char,
                                     bin_mode,
                                     export_flags,
-                                    &(*mdb).backend_name,
+                                    &mdb.backend_name,
                                 );
                             }
                         }
@@ -460,9 +459,9 @@ pub fn run(args: Args) -> i32 {
                     write_cstr_bytes(&mut outfile, row_delimiter);
                 }
             } else {
-                while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
+                while mdb_fetch_row(mdb, table) != 0 {
                     if insert_dialect.is_some() {
-                        let quoted_name = quoted_backend_name(&mut *mdb, namespace, table_name);
+                        let quoted_name = quoted_backend_name(mdb, namespace, table_name);
                         outfile.write_all(b"INSERT INTO ").ok();
                         write_cstr_bytes(&mut outfile, &quoted_name);
                         outfile.write_all(b" (").ok();
@@ -471,7 +470,7 @@ pub fn run(args: Args) -> i32 {
                                 outfile.write_all(b", ").ok();
                             }
                             let quoted_name =
-                                quoted_backend_name(&mut *mdb, None, col.name_bytes());
+                                quoted_backend_name(mdb, None, col.name_bytes());
                             write_cstr_bytes(&mut outfile, &quoted_name);
                         }
                         outfile.write_all(b") VALUES (").ok();
@@ -489,7 +488,7 @@ pub fn run(args: Args) -> i32 {
                             }
                         } else {
                             if col.col_type() == MDB_OLE {
-                                let value = mdb_ole_read_full(&mut *mdb, &mut *col.raw());
+                                let value = mdb_ole_read_full(mdb, &mut table.columns[_i]);
                                 let length = value.len();
                                 format_value(
                                     &mut outfile,
@@ -501,7 +500,7 @@ pub fn run(args: Args) -> i32 {
                                     quote_char,
                                     bin_mode,
                                     export_flags,
-                                    &(*mdb).backend_name,
+                                    &mdb.backend_name,
                                 );
                             } else {
                                 format_value(
@@ -514,7 +513,7 @@ pub fn run(args: Args) -> i32 {
                                     quote_char,
                                     bin_mode,
                                     export_flags,
-                                    &(*mdb).backend_name,
+                                    &mdb.backend_name,
                                 );
                             }
                         }

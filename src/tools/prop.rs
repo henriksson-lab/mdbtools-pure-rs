@@ -36,7 +36,7 @@ pub struct Args {
 const HELP_TEXT: &str = "Usage:\n  mdbtools prop [OPTION\u{2026}] <file> <object name> [<prop col>] - display properties of an object in an Access database\n\nHelp Options:\n  -h, --help        Show help options\n\nApplication Options:\n  --version         Show mdbtools version and exit\n\n";
 
 pub fn run(args: Args) -> i32 {
-    unsafe {
+    {
         let print_mdbver = args.version;
         // The original counts argc (program name + remaining args). With clap,
         // the program name is dropped, so argc == positional count + 1.
@@ -66,15 +66,14 @@ pub fn run(args: Args) -> i32 {
             Ok(db) => db,
             Err(_) => return 1,
         };
-        let mdb = db.as_raw();
 
-        let Some(table_owner) = db.read_table("MSysObjects") else {
+        let Some(mut table_owner) = db.read_table("MSysObjects") else {
             return 1;
         };
-        let table = table_owner.as_raw();
-        mdb_rewind_table(&mut *table);
+        let (mdb, table) = table_owner.handle_and_def();
+        mdb_rewind_table(table);
 
-        let bind_size = (*mdb).bind_size;
+        let bind_size = mdb.bind_size;
         let mut name = RawBuffer::new(bind_size);
         let mut prop = RawBuffer::new(bind_size);
         name.bind_by_cstr(table, c"Name", None);
@@ -85,10 +84,10 @@ pub fn run(args: Args) -> i32 {
             println!("Column {} not found in MSysObjects!", s);
             return 1;
         }
-        let Some(prop_col) = (&(*table).columns)
+        let Some(prop_col_idx) = table
+            .columns
             .iter()
-            .map(|b| b.as_ref() as *const MdbColumn as *mut MdbColumn)
-            .find(|&col| (*col).name() == prop_col_name.as_c_str())
+            .position(|col| col.name() == prop_col_name.as_c_str())
         else {
             let s = prop_col_name.to_string_lossy();
             println!("Column {} not found in MSysObjects!", s);
@@ -96,7 +95,7 @@ pub fn run(args: Args) -> i32 {
         };
 
         let mut found = 0;
-        while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
+        while mdb_fetch_row(mdb, table) != 0 {
             if name.cstr_slice() == object_name {
                 found = 1;
                 break;
@@ -104,10 +103,10 @@ pub fn run(args: Args) -> i32 {
         }
 
         if found != 0 {
-            let kkd = mdb_ole_read_full(&mut *mdb, &mut *prop_col);
+            let kkd = mdb_ole_read_full(mdb, &mut table.columns[prop_col_idx]);
             let size = kkd.len();
             if size != 0 {
-                dump_kkd(&mut *mdb, &kkd, size);
+                dump_kkd(mdb, &kkd, size);
             } else {
                 println!("No properties.");
             }
@@ -124,7 +123,7 @@ pub fn run(args: Args) -> i32 {
 
 /// void dump_kkd(MdbHandle *mdb, void *kkd, size_t len)
 fn dump_kkd(mdb: &mut MdbHandle, kkd: &[u8], len: usize) {
-    let aprops = mdb_kkd_to_props(&mut *mdb, &kkd[..len.min(kkd.len())]);
+    let aprops = mdb_kkd_to_props(mdb, &kkd[..len.min(kkd.len())]);
     if aprops.is_empty() {
         return;
     }
