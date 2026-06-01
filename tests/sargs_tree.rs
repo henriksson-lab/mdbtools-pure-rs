@@ -47,10 +47,10 @@ unsafe fn cstr(p: *const c_char) -> String {
     }
 }
 
-unsafe fn find_col(table: *mut MdbTableDef, name: &str) -> *mut MdbColumn {
-    let ncols = (*table).num_cols as usize;
+unsafe fn find_col(table: &MdbTableDef, name: &str) -> *mut MdbColumn {
+    let ncols = table.num_cols as usize;
     for i in 0..ncols {
-        let col = mdb_column(&(*table).columns, i);
+        let col = mdb_column(&table.columns, i);
         if (*col).name_str() == name {
             return col;
         }
@@ -60,9 +60,9 @@ unsafe fn find_col(table: *mut MdbTableDef, name: &str) -> *mut MdbColumn {
 
 /// Index of a column (given its pointer) within `table.columns`, for the
 /// `MdbSargNode.col` field (now an `Option<usize>` rather than a `*mut`).
-unsafe fn col_idx(table: *mut MdbTableDef, colptr: *mut MdbColumn) -> Option<usize> {
-    (0..(*table).num_cols as usize)
-        .find(|&i| (&(*table).columns)[i].as_ref() as *const MdbColumn == colptr as *const MdbColumn)
+unsafe fn col_idx(table: &MdbTableDef, colptr: *mut MdbColumn) -> Option<usize> {
+    (0..table.num_cols as usize)
+        .find(|&i| table.columns[i].as_ref() as *const MdbColumn == colptr as *const MdbColumn)
 }
 
 // ---------------------------------------------------------------------------
@@ -227,10 +227,10 @@ struct TextField {
 
 impl TextField {
     /// Encode `s` for `mdb` (Jet3 codepage) into an owned buffer.
-    unsafe fn new(mdb: *mut MdbHandle, s: &str) -> TextField {
+    unsafe fn new(mdb: &mut MdbHandle, s: &str) -> TextField {
         let mut buf = vec![0u8; 512];
         let src = CString::new(s).unwrap();
-        let n = mdb_ascii2unicode(&mut *mdb, src.as_bytes(), &mut buf);
+        let n = mdb_ascii2unicode(mdb, src.as_bytes(), &mut buf);
         buf.truncate(n as usize);
         TextField { bytes: buf }
     }
@@ -250,35 +250,41 @@ impl TextField {
 #[test]
 fn test_sargs_and_or_not_trees() {
     unsafe {
-        let mdb = Box::into_raw(mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed"));
-        let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
+        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed");
+        let _ = mdb_read_catalog(&mut *mdb, MDB_TABLE);
         let tname = CString::new("Customers").unwrap();
-        let table = Box::into_raw(mdb_read_table_by_name(&mut *mdb, tname.to_bytes(), MDB_TABLE)
-            .expect("table not found"));
+        let mut table = mdb_read_table_by_name(&mut *mdb, tname.to_bytes(), MDB_TABLE)
+            .expect("table not found");
         let _ = mdb_read_columns(&mut *mdb, &mut *table);
 
-        let country = find_col(table, "Country");
-        let city = find_col(table, "City");
+        let country = find_col(&table, "Country");
+        let city = find_col(&table, "City");
         assert!(!country.is_null() && !city.is_null());
         assert_eq!((*country).col_type, MDB_TEXT);
         assert_eq!((*city).col_type, MDB_TEXT);
+
+        // The `mk_leaf` / `eval` closures both `move`-capture the table (and
+        // `eval` also the handle) and are each invoked many times, so they need
+        // a Copy capture: take raw-pointer aliases of the owned Boxes here.
+        let mdb_ptr: *mut MdbHandle = &mut *mdb;
+        let table_ptr: *mut MdbTableDef = &mut *table;
 
         // Leaf builder: each parent tree owns its own freshly built leaves
         // (box ownership means a leaf cannot be shared across trees).
         let mk_leaf = move |op: c_int, val: &str, col: *mut MdbColumn| -> Box<MdbSargNode> {
             let mut n = mk_str(op, val);
-            n.col = col_idx(table, col);
+            n.col = col_idx(&*table_ptr, col);
             Box::new(n)
         };
 
         // helper to evaluate the currently-installed tree against (country,
         // city) field values.
         let mut eval = move |ctry: &str, cty: &str| -> c_int {
-            let mut tf_c = TextField::new(mdb, ctry);
-            let mut tf_t = TextField::new(mdb, cty);
+            let mut tf_c = TextField::new(&mut *mdb_ptr, ctry);
+            let mut tf_t = TextField::new(&mut *mdb_ptr, cty);
             let mut fields = [tf_c.field(country), tf_t.field(city)];
-            mdb_test_sargs(&mut *mdb, &mut *table, &mut fields)
+            mdb_test_sargs(&mut *mdb_ptr, &mut *table_ptr, &mut fields)
         };
 
         // --- AND tree: Country='Germany' AND City='Berlin' ---
@@ -316,7 +322,7 @@ fn test_sargs_and_or_not_trees() {
 
         // --- null sarg_tree => always pass ---
         (*table).sarg_tree = None;
-        let mut tf = TextField::new(mdb, "anything");
+        let mut tf = TextField::new(&mut *mdb, "anything");
         let mut fields = [tf.field(country)];
         assert_eq!(
             mdb_test_sargs(&mut *mdb, &mut *table, &mut fields),
@@ -324,7 +330,7 @@ fn test_sargs_and_or_not_trees() {
             "no sarg tree => row always passes"
         );
 
-        mdb_close(Box::from_raw(mdb));
+        mdb_close(mdb);
     }
 }
 
@@ -337,22 +343,22 @@ fn test_end_to_end_and_filter() {
     unsafe {
         // Build the tree wired to a freshly opened table (its columns must be the
         // ones the fetch sees), then fetch through that same table inline.
-        let mdb = Box::into_raw(mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed"));
-        let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
+        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed");
+        let _ = mdb_read_catalog(&mut *mdb, MDB_TABLE);
         let tname = CString::new("Customers").unwrap();
-        let table = Box::into_raw(mdb_read_table_by_name(&mut *mdb, tname.to_bytes(), MDB_TABLE)
-            .expect("table not found"));
+        let mut table = mdb_read_table_by_name(&mut *mdb, tname.to_bytes(), MDB_TABLE)
+            .expect("table not found");
         let _ = mdb_read_columns(&mut *mdb, &mut *table);
         let ncols = (*table).num_cols as usize;
 
-        let country = find_col(table, "Country");
-        let city = find_col(table, "City");
+        let country = find_col(&table, "Country");
+        let city = find_col(&table, "City");
 
         let mut leaf_country = mk_str(MDB_EQUAL, "Germany");
-        leaf_country.col = col_idx(table, country);
+        leaf_country.col = col_idx(&table, country);
         let mut leaf_city = mk_str(MDB_EQUAL, "Berlin");
-        leaf_city.col = col_idx(table, city);
+        leaf_city.col = col_idx(&table, city);
         let mut and_node: MdbSargNode = MdbSargNode::default();
         and_node.op = MDB_AND;
         and_node.left = Some(Box::new(leaf_country));
@@ -390,7 +396,7 @@ fn test_end_to_end_and_filter() {
         assert!(rows > 0, "expected at least one Berlin/Germany customer");
 
         (*table).sarg_tree = None;
-        mdb_close(Box::from_raw(mdb));
+        mdb_close(mdb);
     }
 }
 
@@ -400,20 +406,20 @@ fn test_end_to_end_or_filter_is_union() {
         // Count Germany-only and France-only via two single-leaf trees, then the
         // OR tree, and assert |OR| == |Germany| + |France| (disjoint countries).
         let count_country = |want: &str| -> usize {
-            let mdb = Box::into_raw(mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-                .expect("mdb_open failed"));
-            let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
+            let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
+                .expect("mdb_open failed");
+            let _ = mdb_read_catalog(&mut *mdb, MDB_TABLE);
             let tname = CString::new("Customers").unwrap();
-            let table = Box::into_raw(mdb_read_table_by_name(&mut *mdb, tname.to_bytes(), MDB_TABLE)
-                .expect("table not found"));
+            let mut table = mdb_read_table_by_name(&mut *mdb, tname.to_bytes(), MDB_TABLE)
+                .expect("table not found");
             let _ = mdb_read_columns(&mut *mdb, &mut *table);
-            let country = find_col(table, "Country");
+            let country = find_col(&table, "Country");
             let mut leaf = mk_str(MDB_EQUAL, want);
-            leaf.col = col_idx(table, country);
+            leaf.col = col_idx(&table, country);
             (*table).sarg_tree = Some(Box::new(leaf));
-            let n = count_rows(mdb, table);
+            let n = count_rows(&mut *mdb, &mut *table);
             (*table).sarg_tree = None;
-            mdb_close(Box::from_raw(mdb));
+            mdb_close(mdb);
             n
         };
 
@@ -422,20 +428,20 @@ fn test_end_to_end_or_filter_is_union() {
         assert!(germany > 0 && france > 0);
 
         // OR tree fetched against its own table.
-        let mdb = Box::into_raw(mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed"));
-        let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
+        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed");
+        let _ = mdb_read_catalog(&mut *mdb, MDB_TABLE);
         let tname = CString::new("Customers").unwrap();
-        let table = Box::into_raw(mdb_read_table_by_name(&mut *mdb, tname.to_bytes(), MDB_TABLE)
-            .expect("table not found"));
+        let mut table = mdb_read_table_by_name(&mut *mdb, tname.to_bytes(), MDB_TABLE)
+            .expect("table not found");
         let _ = mdb_read_columns(&mut *mdb, &mut *table);
         let ncols = (*table).num_cols as usize;
-        let country = find_col(table, "Country");
+        let country = find_col(&table, "Country");
 
         let mut leaf_g = mk_str(MDB_EQUAL, "Germany");
-        leaf_g.col = col_idx(table, country);
+        leaf_g.col = col_idx(&table, country);
         let mut leaf_f = mk_str(MDB_EQUAL, "France");
-        leaf_f.col = col_idx(table, country);
+        leaf_f.col = col_idx(&table, country);
         let mut or_node: MdbSargNode = MdbSargNode::default();
         or_node.op = MDB_OR;
         or_node.left = Some(Box::new(leaf_g));
@@ -474,20 +480,20 @@ fn test_end_to_end_or_filter_is_union() {
         );
 
         (*table).sarg_tree = None;
-        mdb_close(Box::from_raw(mdb));
+        mdb_close(mdb);
     }
 }
 
 /// Fetch all rows of a (sarg-tree-installed) table and count them.
-unsafe fn count_rows(mdb: *mut MdbHandle, table: *mut MdbTableDef) -> usize {
-    let ncols = (*table).num_cols as usize;
-    mdb_rewind_table(&mut *table);
+unsafe fn count_rows(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> usize {
+    let ncols = table.num_cols as usize;
+    mdb_rewind_table(table);
     for i in 0..ncols {
-        mdb_bind_column(&mut *table, (i + 1) as c_int, MDB_BIND_SIZE);
+        mdb_bind_column(table, (i + 1) as c_int, MDB_BIND_SIZE);
     }
     let mut n = 0;
     let mut guard = 0;
-    while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
+    while mdb_fetch_row(mdb, table) != 0 {
         n += 1;
         guard += 1;
         if guard > 1000 {
@@ -547,22 +553,22 @@ fn test_walk_tree_visits_all_nodes() {
 #[test]
 fn test_find_indexable_sargs_adds_to_indexed_column() {
     unsafe {
-        let mdb = Box::into_raw(mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed"));
-        let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
+        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open failed");
+        let _ = mdb_read_catalog(&mut *mdb, MDB_TABLE);
         let tname = CString::new("Customers").unwrap();
-        let table = Box::into_raw(mdb_read_table_by_name(&mut *mdb, tname.to_bytes(), MDB_TABLE)
-            .expect("table not found"));
+        let mut table = mdb_read_table_by_name(&mut *mdb, tname.to_bytes(), MDB_TABLE)
+            .expect("table not found");
         let _ = mdb_read_columns(&mut *mdb, &mut *table);
 
         // CustomerID is the primary key (indexed) column on Customers.
-        let pk = find_col(table, "CustomerID");
+        let pk = find_col(&table, "CustomerID");
         assert!(!pk.is_null());
         assert_eq!((*pk).num_sargs, 0, "no sargs registered yet");
 
         // Relational leaf with a non-null col => should register a sarg.
         let mut leaf = mk_str(MDB_EQUAL, "ALFKI");
-        leaf.col = col_idx(table, pk);
+        leaf.col = col_idx(&table, pk);
 
         // Walk the (single-node) tree with mdb_find_indexable_sargs as the visitor.
         mdb_sql_walk_tree(&mut leaf, &mut |n| mdb_find_indexable_sargs(&mut *table, n));
@@ -577,12 +583,12 @@ fn test_find_indexable_sargs_adds_to_indexed_column() {
         assert_eq!((*added).op, MDB_EQUAL, "added sarg op preserved");
 
         // A logical OR node returns 1 (not indexable) and adds nothing.
-        let other = find_col(table, "City");
+        let other = find_col(&table, "City");
         assert!(!other.is_null());
         let mut leaf_l = mk_str(MDB_EQUAL, "x");
-        leaf_l.col = col_idx(table, other);
+        leaf_l.col = col_idx(&table, other);
         let mut leaf_r = mk_str(MDB_EQUAL, "y");
-        leaf_r.col = col_idx(table, other);
+        leaf_r.col = col_idx(&table, other);
         let mut or_node: MdbSargNode = MdbSargNode::default();
         or_node.op = MDB_OR;
         or_node.left = Some(Box::new(leaf_l));
@@ -597,12 +603,12 @@ fn test_find_indexable_sargs_adds_to_indexed_column() {
 
         // Direct call on the relational leaf returns 0 (continue walking).
         let mut leaf2 = mk_str(MDB_GT, "B");
-        leaf2.col = col_idx(table, other);
+        leaf2.col = col_idx(&table, other);
         let rc2 = mdb_find_indexable_sargs(&mut *table, &mut leaf2);
         assert_eq!(rc2, 0, "relational leaf returns 0");
         assert_eq!((*other).num_sargs, 1, "GT leaf registered on City");
 
-        mdb_close(Box::from_raw(mdb));
+        mdb_close(mdb);
     }
 }
 

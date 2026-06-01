@@ -39,15 +39,13 @@ unsafe fn cstr(p: *const c_char) -> String {
 
 /// Open Customers (catalog populated as a side effect) and read its columns.
 /// Returns (mdb, table). Caller must `mdb_close(mdb)`.
-unsafe fn open_customers() -> (*mut MdbHandle, *mut MdbTableDef) {
-    let mdb = Box::into_raw(
-        mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed"),
-    );
-    let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
+unsafe fn open_customers() -> (Box<MdbHandle>, Box<MdbTableDef>) {
+    let mut mdb =
+        mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed");
+    let _ = mdb_read_catalog(&mut *mdb, MDB_TABLE);
     let tname = CString::new("Customers").unwrap();
-    let table = Box::into_raw(
-        mdb_read_table_by_name(&mut *(mdb), tname.to_bytes(), MDB_TABLE).expect("table not found"),
-    );
+    let mut table =
+        mdb_read_table_by_name(&mut *mdb, tname.to_bytes(), MDB_TABLE).expect("table not found");
     assert!(
         mdb_read_columns(&mut *mdb, &mut *table),
         "mdb_read_columns(Customers) NULL"
@@ -236,7 +234,7 @@ fn test_read_table_wrong_objtype() {
 #[test]
 fn test_bind_out_of_range_column() {
     unsafe {
-        let (mdb, table) = open_customers();
+        let (mut mdb, mut table) = open_customers();
         let ncols = (*table).num_cols as c_int;
         assert!(ncols > 0);
 
@@ -268,7 +266,7 @@ fn test_bind_out_of_range_column() {
         assert!(rows > 0, "fetch after bad binds should still read rows");
         eprintln!("test_bind_out_of_range: fetched {rows} rows after bad binds");
 
-        mdb_close(Box::from_raw(mdb));
+        mdb_close(mdb);
     }
 }
 
@@ -277,7 +275,7 @@ fn test_bind_out_of_range_column() {
 #[test]
 fn test_fetch_without_binding() {
     unsafe {
-        let (mdb, table) = open_customers();
+        let (mut mdb, mut table) = open_customers();
 
         mdb_rewind_table(&mut *table);
         let mut rows = 0;
@@ -290,7 +288,7 @@ fn test_fetch_without_binding() {
         eprintln!("test_fetch_without_binding: fetched {rows} unbound rows");
         assert!(rows > 0, "should iterate rows even with no columns bound");
 
-        mdb_close(Box::from_raw(mdb));
+        mdb_close(mdb);
     }
 }
 
@@ -299,7 +297,7 @@ fn test_fetch_without_binding() {
 #[test]
 fn test_fetch_past_end() {
     unsafe {
-        let (mdb, table) = open_customers();
+        let (mut mdb, mut table) = open_customers();
 
         mdb_rewind_table(&mut *table);
         let mut rows = 0;
@@ -341,7 +339,7 @@ fn test_fetch_past_end() {
         }
         assert_eq!(rows2, rows, "row count after rewind must match first scan");
 
-        mdb_close(Box::from_raw(mdb));
+        mdb_close(mdb);
     }
 }
 
@@ -350,7 +348,7 @@ fn test_fetch_past_end() {
 #[test]
 fn test_rewind_idempotent() {
     unsafe {
-        let (mdb, table) = open_customers();
+        let (mut mdb, mut table) = open_customers();
         let ncols = (*table).num_cols as usize;
 
         // Bind each column so we can capture row contents from the columns.
@@ -359,11 +357,13 @@ fn test_rewind_idempotent() {
         }
 
         // Helper to read the current row across all columns via the column
-        // accessors. `move` captures the raw `table` pointer by copy so the
-        // closure holds no borrow of the `table` binding.
+        // accessors. `move` captures a *copy of the raw `table` pointer* so the
+        // closure holds no borrow of the `table` Box (leaving it free to use
+        // mutably below).
+        let table_ptr: *const MdbTableDef = &*table;
         let read_row = move || -> Vec<String> {
             (0..ncols)
-                .map(|i| cstr(mdb_col_bound_ptr(&*mdb_column(&(*table).columns, i))))
+                .map(|i| cstr(mdb_col_bound_ptr(&*mdb_column(&(*table_ptr).columns, i))))
                 .collect()
         };
 
@@ -392,7 +392,7 @@ fn test_rewind_idempotent() {
             "rewind should yield the identical first row"
         );
 
-        mdb_close(Box::from_raw(mdb));
+        mdb_close(mdb);
     }
 }
 

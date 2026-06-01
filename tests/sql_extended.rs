@@ -46,28 +46,28 @@ unsafe fn cstr(p: *const c_char) -> String {
 /// Unlike `tests/sql.rs`'s helper, this fetches through `mdb_sql_fetch_row`,
 /// which is what enforces LIMIT / TOP (the engine caps rows there, not in the
 /// raw `mdb_fetch_row`).
-unsafe fn run_query(sql: *mut MdbSQL, query: &str) -> (Vec<String>, Vec<Vec<String>>) {
+unsafe fn run_query(sql: &mut MdbSQL, query: &str) -> (Vec<String>, Vec<Vec<String>>) {
     let q = CString::new(query).unwrap();
-    let res = mdb_sql_run_query(&mut *sql, q.to_bytes());
+    let res = mdb_sql_run_query(sql, q.to_bytes());
     assert!(
         res,
         "query failed: `{query}` err=`{}`",
-        String::from_utf8_lossy(mdb_sql_last_error(&mut *sql)).into_owned()
+        String::from_utf8_lossy(mdb_sql_last_error(sql)).into_owned()
     );
 
-    let ncols = (*sql).num_columns;
+    let ncols = sql.num_columns;
     let mut names = Vec::new();
     for j in 0..ncols {
-        let col = &(&(*sql).columns)[j as usize];
+        let col = &(&sql.columns)[j as usize];
         names.push((*col).name_string());
     }
 
     let mut rows = Vec::new();
-    let cur_table = (*sql).cur_table.as_deref_mut().expect("cur_table") as *mut MdbTableDef;
-    while mdb_sql_fetch_row(&mut *sql, &mut *cur_table) != 0 {
+    let cur_table = sql.cur_table.as_deref_mut().expect("cur_table") as *mut MdbTableDef;
+    while mdb_sql_fetch_row(sql, &mut *cur_table) != 0 {
         let mut row = Vec::new();
         for j in 0..ncols {
-            let buf = mdb_sql_bound_value(&*sql, j as usize);
+            let buf = mdb_sql_bound_value(sql, j as usize);
             row.push(String::from_utf8_lossy(buf).into_owned());
         }
         rows.push(row);
@@ -75,33 +75,30 @@ unsafe fn run_query(sql: *mut MdbSQL, query: &str) -> (Vec<String>, Vec<Vec<Stri
             break;
         }
     }
-    mdb_sql_reset(&mut *sql);
+    mdb_sql_reset(sql);
     (names, rows)
 }
 
 /// Assert that `query` fails to parse / run (used for malformed input).
-unsafe fn assert_query_fails(sql: *mut MdbSQL, query: &str) {
+unsafe fn assert_query_fails(sql: &mut MdbSQL, query: &str) {
     let q = CString::new(query).unwrap();
-    let res = mdb_sql_run_query(&mut *sql, q.to_bytes());
+    let res = mdb_sql_run_query(sql, q.to_bytes());
     assert!(
         !res,
         "query should have failed but did not: `{query}`"
     );
     assert_ne!(
-        mdb_sql_has_error(&*sql),
+        mdb_sql_has_error(sql),
         0,
         "error flag should be set for `{query}`"
     );
-    mdb_sql_reset(&mut *sql);
+    mdb_sql_reset(sql);
 }
 
-unsafe fn open() -> *mut MdbSQL {
+unsafe fn open() -> Box<MdbSQL> {
     let mut sql = mdb_sql_init();
-    let h = mdb_sql_open(&mut *sql, db_path_c().to_bytes())
-        .expect("mdb_sql_open failed")
-        .as_ptr();
-    assert!(!h.is_null(), "mdb_sql_open failed");
-    Box::into_raw(sql)
+    mdb_sql_open(&mut *sql, db_path_c().to_bytes()).expect("mdb_sql_open failed");
+    sql
 }
 
 // -------------------- LIMIT / TOP --------------------
@@ -109,58 +106,58 @@ unsafe fn open() -> *mut MdbSQL {
 #[test]
 fn test_limit_caps_rows() {
     unsafe {
-        let sql = open();
-        let (_c, all) = run_query(sql, "select CustomerID from Customers");
+        let mut sql = open();
+        let (_c, all) = run_query(&mut sql, "select CustomerID from Customers");
         assert_eq!(all.len(), 91);
 
-        let (_c, rows) = run_query(sql, "select CustomerID from Customers limit 5");
+        let (_c, rows) = run_query(&mut sql, "select CustomerID from Customers limit 5");
         assert_eq!(rows.len(), 5, "LIMIT 5 should cap to 5 rows");
         // LIMIT keeps the same leading rows as the unlimited scan.
         assert_eq!(rows[0][0], all[0][0]);
 
         // LIMIT larger than the table just returns everything.
-        let (_c, rows) = run_query(sql, "select CustomerID from Customers limit 1000");
+        let (_c, rows) = run_query(&mut sql, "select CustomerID from Customers limit 1000");
         assert_eq!(rows.len(), 91);
 
-        mdb_sql_exit(Box::from_raw(sql));
+        mdb_sql_exit(sql);
     }
 }
 
 #[test]
 fn test_top_caps_rows() {
     unsafe {
-        let sql = open();
+        let mut sql = open();
         // grammar: `SELECT top_clause column_list FROM ...`, so TOP comes
         // immediately after SELECT.
-        let (_c, rows) = run_query(sql, "select top 10 * from Orders");
+        let (_c, rows) = run_query(&mut sql, "select top 10 * from Orders");
         assert_eq!(rows.len(), 10, "TOP 10 should cap to 10 rows");
 
-        let (_c, rows) = run_query(sql, "select top 3 OrderID from Orders");
+        let (_c, rows) = run_query(&mut sql, "select top 3 OrderID from Orders");
         assert_eq!(rows.len(), 3);
 
-        mdb_sql_exit(Box::from_raw(sql));
+        mdb_sql_exit(sql);
     }
 }
 
 #[test]
 fn test_top_percent() {
     unsafe {
-        let sql = open();
+        let mut sql = open();
         // Products has 77 rows; TOP 10 PERCENT -> floor(77 * 10/100) = 7.
-        let (_c, all) = run_query(sql, "select ProductName from Products");
+        let (_c, all) = run_query(&mut sql, "select ProductName from Products");
         assert_eq!(all.len(), 77);
 
-        let (_c, rows) = run_query(sql, "select top 10 percent ProductName from Products");
+        let (_c, rows) = run_query(&mut sql, "select top 10 percent ProductName from Products");
         assert_eq!(rows.len(), 7, "TOP 10 PERCENT of 77 rows should be 7");
 
-        mdb_sql_exit(Box::from_raw(sql));
+        mdb_sql_exit(sql);
     }
 }
 
 #[test]
 fn test_top_and_limit_conflict_reports_error() {
     unsafe {
-        let sql = open();
+        let mut sql = open();
         // The grammar's limit_clause raises yyerror "Can not have TOP and LIMIT
         // clauses" but (matching upstream bison error recovery) does not abort
         // the parse, so the query still produces a result. We assert the error
@@ -178,7 +175,7 @@ fn test_top_and_limit_conflict_reports_error() {
             "unexpected error message: `{msg}`"
         );
         mdb_sql_reset(&mut *sql);
-        mdb_sql_exit(Box::from_raw(sql));
+        mdb_sql_exit(sql);
     }
 }
 
@@ -187,10 +184,10 @@ fn test_top_and_limit_conflict_reports_error() {
 #[test]
 fn test_like_pattern() {
     unsafe {
-        let sql = open();
+        let mut sql = open();
         // Customers whose CompanyName starts with 'A'.
         let (_c, rows) = run_query(
-            sql,
+            &mut sql,
             "select CompanyName from Customers where CompanyName like 'A%'",
         );
         assert!(rows.len() > 0, "expected some 'A%' companies");
@@ -203,7 +200,7 @@ fn test_like_pattern() {
 
         // single-char wildcard '_'
         let (_c, rows2) = run_query(
-            sql,
+            &mut sql,
             "select CustomerID from Customers where CustomerID like 'ALFK_'",
         );
         assert!(
@@ -214,17 +211,17 @@ fn test_like_pattern() {
             .iter()
             .all(|r| r[0].len() == 5 && r[0].starts_with("ALFK")));
 
-        mdb_sql_exit(Box::from_raw(sql));
+        mdb_sql_exit(sql);
     }
 }
 
 #[test]
 fn test_ilike_is_case_insensitive() {
     unsafe {
-        let sql = open();
+        let mut sql = open();
         // lower-case pattern; ILIKE should still match 'A...' company names.
         let (_c, ilike_rows) = run_query(
-            sql,
+            &mut sql,
             "select CompanyName from Customers where CompanyName ilike 'a%'",
         );
         assert!(ilike_rows.len() > 0, "ILIKE 'a%' should match A-companies");
@@ -238,7 +235,7 @@ fn test_ilike_is_case_insensitive() {
         // case-sensitive LIKE with lower-case 'a%' should match no fewer with
         // upper-case 'A%' than ILIKE matches with lower-case 'a%'.
         let (_c, like_upper) = run_query(
-            sql,
+            &mut sql,
             "select CompanyName from Customers where CompanyName like 'A%'",
         );
         assert_eq!(
@@ -247,7 +244,7 @@ fn test_ilike_is_case_insensitive() {
             "ILIKE 'a%' should match the same set as case-sensitive LIKE 'A%'"
         );
 
-        mdb_sql_exit(Box::from_raw(sql));
+        mdb_sql_exit(sql);
     }
 }
 
@@ -256,9 +253,9 @@ fn test_ilike_is_case_insensitive() {
 #[test]
 fn test_and_predicate() {
     unsafe {
-        let sql = open();
+        let mut sql = open();
         let (_c, rows) = run_query(
-            sql,
+            &mut sql,
             "select CustomerID, Country, City from Customers \
              where Country = 'Germany' and City = 'Berlin'",
         );
@@ -274,29 +271,29 @@ fn test_and_predicate() {
 
         // The AND result must be a subset of each single-condition result.
         let (_c, germany) = run_query(
-            sql,
+            &mut sql,
             "select CustomerID from Customers where Country = 'Germany'",
         );
         assert!(rows.len() <= germany.len());
 
-        mdb_sql_exit(Box::from_raw(sql));
+        mdb_sql_exit(sql);
     }
 }
 
 #[test]
 fn test_or_predicate() {
     unsafe {
-        let sql = open();
+        let mut sql = open();
         let (_c, germany) = run_query(
-            sql,
+            &mut sql,
             "select CustomerID from Customers where Country = 'Germany'",
         );
         let (_c, france) = run_query(
-            sql,
+            &mut sql,
             "select CustomerID from Customers where Country = 'France'",
         );
         let (_c, both) = run_query(
-            sql,
+            &mut sql,
             "select CustomerID, Country from Customers \
              where Country = 'Germany' or Country = 'France'",
         );
@@ -310,21 +307,21 @@ fn test_or_predicate() {
             "OR returned a row outside Germany/France"
         );
 
-        mdb_sql_exit(Box::from_raw(sql));
+        mdb_sql_exit(sql);
     }
 }
 
 #[test]
 fn test_not_predicate() {
     unsafe {
-        let sql = open();
-        let (_c, all) = run_query(sql, "select Country from Customers");
+        let mut sql = open();
+        let (_c, all) = run_query(&mut sql, "select Country from Customers");
         let (_c, germany) = run_query(
-            sql,
+            &mut sql,
             "select Country from Customers where Country = 'Germany'",
         );
         let (_c, not_germany) = run_query(
-            sql,
+            &mut sql,
             "select Country from Customers where not Country = 'Germany'",
         );
         assert!(
@@ -337,19 +334,19 @@ fn test_not_predicate() {
             "Germany + not-Germany should equal total"
         );
 
-        mdb_sql_exit(Box::from_raw(sql));
+        mdb_sql_exit(sql);
     }
 }
 
 #[test]
 fn test_parenthesized_predicate() {
     unsafe {
-        let sql = open();
+        let mut sql = open();
         // The flex PATH rule swallows `(ident` into a single PATH token unless
         // the paren is its own lexeme, so parens must be surrounded by spaces
         // (this matches the upstream C lexer). `( A or B ) and C`.
         let (_c, grouped) = run_query(
-            sql,
+            &mut sql,
             "select CustomerID, Country from Customers \
              where ( Country = 'Germany' or Country = 'France' ) and Country = 'France'",
         );
@@ -358,23 +355,23 @@ fn test_parenthesized_predicate() {
             "parenthesized (G or F) and F should yield only France"
         );
         let (_c, france) = run_query(
-            sql,
+            &mut sql,
             "select CustomerID from Customers where Country = 'France'",
         );
         assert_eq!(grouped.len(), france.len());
 
         // A plain parenthesized group should equal the unparenthesized form.
         let (_c, plain) = run_query(
-            sql,
+            &mut sql,
             "select CustomerID from Customers where Country = 'Germany'",
         );
         let (_c, paren) = run_query(
-            sql,
+            &mut sql,
             "select CustomerID from Customers where ( Country = 'Germany' )",
         );
         assert_eq!(plain.len(), paren.len());
 
-        mdb_sql_exit(Box::from_raw(sql));
+        mdb_sql_exit(sql);
     }
 }
 
@@ -383,7 +380,7 @@ fn test_parenthesized_predicate() {
 #[test]
 fn test_is_null_and_is_not_null_parse_and_run() {
     unsafe {
-        let sql = open();
+        let mut sql = open();
         // The grammar (`identifier nulloperator`) accepts both forms; ensure
         // they parse and run without error and return self-consistent rows.
         //
@@ -393,11 +390,11 @@ fn test_is_null_and_is_not_null_parse_and_run() {
         // rows. We therefore only assert that the queries parse/run and that
         // any rows returned are consistent with the predicate; we do not
         // assume the 60 NULL Region values are found.
-        let (_c, all) = run_query(sql, "select CustomerID, Region from Customers");
+        let (_c, all) = run_query(&mut sql, "select CustomerID, Region from Customers");
         assert_eq!(all.len(), 91);
 
         let (cols_n, null_rows) = run_query(
-            sql,
+            &mut sql,
             "select CustomerID, Region from Customers where Region is null",
         );
         assert_eq!(cols_n.len(), 2, "IS NULL query should project 2 columns");
@@ -408,7 +405,7 @@ fn test_is_null_and_is_not_null_parse_and_run() {
         );
 
         let (cols_nn, notnull_rows) = run_query(
-            sql,
+            &mut sql,
             "select CustomerID, Region from Customers where Region is not null",
         );
         assert_eq!(
@@ -424,7 +421,7 @@ fn test_is_null_and_is_not_null_parse_and_run() {
         // The two predicates are disjoint and cannot together exceed the total.
         assert!(null_rows.len() + notnull_rows.len() <= all.len());
 
-        mdb_sql_exit(Box::from_raw(sql));
+        mdb_sql_exit(sql);
     }
 }
 
@@ -433,14 +430,14 @@ fn test_is_null_and_is_not_null_parse_and_run() {
 #[test]
 fn test_numeric_comparison() {
     unsafe {
-        let sql = open();
+        let mut sql = open();
         // UnitsInStock is an Integer column (UnitPrice is Currency/MDB_MONEY,
         // which upstream `mdb_test_sarg` does not filter on, so we avoid it).
-        let (_c, all) = run_query(sql, "select ProductName, UnitsInStock from Products");
+        let (_c, all) = run_query(&mut sql, "select ProductName, UnitsInStock from Products");
         assert_eq!(all.len(), 77);
 
         let (_c, gt) = run_query(
-            sql,
+            &mut sql,
             "select ProductName, UnitsInStock from Products where UnitsInStock > 20",
         );
         assert!(
@@ -453,7 +450,7 @@ fn test_numeric_comparison() {
         );
 
         let (_c, le) = run_query(
-            sql,
+            &mut sql,
             "select ProductName, UnitsInStock from Products where UnitsInStock <= 20",
         );
         assert_eq!(
@@ -464,7 +461,7 @@ fn test_numeric_comparison() {
 
         // reversed operand order: constant op identifier (grammar flips the op)
         let (_c, gt_rev) = run_query(
-            sql,
+            &mut sql,
             "select ProductName from Products where 20 < UnitsInStock",
         );
         assert_eq!(
@@ -475,11 +472,11 @@ fn test_numeric_comparison() {
 
         // equality and inequality
         let (_c, eq0) = run_query(
-            sql,
+            &mut sql,
             "select ProductName from Products where UnitsInStock = 0",
         );
         let (_c, neq0) = run_query(
-            sql,
+            &mut sql,
             "select ProductName from Products where UnitsInStock <> 0",
         );
         assert_eq!(
@@ -488,7 +485,7 @@ fn test_numeric_comparison() {
             "= 0 and <> 0 should partition products"
         );
 
-        mdb_sql_exit(Box::from_raw(sql));
+        mdb_sql_exit(sql);
     }
 }
 
@@ -497,15 +494,15 @@ fn test_numeric_comparison() {
 #[test]
 fn test_count_star() {
     unsafe {
-        let sql = open();
-        let (_c, cnt) = run_query(sql, "select count(*) from Products");
+        let mut sql = open();
+        let (_c, cnt) = run_query(&mut sql, "select count(*) from Products");
         assert_eq!(cnt.len(), 1, "count(*) returns one row");
         assert_eq!(cnt[0][0], "77", "count(*) of Products should be 77");
 
-        let (_c, cnt) = run_query(sql, "select count(*) from Orders");
+        let (_c, cnt) = run_query(&mut sql, "select count(*) from Orders");
         assert_eq!(cnt[0][0], "830", "count(*) of Orders should be 830");
 
-        mdb_sql_exit(Box::from_raw(sql));
+        mdb_sql_exit(sql);
     }
 }
 
@@ -514,37 +511,37 @@ fn test_count_star() {
 #[test]
 fn test_multiple_tables() {
     unsafe {
-        let sql = open();
+        let mut sql = open();
 
-        let (cols, rows) = run_query(sql, "select * from Products");
+        let (cols, rows) = run_query(&mut sql, "select * from Products");
         assert_eq!(rows.len(), 77, "Products should have 77 rows");
         assert!(cols.len() > 1);
 
-        let (_c, rows) = run_query(sql, "select OrderID from Orders");
+        let (_c, rows) = run_query(&mut sql, "select OrderID from Orders");
         assert_eq!(rows.len(), 830, "Orders should have 830 rows");
 
-        let (_c, emp) = run_query(sql, "select * from Employees");
+        let (_c, emp) = run_query(&mut sql, "select * from Employees");
         assert!(emp.len() > 0, "Employees should have rows");
 
-        let (_c, cat) = run_query(sql, "select * from Categories");
+        let (_c, cat) = run_query(&mut sql, "select * from Categories");
         assert!(cat.len() > 0, "Categories should have rows");
 
-        let (_c, shippers) = run_query(sql, "select * from Shippers");
+        let (_c, shippers) = run_query(&mut sql, "select * from Shippers");
         assert!(shippers.len() > 0, "Shippers should have rows");
 
-        let (_c, suppliers) = run_query(sql, "select * from Suppliers");
+        let (_c, suppliers) = run_query(&mut sql, "select * from Suppliers");
         assert!(suppliers.len() > 0, "Suppliers should have rows");
 
-        mdb_sql_exit(Box::from_raw(sql));
+        mdb_sql_exit(sql);
     }
 }
 
 #[test]
 fn test_select_star_vs_explicit_columns() {
     unsafe {
-        let sql = open();
-        let (star_cols, star_rows) = run_query(sql, "select * from Shippers");
-        let (exp_cols, exp_rows) = run_query(sql, "select ShipperID, CompanyName from Shippers");
+        let mut sql = open();
+        let (star_cols, star_rows) = run_query(&mut sql, "select * from Shippers");
+        let (exp_cols, exp_rows) = run_query(&mut sql, "select ShipperID, CompanyName from Shippers");
 
         assert_eq!(star_rows.len(), exp_rows.len(), "row count should match");
         assert!(
@@ -556,7 +553,7 @@ fn test_select_star_vs_explicit_columns() {
             vec!["ShipperID".to_string(), "CompanyName".to_string()]
         );
 
-        mdb_sql_exit(Box::from_raw(sql));
+        mdb_sql_exit(sql);
     }
 }
 
@@ -565,8 +562,8 @@ fn test_select_star_vs_explicit_columns() {
 #[test]
 fn test_describe_table() {
     unsafe {
-        let sql = open();
-        let (cols, rows) = run_query(sql, "describe table Customers");
+        let mut sql = open();
+        let (cols, rows) = run_query(&mut sql, "describe table Customers");
         assert_eq!(
             cols,
             vec![
@@ -590,15 +587,15 @@ fn test_describe_table() {
         assert!(names.contains(&"CompanyName"));
         assert!(names.contains(&"Region"));
 
-        mdb_sql_exit(Box::from_raw(sql));
+        mdb_sql_exit(sql);
     }
 }
 
 #[test]
 fn test_list_tables() {
     unsafe {
-        let sql = open();
-        let (cols, rows) = run_query(sql, "list tables");
+        let mut sql = open();
+        let (cols, rows) = run_query(&mut sql, "list tables");
         assert_eq!(cols, vec!["Tables".to_string()]);
         let names: Vec<&str> = rows.iter().map(|r| r[0].as_str()).collect();
         for expected in [
@@ -617,7 +614,7 @@ fn test_list_tables() {
             );
         }
 
-        mdb_sql_exit(Box::from_raw(sql));
+        mdb_sql_exit(sql);
     }
 }
 
@@ -626,18 +623,18 @@ fn test_list_tables() {
 #[test]
 fn test_malformed_queries_fail() {
     unsafe {
-        let sql = open();
+        let mut sql = open();
         // missing FROM
-        assert_query_fails(sql, "select CustomerID Customers");
+        assert_query_fails(&mut sql, "select CustomerID Customers");
         // dangling WHERE
-        assert_query_fails(sql, "select * from Customers where");
+        assert_query_fails(&mut sql, "select * from Customers where");
         // unknown column should fail at mdb_sql_select
         let q = CString::new("select NoSuchColumn from Customers").unwrap();
         let res = mdb_sql_run_query(&mut *sql, q.to_bytes());
         assert!(!res, "selecting a nonexistent column should fail");
         assert_ne!(mdb_sql_has_error(&*sql), 0);
         mdb_sql_reset(&mut *sql);
-        mdb_sql_exit(Box::from_raw(sql));
+        mdb_sql_exit(sql);
     }
 }
 
@@ -646,15 +643,15 @@ fn test_malformed_queries_fail() {
 #[test]
 fn test_bracketed_identifier() {
     unsafe {
-        let sql = open();
+        let mut sql = open();
         // lexer.l: `\[[^\]]+\]` -> NAME, so [Customers] is a valid table name.
-        let (_c, rows) = run_query(sql, "select [CustomerID] from [Customers]");
+        let (_c, rows) = run_query(&mut sql, "select [CustomerID] from [Customers]");
         assert_eq!(
             rows.len(),
             91,
             "bracketed identifiers should resolve normally"
         );
 
-        mdb_sql_exit(Box::from_raw(sql));
+        mdb_sql_exit(sql);
     }
 }

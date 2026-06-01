@@ -38,26 +38,25 @@ unsafe fn cstr(p: *const c_char) -> String {
 }
 
 /// Open nwind, populate catalog, and return a table read by name with columns loaded.
-unsafe fn open_table(mdb: *mut MdbHandle, name: &str) -> *mut MdbTableDef {
-    let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
+unsafe fn open_table(mdb: &mut MdbHandle, name: &str) -> Box<MdbTableDef> {
+    let _ = mdb_read_catalog(mdb, MDB_TABLE);
     let tname = CString::new(name).unwrap();
-    let table = Box::into_raw(
-        mdb_read_table_by_name(&mut *(mdb), tname.to_bytes(), MDB_TABLE).expect("table not found"),
-    );
+    let mut table =
+        mdb_read_table_by_name(mdb, tname.to_bytes(), MDB_TABLE).expect("table not found");
     assert!(
-        mdb_read_columns(&mut *mdb, &mut *table),
+        mdb_read_columns(mdb, &mut *table),
         "columns for `{name}` not read"
     );
     table
 }
 
-unsafe fn col_at(table: *mut MdbTableDef, i: usize) -> *mut MdbColumn {
-    mdb_column(&(*table).columns, i)
+unsafe fn col_at(table: &MdbTableDef, i: usize) -> *mut MdbColumn {
+    mdb_column(&table.columns, i)
 }
 
 /// Find a column index by name.
-unsafe fn col_index(table: *mut MdbTableDef, name: &str) -> Option<usize> {
-    let ncols = (*table).num_cols as usize;
+unsafe fn col_index(table: &MdbTableDef, name: &str) -> Option<usize> {
+    let ncols = table.num_cols as usize;
     for i in 0..ncols {
         if (*col_at(table, i)).name_str() == name {
             return Some(i);
@@ -68,10 +67,10 @@ unsafe fn col_index(table: *mut MdbTableDef, name: &str) -> Option<usize> {
 
 /// Bind every column with a fresh MDB_BIND_SIZE output buffer. Each column now
 /// owns its buffer, so values are read back via `mdb_col_bound_ptr`/the column.
-unsafe fn bind_all(table: *mut MdbTableDef) {
-    let ncols = (*table).num_cols as usize;
+unsafe fn bind_all(table: &mut MdbTableDef) {
+    let ncols = table.num_cols as usize;
     for i in 0..ncols {
-        mdb_bind_column(&mut *table, (i + 1) as c_int, MDB_BIND_SIZE);
+        mdb_bind_column(table, (i + 1) as c_int, MDB_BIND_SIZE);
     }
 }
 
@@ -124,7 +123,7 @@ fn test_col_size_helpers() {
         let table = open_table(&mut *mdb, "Orders");
         let ncols = (*table).num_cols as usize;
         for i in 0..ncols {
-            let col = col_at(table, i);
+            let col = col_at(&*table, i);
             let ct = (*col).col_type;
             let disp = mdb_col_disp_size(&*col);
             let fixed = mdb_col_fixed_size(&*col);
@@ -164,17 +163,17 @@ fn test_datetime_custom_format() {
         // --- default format pass ---
         let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed");
-        let table = open_table(&mut *mdb, "Orders");
-        let od = col_index(table, "OrderDate").expect("OrderDate column");
-        assert_eq!((*col_at(table, od)).col_type, MDB_DATETIME);
+        let mut table = open_table(&mut *mdb, "Orders");
+        let od = col_index(&*table, "OrderDate").expect("OrderDate column");
+        assert_eq!((*col_at(&*table, od)).col_type, MDB_DATETIME);
 
         mdb_rewind_table(&mut *table);
-        bind_all(table);
+        bind_all(&mut *table);
         // first row that actually has an OrderDate
         let mut default_str = String::new();
         let mut steps = 0;
         while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
-            let s = cstr(mdb_col_bound_ptr(&*col_at(table, od)));
+            let s = cstr(mdb_col_bound_ptr(&*col_at(&*table, od)));
             if !s.is_empty() {
                 default_str = s;
                 break;
@@ -192,14 +191,14 @@ fn test_datetime_custom_format() {
         let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed");
         mdb_set_date_fmt(&mut *mdb, b"%Y-%m-%d");
-        let table = open_table(&mut *mdb, "Orders");
-        let od = col_index(table, "OrderDate").unwrap();
+        let mut table = open_table(&mut *mdb, "Orders");
+        let od = col_index(&*table, "OrderDate").unwrap();
         mdb_rewind_table(&mut *table);
-        bind_all(table);
+        bind_all(&mut *table);
         let mut custom_str = String::new();
         let mut steps = 0;
         while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
-            let s = cstr(mdb_col_bound_ptr(&*col_at(table, od)));
+            let s = cstr(mdb_col_bound_ptr(&*col_at(&*table, od)));
             if !s.is_empty() {
                 custom_str = s;
                 break;
@@ -249,18 +248,18 @@ fn test_boolean_format() {
         let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed");
         mdb_set_boolean_fmt_words(&mut *mdb);
-        let table = open_table(&mut *mdb, "Products");
-        let di = col_index(table, "Discontinued").expect("Discontinued column");
+        let mut table = open_table(&mut *mdb, "Products");
+        let di = col_index(&*table, "Discontinued").expect("Discontinued column");
         assert_eq!(
-            (*col_at(table, di)).col_type,
+            (*col_at(&*table, di)).col_type,
             MDB_BOOL,
             "Discontinued is BOOL"
         );
         mdb_rewind_table(&mut *table);
-        bind_all(table);
+        bind_all(&mut *table);
         let mut words: Vec<String> = Vec::new();
         while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
-            words.push(cstr(mdb_col_bound_ptr(&*col_at(table, di))));
+            words.push(cstr(mdb_col_bound_ptr(&*col_at(&*table, di))));
             if words.len() >= 25 {
                 break;
             }
@@ -283,13 +282,13 @@ fn test_boolean_format() {
         let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed");
         mdb_set_boolean_fmt_numbers(&mut *mdb);
-        let table = open_table(&mut *mdb, "Products");
-        let di = col_index(table, "Discontinued").unwrap();
+        let mut table = open_table(&mut *mdb, "Products");
+        let di = col_index(&*table, "Discontinued").unwrap();
         mdb_rewind_table(&mut *table);
-        bind_all(table);
+        bind_all(&mut *table);
         let mut nums: Vec<String> = Vec::new();
         while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
-            nums.push(cstr(mdb_col_bound_ptr(&*col_at(table, di))));
+            nums.push(cstr(mdb_col_bound_ptr(&*col_at(&*table, di))));
             if nums.len() >= 25 {
                 break;
             }
@@ -332,14 +331,14 @@ fn test_ole_chunked_equals_full() {
         // ---- full read ----
         let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed");
-        let table = open_table(&mut *mdb, "Employees");
-        let pi = col_index(table, "Photo").expect("Photo column");
-        assert_eq!((*col_at(table, pi)).col_type, MDB_OLE, "Photo is OLE");
+        let mut table = open_table(&mut *mdb, "Employees");
+        let pi = col_index(&*table, "Photo").expect("Photo column");
+        assert_eq!((*col_at(&*table, pi)).col_type, MDB_OLE, "Photo is OLE");
 
         mdb_rewind_table(&mut *table);
-        bind_all(table);
+        bind_all(&mut *table);
         assert!(mdb_fetch_row(&mut *mdb, &mut *table) != 0, "no Employees rows");
-        let photo_col = col_at(table, pi);
+        let photo_col = col_at(&*table, pi);
 
         let full_bytes = mdb_ole_read_full(&mut *(mdb), &mut *(photo_col));
         let full_size = full_bytes.len();
@@ -354,12 +353,12 @@ fn test_ole_chunked_equals_full() {
         // ---- chunked read on a fresh handle / fresh fetch ----
         let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed");
-        let table = open_table(&mut *mdb, "Employees");
-        let pi = col_index(table, "Photo").unwrap();
+        let mut table = open_table(&mut *mdb, "Employees");
+        let pi = col_index(&*table, "Photo").unwrap();
         mdb_rewind_table(&mut *table);
-        bind_all(table);
+        bind_all(&mut *table);
         assert!(mdb_fetch_row(&mut *mdb, &mut *table) != 0);
-        let photo_col = col_at(table, pi);
+        let photo_col = col_at(&*table, pi);
 
         // Preserve the original OLE descriptor (the column's bound buffer) so
         // mdb_ole_read_next can do its multi-page check, exactly as
@@ -411,13 +410,13 @@ fn test_find_pg_row_in_page() {
     unsafe {
         let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed");
-        let table = open_table(&mut *mdb, "Employees");
-        let pi = col_index(table, "Photo").unwrap();
+        let mut table = open_table(&mut *mdb, "Employees");
+        let pi = col_index(&*table, "Photo").unwrap();
 
         mdb_rewind_table(&mut *table);
-        bind_all(table);
+        bind_all(&mut *table);
         assert!(mdb_fetch_row(&mut *mdb, &mut *table) != 0);
-        let photo_col = col_at(table, pi);
+        let photo_col = col_at(&*table, pi);
 
         let pg_size = (*(*mdb).fmt).pg_size as c_int;
 

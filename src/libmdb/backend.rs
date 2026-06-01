@@ -1549,64 +1549,56 @@ fn mdb_print_indexes(
     let _ = writeln!(outfile);
 }
 
+/// NUL-terminated value of the relationships table's bound column whose index
+/// is `rel_cols[i]`, as a byte slice into the bound buffer (valid until the next
+/// fetch). Returns `&[]` when the slot is unbound — matching the old
+/// `c_str_bytes(mdb_col_bound_ptr(...))` path, which yielded an empty slice for
+/// both an absent column and an unbound one (`mdb_col_bound_ptr` returns null
+/// unless `col.bound`).
+fn rel_colbytes<'t>(rt: &'t MdbTableDef, rel_cols: &[Option<usize>; 5], i: usize) -> &'t [u8] {
+    match rel_cols[i] {
+        Some(idx) if rt.columns[idx].bound => {
+            let buf = &rt.columns[idx].bound_value;
+            let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+            &buf[..end]
+        }
+        _ => &[],
+    }
+}
+
 /// static char *mdb_get_relationships(MdbHandle *mdb, const c_char *dbnamespace, const char* tablename)
 fn mdb_get_relationships(
     mdb: &mut MdbHandle,
     dbnamespace: Option<&[u8]>,
     tablename: Option<&[u8]>,
 ) -> Option<Vec<u8>> {
-    // Raw pointer to `mdb` so the `colval` closure can resolve the bound-column
-    // indices against the relationships table without holding a borrow of
-    // `*mdb` across the surrounding mutations.
-    let mdb_ptr: *const MdbHandle = mdb;
-    // NUL-terminated value of bound column `i` for the current row. An absent
-    // slot (`None`) yields a null pointer, matching the old behaviour. The
-    // index is resolved against the relationships table's columns at use time.
-    let colval = |i: usize| -> *const c_char {
-        unsafe {
-            match (*mdb_ptr).relationships_cols[i] {
-                None => ptr::null(),
-                Some(idx) => match (*mdb_ptr).relationships_table.as_deref() {
-                    None => ptr::null(),
-                    Some(rt) => mdb_col_bound_ptr(mdb_column_ref(&rt.columns, idx)),
-                },
-            }
-        }
-    };
-    // Borrow the NUL-terminated value of bound column `i` as a byte slice
-    // (the `unsafe` is the `c_str_bytes` raw-pointer walk; the bytes live in
-    // the relationships table's bound buffer, valid until the next fetch).
-    let colbytes = |i: usize| -> &[u8] { unsafe { c_str_bytes(colval(i)) } };
     let mut backend: i32 = 0;
     let grbit: i64;
-    let backend_name_bytes: &[u8] = &mdb.backend_name;
-    if backend_name_bytes == b"oracle" {
-        backend = MDB_BACKEND_ORACLE;
-    } else if backend_name_bytes == b"postgres" {
-        backend = MDB_BACKEND_POSTGRES;
-    } else if backend_name_bytes == b"mysql" {
-        backend = MDB_BACKEND_MYSQL;
-    } else if mdb.relationships_table.is_none() {
-        return None;
-    }
-
-    if mdb.relationships_table.is_none() {
-        mdb.relationships_table =
-            match mdb_read_table_by_name(mdb, b"MSysRelationships", MDB_TABLE) {
-                Some(table) => Some(table),
-                None => None,
-            };
-        let empty = mdb
-            .relationships_table
-            .as_deref()
-            .map_or(true, |t| t.num_rows == 0);
-        if empty {
-            eprintln!("No MSysRelationships");
-            mdb.relationships_table = None;
+    {
+        let backend_name_bytes: &[u8] = &mdb.backend_name;
+        if backend_name_bytes == b"oracle" {
+            backend = MDB_BACKEND_ORACLE;
+        } else if backend_name_bytes == b"postgres" {
+            backend = MDB_BACKEND_POSTGRES;
+        } else if backend_name_bytes == b"mysql" {
+            backend = MDB_BACKEND_MYSQL;
+        } else if mdb.relationships_table.is_none() {
             return None;
         }
-        let rt: *mut MdbTableDef = mdb.relationships_table.as_deref_mut().unwrap();
-        if !mdb_read_columns(&mut *mdb, unsafe { &mut *rt }) {
+    }
+
+    // First call: read MSysRelationships, bind the 5 columns, rewind. The table
+    // def is built as a local owned `Box` (disjoint from `&mut mdb`) and only
+    // stored into `mdb.relationships_table` once fully set up.
+    if mdb.relationships_table.is_none() {
+        let mut rt = match mdb_read_table_by_name(mdb, b"MSysRelationships", MDB_TABLE) {
+            Some(t) if t.num_rows > 0 => t,
+            _ => {
+                eprintln!("No MSysRelationships");
+                return None;
+            }
+        };
+        if !mdb_read_columns(mdb, &mut rt) {
             eprintln!("Unable to read columns of MSysRelationships");
             return None;
         }
@@ -1619,76 +1611,69 @@ fn mdb_get_relationships(
             b"grbit",
         ];
         for (i, name) in names.iter().enumerate() {
-            let n = mdb_bind_column_by_name(unsafe { &mut *rt }, name, bind_size);
-            mdb.relationships_cols[i] = if n < 1 {
-                None
-            } else {
-                // Store the 0-based column index into the relationships table's
-                // columns (resolved via `colval` after each fetch).
-                Some((n - 1) as usize)
-            };
+            let n = mdb_bind_column_by_name(&mut rt, name, bind_size);
+            // Store the 0-based column index into the relationships table's
+            // columns (resolved via `rel_colbytes` after each fetch).
+            mdb.relationships_cols[i] = if n < 1 { None } else { Some((n - 1) as usize) };
         }
-        mdb_rewind_table(unsafe { &mut *rt });
+        mdb_rewind_table(&mut rt);
+        mdb.relationships_table = Some(rt);
     }
-    {
-        let rt = mdb.relationships_table.as_deref().unwrap();
-        if rt.cur_row >= rt.num_rows {
-            /* past the last row */
-            mdb.relationships_table = None;
-            return None;
-        }
+
+    // The column indices are a small `Copy` array; snapshot them so row reads
+    // (`rel_colbytes`) need no borrow of `mdb`.
+    let rel_cols = mdb.relationships_cols;
+
+    // Take the relationships table out of `mdb` so `mdb_fetch_row(mdb, &mut rt)`
+    // borrows two disjoint allocations (the table def lives inside `mdb`). It is
+    // handed back at the end on the success path; the end-of-iteration paths
+    // leave `mdb.relationships_table == None`.
+    let mut rt = mdb.relationships_table.take().unwrap();
+
+    if rt.cur_row >= rt.num_rows {
+        /* past the last row */
+        return None;
     }
 
     loop {
-        let rt: *mut MdbTableDef = mdb.relationships_table.as_deref_mut().unwrap();
-        if mdb_fetch_row(&mut *mdb, unsafe { &mut *rt }) == 0 {
-            mdb.relationships_table = None;
+        if mdb_fetch_row(mdb, &mut rt) == 0 {
             return None;
         }
-        if tablename.map_or(true, |t| colbytes(1) == t) {
+        if tablename.map_or(true, |t| rel_colbytes(&rt, &rel_cols, 1) == t) {
             break;
         }
     }
 
     let quote_schema_name = mdb.default_backend().unwrap().quote_schema_name.unwrap();
     let ns: Option<&[u8]> = dbnamespace;
-    let quoted_table_1: Vec<u8> = quote_schema_name(ns, colbytes(1));
-    let quoted_table_2: Vec<u8> = quote_schema_name(ns, colbytes(3));
+    let quoted_table_1: Vec<u8> = quote_schema_name(ns, rel_colbytes(&rt, &rel_cols, 1));
+    let quoted_table_2: Vec<u8> = quote_schema_name(ns, rel_colbytes(&rt, &rel_cols, 3));
     grbit = {
-        // Lenient atoi-like parse (matches libc::atoi semantics on garbage).
-        let mut p = colval(4) as *const u8;
-        if p.is_null() {
-            0
+        // Lenient atoi-like parse (matches libc::atoi semantics on garbage):
+        // skip leading whitespace, optional sign, then base-10 digits.
+        let b = rel_colbytes(&rt, &rel_cols, 4);
+        let mut i = 0usize;
+        while i < b.len() && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let neg = i < b.len() && b[i] == b'-';
+        if i < b.len() && (b[i] == b'-' || b[i] == b'+') {
+            i += 1;
+        }
+        let mut acc: i64 = 0;
+        while i < b.len() && b[i].is_ascii_digit() {
+            acc = acc.wrapping_mul(10).wrapping_add((b[i] - b'0') as i64);
+            i += 1;
+        }
+        if neg {
+            -acc
         } else {
-            unsafe {
-                while *p != 0 && (*p as char).is_ascii_whitespace() {
-                    p = p.add(1);
-                }
-                let neg = if *p == b'-' {
-                    p = p.add(1);
-                    true
-                } else {
-                    if *p == b'+' {
-                        p = p.add(1);
-                    }
-                    false
-                };
-                let mut acc: i64 = 0;
-                while *p != 0 && (*p as char).is_ascii_digit() {
-                    acc = acc.wrapping_mul(10).wrapping_add((*p - b'0') as i64);
-                    p = p.add(1);
-                }
-                if neg {
-                    -acc
-                } else {
-                    acc
-                }
-            }
+            acc
         }
     };
-    let mut constraint_name: Vec<u8> = colbytes(1).to_vec();
+    let mut constraint_name: Vec<u8> = rel_colbytes(&rt, &rel_cols, 1).to_vec();
     constraint_name.extend_from_slice(b"_");
-    constraint_name.extend_from_slice(colbytes(0));
+    constraint_name.extend_from_slice(rel_colbytes(&rt, &rel_cols, 0));
     constraint_name.extend_from_slice(b"_fk");
 
     let (quoted_constraint_name, quoted_column_1, quoted_column_2): (Vec<u8>, Vec<u8>, Vec<u8>) =
@@ -1702,8 +1687,8 @@ fn mdb_get_relationships(
                  */
                 (
                     mdb_normalise_and_replace(mdb, quote_schema_name(None, &constraint_name)),
-                    mdb_normalise_and_replace(mdb, quote_schema_name(None, colbytes(0))),
-                    mdb_normalise_and_replace(mdb, quote_schema_name(None, colbytes(2))),
+                    mdb_normalise_and_replace(mdb, quote_schema_name(None, rel_colbytes(&rt, &rel_cols, 0))),
+                    mdb_normalise_and_replace(mdb, quote_schema_name(None, rel_colbytes(&rt, &rel_cols, 2))),
                 )
             }
             _ => {
@@ -1712,11 +1697,15 @@ fn mdb_get_relationships(
                  */
                 (
                     quote_schema_name(ns, &constraint_name),
-                    quote_schema_name(ns, colbytes(0)),
-                    quote_schema_name(ns, colbytes(2)),
+                    quote_schema_name(ns, rel_colbytes(&rt, &rel_cols, 0)),
+                    quote_schema_name(ns, rel_colbytes(&rt, &rel_cols, 2)),
                 )
             }
         };
+
+    // Done reading this row's bound values; hand the table back to `mdb` so the
+    // next call resumes from the current cursor position.
+    mdb.relationships_table = Some(rt);
 
     let mut text: Option<Vec<u8>> = None;
     if grbit & 0x00000002 != 0 {
