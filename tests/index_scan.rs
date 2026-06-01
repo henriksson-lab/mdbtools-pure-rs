@@ -184,7 +184,7 @@ fn test_index_walk_customers_primarykey() {
         // setup matches prindex.c walk_index()
         let mut chain: MdbIndexChain = std::mem::zeroed();
         let mut mdbidx = mdb_clone_handle(&*mdb);
-        mdb_read_pg(&mut *mdbidx, (*idx).first_pg as std::os::raw::c_ulong);
+        mdb_read_pg(&mut *mdbidx, (*idx).first_pg as u64);
 
         let mut pg: u32 = 0;
         let mut row: u16 = 0;
@@ -235,7 +235,7 @@ fn test_index_walk_products_primarykey() {
 
         let mut chain: MdbIndexChain = std::mem::zeroed();
         let mut mdbidx = mdb_clone_handle(&*mdb);
-        mdb_read_pg(&mut *mdbidx, (*idx).first_pg as std::os::raw::c_ulong);
+        mdb_read_pg(&mut *mdbidx, (*idx).first_pg as u64);
 
         let mut pg: u32 = 0;
         let mut row: u16 = 0;
@@ -375,7 +375,7 @@ fn test_index_scan_vs_table_scan_with_text_sarg() {
         (*table_b).scan_idx = find_index_num(&table_b, "PrimaryKey");
         (*table_b).chain = Some(Box::new(MdbIndexChain::default()));
         (*table_b).mdbidx = Some(mdb_clone_handle(&*mdb_b));
-        mdb_read_pg((&mut (*table_b).mdbidx).as_deref_mut().unwrap(), (*pk).first_pg as std::os::raw::c_ulong);
+        mdb_read_pg((&mut (*table_b).mdbidx).as_deref_mut().unwrap(), (*pk).first_pg as u64);
 
         let idx_rows = fetch_all(&mut mdb_b, &mut table_b);
         (*table_b).sarg_tree = None;
@@ -435,7 +435,7 @@ fn test_index_scan_full_table_equivalence() {
         (*table_b).scan_idx = find_index_num(&table_b, "PrimaryKey");
         (*table_b).chain = Some(Box::new(MdbIndexChain::default()));
         (*table_b).mdbidx = Some(mdb_clone_handle(&*mdb_b));
-        mdb_read_pg((&mut (*table_b).mdbidx).as_deref_mut().unwrap(), (*pk).first_pg as std::os::raw::c_ulong);
+        mdb_read_pg((&mut (*table_b).mdbidx).as_deref_mut().unwrap(), (*pk).first_pg as u64);
 
         let idx_rows = fetch_all(&mut mdb_b, &mut table_b);
         mdb_index_scan_free(&mut *table_b);

@@ -77,7 +77,7 @@ fn test_get_int32_little_endian() {
         assert_eq!(mdb_get_int32(&buf, 0), 0x78563412);
         // 0xffffffff: built from a uint32 sum widened to long => 4294967295,
         // NOT -1 (the C does the same: it returns a positive long).
-        assert_eq!(mdb_get_int32(&buf, 4), 0xffffffff_i64 as std::os::raw::c_long);
+        assert_eq!(mdb_get_int32(&buf, 4), 0xffffffff_i64);
     }
 }
 

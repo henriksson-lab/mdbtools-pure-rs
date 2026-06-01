@@ -80,14 +80,13 @@ pub fn mdb_alloc_tabledef(entry: &mut MdbCatalogEntry) -> Box<MdbTableDef> {
 
 /// void mdb_free_tabledef(MdbTableDef *table)
 ///
-/// Takes ownership of the table `Box` and drops it (the `entry`/`usage_map`/
-/// `free_usage_map` owned fields drop with it). `mdb_free_columns`/`_indices`
-/// just `.clear()` their `Vec`s, which the `Box` drop would do anyway — kept
-/// for parity with the C teardown order.
-pub fn mdb_free_tabledef(mut table: Box<MdbTableDef>) {
-    mdb_free_columns(&mut table.columns);
-    mdb_free_indices(&mut table.indices);
-    // `table` drops here.
+/// Explicit-free entry point mirroring the C API. All fields (`columns`/
+/// `indices`/`entry`/`usage_map`/`free_usage_map`) are self-freeing Rust
+/// containers, so dropping the `Box` frees everything — this is just an explicit
+/// `drop`. (`mdb_free_columns`/`_indices` only `.clear()`ed `Vec`s the `Box`
+/// drop already clears.)
+pub fn mdb_free_tabledef(table: Box<MdbTableDef>) {
+    drop(table);
 }
 
 /// Read a table definition from a catalog entry.
@@ -100,10 +99,10 @@ pub fn mdb_read_table(
     let mut row_start: i32 = 0;
     let mut pg_row: i32;
 
-    // Snapshot the read-only fields of `entry` we still need after the
-    // `mdb_alloc_tabledef(entry)` (&mut) call below.
+    // Snapshot the read-only `table_pg` of `entry` we still need after the
+    // `mdb_alloc_tabledef(entry)` (&mut) call below. `entry.props` is read later
+    // by borrow (disjoint from `table`), so it needs no clone.
     let entry_table_pg = entry.table_pg;
-    let entry_props = entry.props.clone();
 
     if mdb_read_pg(&mut *mdb, entry_table_pg) == 0 {
         eprintln!("mdb_read_table: Unable to read page {}", entry_table_pg);
@@ -199,8 +198,8 @@ pub fn mdb_read_table(
 
         t.first_data_pg = mdb_get_int16(&mdb.pg_buf, fmt.tab_first_dpg_offset as i32) as u32;
 
-        if !entry_props.is_empty() {
-            for (i, props) in entry_props.iter().enumerate() {
+        if !entry.props.is_empty() {
+            for (i, props) in entry.props.iter().enumerate() {
                 if props.name.is_none() {
                     t.props = Some(i);
                 }

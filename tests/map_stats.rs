@@ -276,7 +276,7 @@ fn test_pg_get_freespace_sane() {
         assert!(first_dpg > 0, "first_data_pg not set");
 
         // Load the first data page into pg_buf, then query its free space.
-        let got = mdb_read_pg(&mut *(mdb), first_dpg as std::os::raw::c_ulong);
+        let got = mdb_read_pg(&mut *(mdb), first_dpg as u64);
         assert_eq!(got, pg_size as isize, "did not read a full data page");
 
         let free = mdb_pg_get_freespace(&mut *mdb);

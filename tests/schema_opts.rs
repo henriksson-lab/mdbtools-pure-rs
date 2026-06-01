@@ -1,3 +1,5 @@
+#![cfg(feature = "cli")]
+
 //! Subprocess tests for the `mdb-schema` binary.
 //!
 //! These exercise the schema-generation options against the Northwind fixture

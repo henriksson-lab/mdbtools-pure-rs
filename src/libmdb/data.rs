@@ -1094,8 +1094,8 @@ fn mdb_date_to_string(mdb: &mut MdbHandle, buf: &[u8], start: i32) -> Vec<u8> {
 
     mdb_date_to_tm(td, &mut t);
 
-    let fmt = mdb_ref.date_fmt().to_bytes().to_vec();
-    rust_strftime(&mut text_buf, &fmt, &t);
+    let fmt = mdb_ref.date_fmt().to_bytes();
+    rust_strftime(&mut text_buf, fmt, &t);
 
     nul_terminated_bytes(&text_buf).to_vec()
 }

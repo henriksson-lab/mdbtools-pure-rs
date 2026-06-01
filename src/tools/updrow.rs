@@ -49,7 +49,6 @@ pub struct Args {
 }
 
 struct UpdateColumn {
-    raw: *mut MdbColumn,
     name: String,
 }
 
@@ -71,7 +70,6 @@ pub fn run(args: Args) -> i32 {
         let columns: Vec<UpdateColumn> = (&table_owner)
             .into_iter()
             .map(|col| UpdateColumn {
-                raw: col.as_raw(),
                 name: col.name().to_owned(),
             })
             .collect();

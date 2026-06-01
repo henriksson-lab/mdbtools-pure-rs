@@ -53,9 +53,9 @@ pub fn mdb_buffer_dump(
 
 /// Render the leading NUL-terminated bytes of `asc` as a string, exactly
 /// how `printf("%s", asc)` would in C.
-fn cstr_from_buf(asc: &[u8]) -> String {
+fn cstr_from_buf(asc: &[u8]) -> std::borrow::Cow<'_, str> {
     let nul = asc.iter().position(|&b| b == 0).unwrap_or(asc.len());
-    String::from_utf8_lossy(&asc[..nul]).into_owned()
+    String::from_utf8_lossy(&asc[..nul])
 }
 
 /// Convenience wrapper: dump to the process stdout. Matches the historical

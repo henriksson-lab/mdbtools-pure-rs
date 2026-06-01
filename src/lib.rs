@@ -34,6 +34,8 @@ pub mod odbc;
 pub mod safe;
 pub mod sql;
 /// clap-based CLI subcommand implementations, one module per tool.
+/// Gated behind the `cli` feature (default off) since it depends on `clap`.
+#[cfg(feature = "cli")]
 pub mod tools;
 
 // Re-export the core types and the glib shim at the crate root so that both the

@@ -287,10 +287,7 @@ fn dump_results(
     options: &SqlOutputOptions,
 ) {
     // delim text bytes (default "\t").
-    let delim_bytes: Vec<u8> = match delimiter {
-        Some(d) => d.to_vec(),
-        None => b"\t".to_vec(),
-    };
+    let delim_bytes: &[u8] = delimiter.unwrap_or(b"\t".as_slice());
     if sql.cur_table.is_none() {
         return;
     }
@@ -298,7 +295,7 @@ fn dump_results(
     if options.headers {
         for (idx, sqlcol) in sql.columns.iter().enumerate() {
             if idx != 0 {
-                let _ = out.write_all(&delim_bytes);
+                let _ = out.write_all(delim_bytes);
             }
             let _ = out.write_all(sqlcol.name_bytes());
         }
@@ -308,7 +305,7 @@ fn dump_results(
     while mdb_sql_fetch_cur_row(sql) != 0 {
         for (idx, v) in sql_bound_values(sql).enumerate() {
             if idx != 0 {
-                let _ = out.write_all(&delim_bytes);
+                let _ = out.write_all(delim_bytes);
             }
             let _ = out.write_all(v);
         }

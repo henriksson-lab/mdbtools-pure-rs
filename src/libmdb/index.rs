@@ -820,10 +820,9 @@ pub fn mdb_index_find_next(
             page.cache_value[..n].copy_from_slice(&pg_buf[off..off + n]);
         }
 
-        // Snapshot the cache bytes the sarg test reads; `mdb_index_test_sargs`
-        // borrows `mdb` mutably, so we can't hold a `&chain.pages[ipg]` across it.
-        let cache_value = chain.pages[ipg].cache_value;
-        passed = mdb_index_test_sargs(mdb, idx, columns, &cache_value);
+        // `mdb`/`idx`/`columns`/`chain` are disjoint borrows, so the sarg test
+        // can read the cache bytes straight out of `chain.pages[ipg]` — no copy.
+        passed = mdb_index_test_sargs(mdb, idx, columns, &chain.pages[ipg].cache_value);
         if passed != 0 {
             chain.pages[ipg].rc = 1;
         } else if chain.pages[ipg].rc != 0 {

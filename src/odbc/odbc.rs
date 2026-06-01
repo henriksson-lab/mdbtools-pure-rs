@@ -1828,11 +1828,11 @@ pub unsafe fn SQLColumns(
         }
         let num_cols = (*table).num_cols;
         let table_columns = &(*table).columns;
-        let table_name_bytes = (*table).name_bytes().to_vec();
+        let table_name_bytes = (*table).name_bytes();
         for j in 0..num_cols {
             let col = mdb_column_ref(table_columns, j as usize);
 
-            ts2 = mdb_ascii2unicode(&mut *mdb, &table_name_bytes, &mut t2) as u32;
+            ts2 = mdb_ascii2unicode(&mut *mdb, table_name_bytes, &mut t2) as u32;
             ts3 = mdb_ascii2unicode(&mut *mdb, col.name_bytes(), &mut t3) as u32;
             ts5 = mdb_ascii2unicode(
                 &mut *mdb,

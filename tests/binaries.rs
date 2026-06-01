@@ -1,3 +1,5 @@
+#![cfg(feature = "cli")]
+
 //! Integration tests that run the built command-line tool binaries as
 //! subprocesses against the `tests/data/nwind.mdb` Jet3 Northwind fixture and
 //! check their behaviour. CLI argument order follows the real C tools in

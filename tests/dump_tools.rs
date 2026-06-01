@@ -285,6 +285,7 @@ fn test_table_dump_customers() {
 // prole tool
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "cli")]
 fn run(subcommand: &str, args: &[&str]) -> Output {
     let bin = env!("CARGO_BIN_EXE_mdbtools");
     let mut full: Vec<&str> = Vec::with_capacity(args.len() + 1);
@@ -296,10 +297,12 @@ fn run(subcommand: &str, args: &[&str]) -> Output {
         .unwrap_or_else(|e| panic!("failed to spawn mdbtools {subcommand}: {e}"))
 }
 
+#[cfg(feature = "cli")]
 fn stdout_of(out: &Output) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
+#[cfg(feature = "cli")]
 fn stderr_of(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
@@ -310,6 +313,7 @@ fn stderr_of(out: &Output) -> String {
 /// mdb_buffer_dump hex/ascii format ("0000x  ..") plus "---" separators, and a
 /// clean exit 0.
 #[test]
+#[cfg(feature = "cli")]
 fn test_prole_dumps_ole_column() {
     let _io = io_guard();
     let out = run("prole", &[&nwind_str(), "Employees.Photo"]);
@@ -345,6 +349,7 @@ fn test_prole_dumps_ole_column() {
 /// mdb_buffer_dump renders it in its ascii gutter. Confirms prole works for a
 /// long/memo column too and exits 0.
 #[test]
+#[cfg(feature = "cli")]
 fn test_prole_dumps_memo_column() {
     let _io = io_guard();
     let out = run("prole", &[&nwind_str(), "Employees.Notes"]);
@@ -373,6 +378,7 @@ fn test_prole_dumps_memo_column() {
 /// requires `<table.column>`, so when `strchr(argv[2], '.')` is NULL it prints
 /// usage to stderr and exits 1.
 #[test]
+#[cfg(feature = "cli")]
 fn test_prole_usage_without_dot() {
     let _io = io_guard();
     // table.column missing the '.' -> prole prints usage to stderr and exits 1.
@@ -397,6 +403,7 @@ fn test_prole_usage_without_dot() {
 /// `return 0`s regardless of arguments. The Rust port mirrors this. So it must
 /// exit cleanly (0) without crashing, with or without arguments.
 #[test]
+#[cfg(feature = "cli")]
 fn test_prkkd_exits_cleanly() {
     let _io = io_guard();
     // With the documented-but-disabled <file> <table> args.

@@ -1,3 +1,5 @@
+#![cfg(feature = "cli")]
+
 //! Option-behaviour tests for the `mdb-export` command-line tool, run as a
 //! subprocess against the `tests/data/nwind.mdb` Jet3 Northwind fixture.
 //!

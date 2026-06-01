@@ -1264,13 +1264,12 @@ pub fn mdbi_register_backend2(
         create_table_statement,
         normalise_case,
     });
-    let key = backend_name.to_vec();
-    (*mdb).backends.insert(key.clone(), backend);
+    (*mdb).backends.insert(backend_name.to_vec(), backend);
     // Return a raw alias into the owned `Box` (stable heap address); the
     // `default_backend` field still holds such a raw pointer (Phase 3 target).
     (*mdb)
         .backends
-        .get(&key)
+        .get(backend_name)
         .map(|b| b.as_ref() as *const MdbBackend as *mut MdbBackend)
         .unwrap_or(std::ptr::null_mut())
 }

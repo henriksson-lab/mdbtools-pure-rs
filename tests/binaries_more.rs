@@ -1,3 +1,5 @@
+#![cfg(feature = "cli")]
+
 //! Additional integration tests that run the built command-line tool binaries
 //! as subprocesses, covering tools and option flags not exercised by
 //! `tests/binaries.rs`. CLI argument order and option flags follow the real C

@@ -304,3 +304,93 @@ fn sql_try_query_reports_invalid_input() {
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
     assert!(sql.query("select CustomerID\0 from Customers").is_none());
 }
+
+// ---------------------------------------------------------------------------
+// Byte-faithful accessors: the `*_bytes` API must return the exact codepage
+// bytes, and (for the ASCII nwind fixture) agree with the lossy UTF-8 views.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn row_byte_accessors_match_str_views() {
+    let mut db = Db::open(nwind_path()).expect("open nwind.mdb");
+    let mut t = db.read_table("Customers").expect("Customers");
+
+    // Column name byte view agrees with the lossy &str view.
+    {
+        let col0 = (&t).into_iter().next().expect("first column");
+        assert_eq!(col0.name_bytes(), col0.name().as_bytes());
+    }
+
+    let mut rows = t.rows();
+    let row = rows.next_row().expect("first row");
+
+    // First column of the first Customers row is "ALFKI".
+    assert_eq!(row.get_bytes(0), Some(&b"ALFKI"[..]));
+    assert_eq!(row.get_bytes(row.len()), None, "out-of-range -> None");
+
+    // Per-column: get_bytes() == get().as_bytes() for this ASCII fixture.
+    for i in 0..row.len() {
+        assert_eq!(
+            row.get_bytes(i),
+            row.get(i).map(str::as_bytes),
+            "byte/str mismatch at column {i}"
+        );
+    }
+
+    // Iterator + owned-snapshot byte views agree with the str ones.
+    let by_iter: Vec<&[u8]> = row.iter_bytes().collect();
+    let by_str: Vec<&str> = row.iter().collect();
+    assert_eq!(by_iter.len(), by_str.len());
+    for (b, s) in by_iter.iter().zip(&by_str) {
+        assert_eq!(*b, s.as_bytes());
+    }
+    let owned: Vec<Vec<u8>> = row.to_byte_values();
+    assert_eq!(owned.len(), row.len());
+    assert_eq!(owned[0], b"ALFKI");
+}
+
+#[test]
+fn rows_next_byte_values_streams_raw_bytes() {
+    let mut db = Db::open(nwind_path()).expect("open nwind.mdb");
+    let mut t = db.read_table("Customers").expect("Customers");
+    let mut rows = t.rows();
+    let first = rows.next_byte_values().expect("first row bytes");
+    assert_eq!(first.len(), 11);
+    assert_eq!(first[0], b"ALFKI");
+    // Remaining rows still stream.
+    let mut count = 1usize;
+    while rows.next_byte_values().is_some() {
+        count += 1;
+    }
+    assert_eq!(count, 91);
+}
+
+#[test]
+fn sql_byte_accessors_match_str_views() {
+    let mut sql = match Sql::open(nwind_path()) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("Sql::open failed: {e}, skipping");
+            return;
+        }
+    };
+    let mut rows = match sql.query("select CustomerID, CompanyName from Customers") {
+        Some(rows) => rows,
+        None => {
+            eprintln!("SQL query returned None, skipping");
+            return;
+        }
+    };
+    // Column-name byte view agrees with the &str view.
+    assert_eq!(
+        rows.column_name_bytes(0),
+        rows.column_name(0).map(str::as_bytes)
+    );
+    let row = rows.next_row().expect("first SQL row");
+    assert_eq!(row.get_bytes(0), Some(&b"ALFKI"[..]));
+    assert_eq!(row.get_bytes(row.len()), None);
+    for i in 0..row.len() {
+        assert_eq!(row.get_bytes(i), row.get(i).map(str::as_bytes));
+    }
+    assert_eq!(row.to_byte_values()[0], b"ALFKI");
+}

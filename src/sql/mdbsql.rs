@@ -969,15 +969,12 @@ pub fn mdb_sql_dump(sql: &mut MdbSQL) {
 
 /// void mdb_sql_exit(MdbSQL *sql)
 ///
-/// Takes ownership of the heap `MdbSQL` `Box`; the caller must not use `sql`
-/// afterwards (it drops when this returns).
-pub fn mdb_sql_exit(mut sql: Box<MdbSQL>) {
-    mdb_sql_free(&mut sql);
-    if let Some(mdb) = sql.mdb.take() {
-        mdb_close(mdb);
-    }
-
-    /* Cleanup the SQL engine object: `sql` box drops here. */
+/// Explicit-exit entry point mirroring the C API. Every owned field — the
+/// bound-value indices, the sarg stack (`Vec<Box<MdbSargNode>>`), `cur_table`
+/// (`Option<Box>`), and the inner `mdb` handle (`Option<Box<MdbHandle>>`) — frees
+/// when the `Box` drops, so this is just an explicit `drop`.
+pub fn mdb_sql_exit(sql: Box<MdbSQL>) {
+    drop(sql);
 }
 
 /// void mdb_sql_reset(MdbSQL *sql)
@@ -1207,9 +1204,10 @@ pub fn mdb_sql_find_sargcol(node: &mut MdbSargNode, table: &mut MdbTableDef) -> 
     if !mdb_is_relational_op(n.op) {
         return 0;
     }
-    // Clone the stashed parent column name so the borrow of `n` ends before we
-    // write `n.col` below.
-    let Some(parent) = n.parent.clone() else {
+    // Take the stashed parent column name so the borrow of `n` ends before we
+    // write `n.col` below (the field is not read again in this function, so a
+    // move via `mem::take` is equivalent to the old clone and avoids a copy).
+    let Some(parent) = std::mem::take(&mut n.parent) else {
         return 0;
     };
 
@@ -1320,8 +1318,11 @@ pub fn mdb_sql_select(sql: &mut MdbSQL) {
     if sql.all_columns != 0 {
         let num_cols = table.num_cols;
         for i in 0..num_cols {
-            let name = mdb_column_ref(&table.columns, i as usize).name_bytes().to_vec();
-            mdb_sql_add_column_bytes(sql, &name);
+            // `table` and `sql` are disjoint bindings, so the column-name
+            // borrow can be passed straight through (the callee copies it into
+            // `sql.columns` itself) — no intermediate owned copy needed.
+            let name = mdb_column_ref(&table.columns, i as usize).name_bytes();
+            mdb_sql_add_column_bytes(sql, name);
         }
     }
     /* verify all specified columns exist in this table */

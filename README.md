@@ -1,10 +1,13 @@
-# mdbtools-rs
+# mdbtools-pure-rs
 
-A Rust translation of [mdbtools](https://github.com/mdbtools/mdbtools), for
+A pure-Rust translation of [mdbtools](https://github.com/mdbtools/mdbtools), for
 reading Microsoft Access `.mdb` and `.accdb` database files.
 
-**In translation; functional but needs major cleanup**
+This translation is based on upstream mdbtools at commit
+[`cc4aa5d953900073d3ba99cf6a3739721e37831f`](https://github.com/mdbtools/mdbtools/commit/cc4aa5d953900073d3ba99cf6a3739721e37831f)
+("Fix issue #458").
 
+* 2026-06-01: Feature complete, ready for testing. Be vigilant to early bugs. A full C ODBC-implementation is not yet exposed; contact if this is of interest
 * 2026-05-28: Near completion
 
 The crate currently contains two layers:
@@ -44,51 +47,58 @@ This blurb might be out of date. Go to [this page](https://github.com/henriksson
 ## Build
 
 ```sh
-cargo build
+cargo build                 # the library (default)
+cargo build --features cli  # also build the `mdbtools` CLI binary
 ```
 
-Run the full test suite:
+Run the library test suite, or the full suite including the CLI/subprocess
+tests:
 
 ```sh
-cargo test
-```
-
-Run focused CLI integration tests:
-
-```sh
-cargo test --test binaries
-cargo test --test binaries_more
-cargo test --test export_opts
-cargo test --test schema_opts
+cargo test                  # library tests
+cargo test --features cli   # full suite (adds the CLI integration tests)
 ```
 
 ## CLI
 
-The unified binary exposes the original tools as subcommands:
+The `mdbtools` binary is gated behind the `cli` feature (default off). Install
+or run it with `--features cli`. It exposes the original tools as subcommands:
 
 ```sh
-cargo run -- tables tests/data/nwind.mdb
-cargo run -- count tests/data/nwind.mdb Customers
-cargo run -- export tests/data/nwind.mdb Customers
-cargo run -- schema tests/data/nwind.mdb postgres
-cargo run -- sql tests/data/nwind.mdb
+cargo install mdbtools-pure-rs --features cli   # install the `mdbtools` binary
+
+cargo run --features cli -- tables tests/data/nwind.mdb
+cargo run --features cli -- count tests/data/nwind.mdb Customers
+cargo run --features cli -- export tests/data/nwind.mdb Customers
+cargo run --features cli -- schema tests/data/nwind.mdb postgres
+cargo run --features cli -- sql tests/data/nwind.mdb
 ```
 
 Debug and compatibility tools are also available:
 
 ```sh
-cargo run -- prcat tests/data/nwind.mdb
-cargo run -- prtable tests/data/nwind.mdb Customers
-cargo run -- prdata tests/data/nwind.mdb Customers
-cargo run -- prdump tests/data/nwind.mdb 0 0 64
+cargo run --features cli -- prcat tests/data/nwind.mdb
+cargo run --features cli -- prtable tests/data/nwind.mdb Customers
+cargo run --features cli -- prdata tests/data/nwind.mdb Customers
+cargo run --features cli -- prdump tests/data/nwind.mdb 0 0 64
 ```
 
-Use `cargo run -- help` or `cargo run -- <subcommand> --help` for the full
+Use `cargo run --features cli -- help` or `... <subcommand> --help` for the full
 command list and options.
 
 ## Library Usage
 
-Prefer `mdbtools::safe` for new Rust code:
+Add the dependency (the package is `mdbtools-pure-rs`; the library is imported
+as `mdbtools`):
+
+```toml
+[dependencies]
+mdbtools-pure-rs = "0.1"
+```
+
+Prefer the `mdbtools::safe` module for new Rust code. It gives you owned
+database handles (closed automatically on drop), borrowed catalog/table views,
+and row iterators:
 
 ```rust
 use mdbtools::safe::Db;
@@ -96,31 +106,63 @@ use mdbtools::safe::Db;
 fn main() -> std::io::Result<()> {
     let mut db = Db::open("tests/data/nwind.mdb")?;
 
-    let catalog = db.read_catalog(mdbtools::MDB_TABLE).expect("catalog");
-    for entry in (&catalog).into_iter().filter(|entry| entry.is_user_table()) {
-        println!("{}", entry.name());
+    // List the user (non-system) tables.
+    for table in db.user_tables()? {
+        println!("{}", table.name);
     }
 
-    let mut table = db.read_table("Customers").expect("Customers table");
+    // Read a table's rows (each row is a `Vec<String>`, lossy-UTF-8).
+    let mut table = db.read_table("Customers").expect("no Customers table");
     for row in table.rows() {
         println!("{:?}", row);
     }
-
     Ok(())
 }
 ```
 
-The raw translated API remains available for compatibility and for code that
-needs exact mdbtools behavior, but it exposes raw pointers and C-style ownership
-rules.
+A complete, runnable program covering table listing, column/row reading,
+byte-faithful access (Access stores text in a codepage, not necessarily UTF-8 —
+use the `*_bytes` accessors for exact bytes), and SQL queries lives in
+[`examples/library_usage.rs`](examples/library_usage.rs):
+
+```sh
+cargo run --example library_usage
+```
+
+The raw translated API (`mdbtools::libmdb`, `mdbtools::sql`, `mdbtools::odbc`)
+remains available for compatibility and for code that needs exact mdbtools
+behavior — e.g. `mdb_open` returns an owned `Box<MdbHandle>` you pass to the
+`mdb_*` functions — but it mirrors the original C function names and ownership
+model rather than offering idiomatic ergonomics.
+
+## ODBC
+
+> **Note:** `mdbtools::odbc` is **not yet a real, loadable ODBC driver.**
+
+The `mdbtools::odbc` module is a faithful translation of mdbtools' ODBC driver
+(the `SQLConnect`/`SQLExecDirect`/`SQLFetch`/`SQLGetData`/… entry points, layered
+over this crate's SQL engine). However, those functions are exposed as ordinary
+**Rust** functions (Rust ABI), not as C-ABI exports from a shared library, and
+the crate builds as an `rlib`, not a `cdylib`. So:
+
+- You can call the ODBC API **from Rust** (this is how the `tests/odbc*.rs`
+  suites exercise it), and it stays pure Rust with no link against
+  `odbc32`/unixODBC.
+- A **Driver Manager** (unixODBC, iODBC, the Windows ODBC Driver Manager)
+  **cannot load it** as a `.so`/`.dll` driver — that requires `#[no_mangle]
+  extern "system"` exports and a `cdylib` build, which are not yet provided.
+
+The driver *logic* is fully translated; turning it into an installable driver
+would mean adding a thin C-ABI export shim and a `cdylib` crate type.
 
 ## Repository Layout
 
 - `src/safe.rs`: safe Rust wrapper API.
 - `src/libmdb/`: translated core MDB parser and data access routines.
 - `src/sql/`: translated SQL engine.
-- `src/odbc/`: translated ODBC compatibility layer.
+- `src/odbc/`: translated ODBC layer, callable from Rust (not yet a loadable driver — see [ODBC](#odbc)).
 - `src/tools/`: CLI subcommand implementations.
+- `examples/`: runnable library-usage examples (`cargo run --example library_usage`).
 - `tests/`: integration and compatibility tests.
 - `tests/data/`: MDB/ACCDB fixtures used by integration tests.
 

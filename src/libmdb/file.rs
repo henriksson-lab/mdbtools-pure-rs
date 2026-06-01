@@ -198,8 +198,7 @@ fn mdb_handle_from_stream(
         db_passwd.copy_from_slice(&pg[0x42..0x42 + 14]);
     }
     {
-        let f_rc = mdb.f.clone().unwrap();
-        let mut fb = f_rc.borrow_mut();
+        let mut fb = mdb.f.as_ref().unwrap().borrow_mut();
         fb.jet_version = jet_version;
         fb.lang_id = lang_id;
         fb.code_page = code_page;
@@ -255,22 +254,15 @@ pub fn mdb_open(filename: &[u8], flags: MdbFileFlags) -> Option<Box<MdbHandle>> 
 
 /// void mdb_close(MdbHandle *mdb)
 ///
-/// Takes ownership of the handle `Box` and tears it down. The `Box` (and every
-/// owned field) drops when this returns — no raw pointer / `Box::from_raw`.
-pub fn mdb_close(mut mdb: Box<MdbHandle>) {
-    mdb_free_catalog(&mut mdb);
-    // `stats` is an `Option<MdbStatistics>`; it drops with the handle below.
-    // `backend_name` is an owned `Vec<u8>`; it drops with the handle below.
-
-    // Dropping the handle's `Rc<RefCell<MdbFile>>` decrements the shared
-    // refcount; the `MdbFile` (and its owned `MdbStream`) is freed when the
-    // last cloned handle releases it. Replaces the manual `refs`/`g_free`.
-    mdb.f = None;
-
-    mdb_iconv_close(&mut mdb);
-    mdb_remove_backends(&mut mdb);
-
-    // `mdb` drops here.
+/// Explicit-close entry point mirroring the C API. `MdbHandle` owns all its
+/// state in self-freeing Rust containers (`catalog: Vec`, `backends: HashMap`,
+/// `iconv_in/out: Option<IconvDesc>` — pure data, no OS handle, `f: Option<Rc<…>>`),
+/// so dropping the `Box` frees everything. The old manual teardown
+/// (`mdb_free_catalog`/`mdb_iconv_close`/`mdb_remove_backends`) only cleared
+/// collections the `Box` drop already clears — kept here as an explicit `drop`
+/// for API familiarity.
+pub fn mdb_close(mdb: Box<MdbHandle>) {
+    drop(mdb);
 }
 
 /// MdbHandle *mdb_clone_handle(MdbHandle *mdb)

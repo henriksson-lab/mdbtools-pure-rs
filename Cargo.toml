@@ -1,13 +1,31 @@
 [package]
-name = "mdbtools-rs"
+name = "mdbtools-pure-rs"
 version = "0.1.0"
 edition = "2021"
 description = "A Rust translation of mdbtools, a library for reading MS Access database files"
 license = "LGPL-2.0-or-later"
-include = ["/Cargo.toml", "/Cargo.lock", "/LICENSE", "/README.md", "/src/**"]
+repository = "https://github.com/henriksson-lab/mdbtools-rs"
+readme = "README.md"
+keywords = ["mdb", "access", "msaccess", "database", "mdbtools"]
+categories = ["database", "parser-implementations", "command-line-utilities"]
+include = [
+    "/Cargo.toml",
+    "/Cargo.lock",
+    "/LICENSE",
+    "/README.md",
+    "/src/**",
+    "/examples/**",
+]
+
+[features]
+# The library is the default. The `mdbtools` CLI binary (and its `clap`
+# dependency) is opt-in — library consumers get a lean dependency-free build.
+default = []
+cli = ["dep:clap"]
 
 [dependencies]
-clap = { version = "4", features = ["derive"] }
+# Only used by the `cli` feature (the `tools` module + the `mdbtools` binary).
+clap = { version = "4", features = ["derive"], optional = true }
 
 # `libc` is no longer a build-time dependency of the library or binary —
 # the production crate is pure Rust. It is kept as a dev-dependency only
@@ -34,6 +52,8 @@ path = "src/lib.rs"
 
 # A single unified CLI with one clap subcommand per original tool.
 # (`mdbtools export ...`, `mdbtools tables ...`, `mdbtools prcat ...`, etc.)
+# Opt-in: built only with `--features cli` (default off).
 [[bin]]
 name = "mdbtools"
 path = "src/bin/mdbtools.rs"
+required-features = ["cli"]

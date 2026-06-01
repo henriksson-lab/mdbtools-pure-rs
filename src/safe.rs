@@ -103,9 +103,6 @@ impl RowRecord {
         }
     }
 
-    pub fn into_values(self) -> Vec<String> {
-        self.values
-    }
 }
 
 /// Iterator over values in an owned [`RowRecord`].
@@ -691,19 +688,6 @@ impl<'a> Table<'a> {
         self.tabledef.as_deref().unwrap() as *const MdbTableDef as *mut MdbTableDef
     }
 
-    /// Access the owning raw `MdbHandle` pointer (for the table-op C API, which
-    /// now takes the handle explicitly).
-    pub fn as_raw_handle(&self) -> *mut MdbHandle {
-        &*self.mdb as *const MdbHandle as *mut MdbHandle
-    }
-
-    /// Borrow the table definition mutably for the now-safe `mdb_*` table-op
-    /// API.
-    #[inline]
-    pub fn def_mut(&mut self) -> &mut MdbTableDef {
-        self.table_mut()
-    }
-
     /// Borrow both the owning handle and the table definition mutably at once.
     /// They live in disjoint allocations (the table-def is owned by this
     /// `Table`, the handle is borrowed from the `Db`), so handing out two
@@ -792,9 +776,15 @@ impl<'a> Column<'a> {
         self.col
     }
 
-    /// Column name (borrowed from the underlying `MdbColumn`).
+    /// Column name as a lossy UTF-8 `&str`. For the exact codepage bytes use
+    /// [`name_bytes`](Self::name_bytes).
     pub fn name(&self) -> &str {
         self.column().name().to_str().unwrap_or("")
+    }
+
+    /// Column name as raw codepage `&[u8]` (no charset conversion).
+    pub fn name_bytes(&self) -> &[u8] {
+        self.column().name().to_bytes()
     }
 
     /// Column type — one of the `MDB_BOOL`/`MDB_INT`/`MDB_TEXT`/... constants.
@@ -880,13 +870,20 @@ impl<'a> Rows<'a> {
         }
     }
 
-    /// Convenience: collect the next row's columns as owned `String`s. Returns
-    /// `None` at end-of-table.
+    /// Convenience: collect the next row's columns as owned `String`s (lossy
+    /// UTF-8). Returns `None` at end-of-table.
     pub fn next_strings(&mut self) -> Option<Vec<String>> {
         self.next_row().map(|row| row.to_strings())
     }
 
-    /// Convenience: collect the next row as an owned [`RowRecord`].
+    /// Convenience: collect the next row's columns as owned raw byte values
+    /// (codepage-faithful, no charset conversion). Returns `None` at
+    /// end-of-table.
+    pub fn next_byte_values(&mut self) -> Option<Vec<Vec<u8>>> {
+        self.next_row().map(|row| row.to_byte_values())
+    }
+
+    /// Convenience: collect the next row as an owned [`RowRecord`] (lossy UTF-8).
     pub fn next_record(&mut self) -> Option<RowRecord> {
         self.next_row().map(|row| row.to_record())
     }
@@ -926,13 +923,15 @@ impl<'a> Row<'a> {
         self.ncols == 0
     }
 
-    /// Borrowed value of column `idx`, or `None` if `idx` is out of range.
+    /// Byte-faithful value of column `idx`, or `None` if `idx` is out of range.
     ///
-    /// Each column owns a NUL-terminated, formatted-string buffer (the `mdb_*`
-    /// C API formats values into it per the column type). We slice it to the
-    /// column's bound length and interpret as UTF-8; non-UTF-8 bytes are
-    /// returned as `""`.
-    pub fn get(&self, idx: usize) -> Option<&str> {
+    /// Each column owns a NUL-terminated buffer that the `mdb_*` C API formats
+    /// the value into per the column type. This returns those raw bytes
+    /// (sliced to the bound length, trimmed at the first NUL) **without any
+    /// charset conversion** — the bytes are in the database's codepage. Use this
+    /// when you need the exact bytes; use [`get`](Self::get) for a lossy UTF-8
+    /// `&str` view convenient for display.
+    pub fn get_bytes(&self, idx: usize) -> Option<&[u8]> {
         if idx >= self.ncols {
             return None;
         }
@@ -943,20 +942,38 @@ impl<'a> Row<'a> {
         let upper = std::cmp::min(len, buf.len());
         let slice = &buf[..upper];
         let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
-        Some(std::str::from_utf8(&slice[..end]).unwrap_or(""))
+        Some(&slice[..end])
     }
 
-    /// Iterate column values.
+    /// Borrowed value of column `idx` as a lossy UTF-8 `&str`, or `None` if
+    /// `idx` is out of range. Non-UTF-8 (codepage) bytes yield `""`; for the
+    /// exact bytes use [`get_bytes`](Self::get_bytes).
+    pub fn get(&self, idx: usize) -> Option<&str> {
+        self.get_bytes(idx)
+            .map(|b| std::str::from_utf8(b).unwrap_or(""))
+    }
+
+    /// Iterate column values as lossy UTF-8 `&str`.
     pub fn iter(&self) -> RowIter<'_> {
         RowIter { row: self, idx: 0 }
     }
 
-    /// Copy this borrowed row into owned strings.
+    /// Iterate column values as raw codepage `&[u8]` (no charset conversion).
+    pub fn iter_bytes(&self) -> RowBytesIter<'_> {
+        RowBytesIter { row: self, idx: 0 }
+    }
+
+    /// Copy this borrowed row into owned strings (lossy UTF-8).
     pub fn to_strings(&self) -> Vec<String> {
         self.iter().map(str::to_owned).collect()
     }
 
-    /// Copy this borrowed row into an owned [`RowRecord`].
+    /// Copy this borrowed row into owned raw byte values (codepage-faithful).
+    pub fn to_byte_values(&self) -> Vec<Vec<u8>> {
+        self.iter_bytes().map(<[u8]>::to_vec).collect()
+    }
+
+    /// Copy this borrowed row into an owned [`RowRecord`] (lossy UTF-8).
     pub fn to_record(&self) -> RowRecord {
         RowRecord {
             values: self.to_strings(),
@@ -997,6 +1014,32 @@ impl<'a> Iterator for RowIter<'a> {
 
 impl ExactSizeIterator for RowIter<'_> {}
 impl FusedIterator for RowIter<'_> {}
+
+/// Iterator over raw codepage `&[u8]` column values in a [`Row`] (no charset
+/// conversion). The byte-faithful counterpart of [`RowIter`].
+#[derive(Debug)]
+pub struct RowBytesIter<'a> {
+    row: &'a Row<'a>,
+    idx: usize,
+}
+
+impl<'a> Iterator for RowBytesIter<'a> {
+    type Item = &'a [u8];
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let b = self.row.get_bytes(self.idx)?;
+        self.idx += 1;
+        Some(b)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let remaining = self.row.len().saturating_sub(self.idx);
+        (remaining, Some(remaining))
+    }
+}
+
+impl ExactSizeIterator for RowBytesIter<'_> {}
+impl FusedIterator for RowBytesIter<'_> {}
 
 /* ============================================================ */
 /* SQL wrapper                                                   */
@@ -1134,14 +1177,22 @@ impl<'a> SqlRows<'a> {
         self.sql().num_columns as usize
     }
 
-    /// Name of column `idx`, or `None` if out of range.
+    /// Name of column `idx` as a lossy UTF-8 `&str`, or `None` if out of range.
+    /// For the exact codepage bytes use [`column_name_bytes`](Self::column_name_bytes).
     pub fn column_name(&self, idx: usize) -> Option<&str> {
+        // Preserves the original semantics: `None` when out of range OR when the
+        // name is not valid UTF-8.
+        std::str::from_utf8(self.column_name_bytes(idx)?).ok()
+    }
+
+    /// Name of column `idx` as raw codepage `&[u8]` (no charset conversion), or
+    /// `None` if out of range.
+    pub fn column_name_bytes(&self, idx: usize) -> Option<&[u8]> {
         let s = self.sql();
         if idx >= s.num_columns as usize {
             return None;
         }
-        let col = s.columns.get(idx)?;
-        std::str::from_utf8(col.name_bytes()).ok()
+        s.columns.get(idx).map(|col| col.name_bytes())
     }
 
     /// Iterate result column names.
@@ -1171,12 +1222,20 @@ impl<'a> SqlRows<'a> {
         }
     }
 
-    /// Convenience: collect the next SQL result row as owned `String`s.
+    /// Convenience: collect the next SQL result row as owned `String`s (lossy
+    /// UTF-8).
     pub fn next_strings(&mut self) -> Option<Vec<String>> {
         self.next_row().map(|row| row.to_strings())
     }
 
-    /// Convenience: collect the next SQL result row as an owned [`RowRecord`].
+    /// Convenience: collect the next SQL result row as owned raw byte values
+    /// (codepage-faithful, no charset conversion).
+    pub fn next_byte_values(&mut self) -> Option<Vec<Vec<u8>>> {
+        self.next_row().map(|row| row.to_byte_values())
+    }
+
+    /// Convenience: collect the next SQL result row as an owned [`RowRecord`]
+    /// (lossy UTF-8).
     pub fn next_record(&mut self) -> Option<RowRecord> {
         self.next_row().map(|row| row.to_record())
     }
@@ -1258,30 +1317,50 @@ impl<'a> SqlRow<'a> {
         self.len() == 0
     }
 
-    /// Get column `idx` as a `&str`. The SQL engine binds each column to a
-    /// `cur_table` column; we read its NUL-terminated value bytes on demand.
-    pub fn get(&self, idx: usize) -> Option<&str> {
+    /// Byte-faithful value of column `idx`: the bound column's NUL-terminated
+    /// value bytes **without charset conversion** (database codepage). `&[]` for
+    /// a column that is in range but not bound to a value; `None` if `idx` is
+    /// out of range. Use this for exact bytes; [`get`](Self::get) is the lossy
+    /// UTF-8 view.
+    pub fn get_bytes(&self, idx: usize) -> Option<&[u8]> {
         let s = self.sql();
         if idx >= s.num_columns as usize {
             return None;
         }
-        if idx >= s.bound_values.len() {
-            return Some("");
-        }
-        Some(cstr_to_str(mdb_sql_bound_value(s, idx)))
+        // `mdb_sql_bound_value` already trims at the first NUL and yields `&[]`
+        // for an unbound/out-of-range slot.
+        Some(mdb_sql_bound_value(s, idx))
     }
 
-    /// Iterate column values.
+    /// Get column `idx` as a lossy UTF-8 `&str`. The SQL engine binds each
+    /// column to a `cur_table` column; we read its value bytes on demand. For
+    /// the exact codepage bytes use [`get_bytes`](Self::get_bytes).
+    pub fn get(&self, idx: usize) -> Option<&str> {
+        self.get_bytes(idx).map(cstr_to_str)
+    }
+
+    /// Iterate column values as lossy UTF-8 `&str`.
     pub fn iter(&self) -> SqlRowIter<'_> {
         SqlRowIter { row: self, idx: 0 }
     }
 
-    /// Copy this borrowed SQL result row into owned strings.
+    /// Iterate column values as raw codepage `&[u8]` (no charset conversion).
+    pub fn iter_bytes(&self) -> SqlRowBytesIter<'_> {
+        SqlRowBytesIter { row: self, idx: 0 }
+    }
+
+    /// Copy this borrowed SQL result row into owned strings (lossy UTF-8).
     pub fn to_strings(&self) -> Vec<String> {
         self.iter().map(str::to_owned).collect()
     }
 
-    /// Copy this borrowed SQL result row into an owned [`RowRecord`].
+    /// Copy this borrowed SQL result row into owned raw byte values
+    /// (codepage-faithful, no charset conversion).
+    pub fn to_byte_values(&self) -> Vec<Vec<u8>> {
+        self.iter_bytes().map(<[u8]>::to_vec).collect()
+    }
+
+    /// Copy this borrowed SQL result row into an owned [`RowRecord`] (lossy UTF-8).
     pub fn to_record(&self) -> RowRecord {
         RowRecord {
             values: self.to_strings(),
@@ -1322,6 +1401,32 @@ impl<'a> Iterator for SqlRowIter<'a> {
 
 impl ExactSizeIterator for SqlRowIter<'_> {}
 impl FusedIterator for SqlRowIter<'_> {}
+
+/// Iterator over raw codepage `&[u8]` column values in a [`SqlRow`] (no charset
+/// conversion). The byte-faithful counterpart of [`SqlRowIter`].
+#[derive(Debug)]
+pub struct SqlRowBytesIter<'a> {
+    row: &'a SqlRow<'a>,
+    idx: usize,
+}
+
+impl<'a> Iterator for SqlRowBytesIter<'a> {
+    type Item = &'a [u8];
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let v = self.row.get_bytes(self.idx)?;
+        self.idx += 1;
+        Some(v)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let remaining = self.row.len().saturating_sub(self.idx);
+        (remaining, Some(remaining))
+    }
+}
+
+impl ExactSizeIterator for SqlRowBytesIter<'_> {}
+impl FusedIterator for SqlRowBytesIter<'_> {}
 
 /* ============================================================ */
 /* Compile-fail lifetime smoke tests (doctest)                   */

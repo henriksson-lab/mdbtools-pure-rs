@@ -152,44 +152,44 @@ fn test_options_mdbopts() {
     {
         // debug_all sets LIKE|WRITE|USAGE|OLE|ROW|PROPS.
         assert_eq!(
-            mdb_get_option(MDB_DEBUG_LIKE as std::os::raw::c_ulong),
+            mdb_get_option(MDB_DEBUG_LIKE as u64),
             1,
             "debug_all -> LIKE"
         );
         assert_eq!(
-            mdb_get_option(MDB_DEBUG_WRITE as std::os::raw::c_ulong),
+            mdb_get_option(MDB_DEBUG_WRITE as u64),
             1,
             "debug_all -> WRITE"
         );
         assert_eq!(
-            mdb_get_option(MDB_DEBUG_USAGE as std::os::raw::c_ulong),
+            mdb_get_option(MDB_DEBUG_USAGE as u64),
             1,
             "debug_all -> USAGE"
         );
         assert_eq!(
-            mdb_get_option(MDB_DEBUG_OLE as std::os::raw::c_ulong),
+            mdb_get_option(MDB_DEBUG_OLE as u64),
             1,
             "debug_all -> OLE"
         );
         assert_eq!(
-            mdb_get_option(MDB_DEBUG_ROW as std::os::raw::c_ulong),
+            mdb_get_option(MDB_DEBUG_ROW as u64),
             1,
             "debug_all -> ROW"
         );
         assert_eq!(
-            mdb_get_option(MDB_DEBUG_PROPS as std::os::raw::c_ulong),
+            mdb_get_option(MDB_DEBUG_PROPS as u64),
             1,
             "debug_all -> PROPS"
         );
 
         // debug_all does NOT set MDB_USE_INDEX / MDB_NO_MEMO.
         assert_eq!(
-            mdb_get_option(MDB_USE_INDEX as std::os::raw::c_ulong),
+            mdb_get_option(MDB_USE_INDEX as u64),
             0,
             "debug_all should not set USE_INDEX"
         );
         assert_eq!(
-            mdb_get_option(MDB_NO_MEMO as std::os::raw::c_ulong),
+            mdb_get_option(MDB_NO_MEMO as u64),
             0,
             "debug_all should not set NO_MEMO"
         );
@@ -215,10 +215,10 @@ fn test_options_empty_in_child_process() {
     if std::env::var("MDB_TEST_EMPTY_CHILD").is_ok() {
         std::env::remove_var("MDBOPTS");
         {
-            assert_eq!(mdb_get_option(MDB_DEBUG_LIKE as std::os::raw::c_ulong), 0);
-            assert_eq!(mdb_get_option(MDB_DEBUG_WRITE as std::os::raw::c_ulong), 0);
+            assert_eq!(mdb_get_option(MDB_DEBUG_LIKE as u64), 0);
+            assert_eq!(mdb_get_option(MDB_DEBUG_WRITE as u64), 0);
             assert_eq!(mdb_get_option(MDB_DEBUG_ALL_BITS()), 0);
-            assert_eq!(mdb_get_option(MDB_USE_INDEX as std::os::raw::c_ulong), 0);
+            assert_eq!(mdb_get_option(MDB_USE_INDEX as u64), 0);
             // mdb_debug! must be a no-op (no crash) when nothing is enabled.
             mdbtools::mdb_debug!(MDB_DEBUG_LIKE, "never printed");
         }
@@ -240,11 +240,11 @@ fn test_options_empty_in_child_process() {
 
 /// Helper: combined debug-all bit mask, for an "any debug bit" check.
 #[allow(non_snake_case)]
-fn MDB_DEBUG_ALL_BITS() -> std::os::raw::c_ulong {
+fn MDB_DEBUG_ALL_BITS() -> u64 {
     (MDB_DEBUG_LIKE
         | MDB_DEBUG_WRITE
         | MDB_DEBUG_USAGE
         | MDB_DEBUG_OLE
         | MDB_DEBUG_ROW
-        | MDB_DEBUG_PROPS) as std::os::raw::c_ulong
+        | MDB_DEBUG_PROPS) as u64
 }

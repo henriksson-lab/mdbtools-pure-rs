@@ -1,3 +1,5 @@
+#![cfg(feature = "cli")]
+
 //! Subprocess tests for the `mdb-sql` and `mdb-import` tool binaries.
 //!
 //! These exercise the actual compiled binaries via `std::process::Command`,

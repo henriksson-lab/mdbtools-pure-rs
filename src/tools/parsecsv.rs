@@ -30,7 +30,7 @@ fn copy_header<W: Write>(f: &mut W) {
 pub fn run(args: Args) -> i32 {
     // `argv[1]`: input filename, used both for opening and printed verbatim
     // as the generated array's type name.
-    let argv1_orig = args.file.clone();
+    let argv1_orig = args.file;
 
     let mut input: Vec<u8> = vec![0; BUFFERSIZE];
 

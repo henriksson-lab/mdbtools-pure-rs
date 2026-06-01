@@ -169,10 +169,10 @@ fn mdb_read_props(mdb: &mut MdbHandle, names: &[Vec<u8>], kkd: &[u8]) -> MdbProp
 /// void mdb_dump_props(MdbProperties *props, FILE *outfile, int show_name)
 pub fn mdb_dump_props(props: &MdbProperties, outfile: &mut dyn Write, show_name: bool) {
     if show_name {
-        let name_s = if let Some(n) = &props.name {
-            String::from_utf8_lossy(n).into_owned()
+        let name_s: std::borrow::Cow<str> = if let Some(n) = &props.name {
+            String::from_utf8_lossy(n)
         } else {
-            "(none)".to_string()
+            std::borrow::Cow::Borrowed("(none)")
         };
         let _ = writeln!(outfile, "name: {}", name_s);
     }
