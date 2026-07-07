@@ -59,6 +59,19 @@ cargo test                  # library tests
 cargo test --features cli   # full suite (adds the CLI integration tests)
 ```
 
+## Benchmarks
+
+These numbers compare the release Rust CLI with the vendored C mdbtools snapshot
+from this repository. Each row exports every user table in the fixture once per
+sample, discards stdout, and reports the median of 30 runs measured with
+`/usr/bin/time`. Ratios are `Rust / C`, so lower is better for elapsed time and
+RSS.
+
+| Fixture | Tables | Parity | C median | Rust median | Speed ratio | C RSS | Rust RSS | RSS ratio |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `tests/data/nwind.mdb` | 9 | 8/9 byte-identical; `Order Details` differs only in float text formatting (`0.15000001` vs `0.15`) | 0.55 s | 0.315 s | 0.57 | 7040 KiB | 5760 KiB | 0.82 |
+| `tests/data/ASampleDatabase.accdb` | 1 | byte-identical | 0.06 s | 0.02 s | 0.33 | 5440 KiB | 5120 KiB | 0.94 |
+
 ## CLI
 
 The `mdbtools` binary is gated behind the `cli` feature (default off). Install
