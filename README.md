@@ -61,16 +61,30 @@ cargo test --features cli   # full suite (adds the CLI integration tests)
 
 ## Benchmarks
 
+Original benchmark baseline: the vendored mdbtools source is commit
+`cc4aa5d953900073d3ba99cf6a3739721e37831f` (`git describe`:
+`v1.0.1-5-gcc4aa5d`).
+
 These numbers compare the release Rust CLI with the vendored C mdbtools snapshot
-from this repository. Each row exports every user table in the fixture once per
-sample, discards stdout, and reports the median of 30 runs measured with
-`/usr/bin/time`. Ratios are `Rust / C`, so lower is better for elapsed time and
-RSS.
+from this repository. Each repeat exports every user table in the fixture once,
+discards stdout, and is measured with `/usr/bin/time -v`. The 2026-07-14 run
+used 30 repeats per implementation. Ratios are `Rust / C`, so lower is better
+for elapsed time and RSS.
+
+```sh
+cargo build --release --features cli
+# then, for each fixture and implementation, run every table export under
+# /usr/bin/time -v; C uses mdbtools/src/util/.libs/mdb-export with the vendored
+# libmdb/libmdbsql directories in LD_LIBRARY_PATH.
+```
 
 | Fixture | Tables | Parity | C median | Rust median | Speed ratio | C RSS | Rust RSS | RSS ratio |
 | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `tests/data/nwind.mdb` | 9 | 8/9 byte-identical; `Order Details` differs only in float text formatting (`0.15000001` vs `0.15`) | 0.55 s | 0.315 s | 0.57 | 7040 KiB | 5760 KiB | 0.82 |
-| `tests/data/ASampleDatabase.accdb` | 1 | byte-identical | 0.06 s | 0.02 s | 0.33 | 5440 KiB | 5120 KiB | 0.94 |
+| `tests/data/nwind.mdb` | 9 | 8/9 byte-identical; `Order Details` differs only in float text formatting (`0.15000001` vs `0.15`) | 0.16 s | 0.31 s | 1.94 | 7040 KiB | 5760 KiB | 0.82 |
+| `tests/data/ASampleDatabase.accdb` | 1 | byte-identical | 0.02 s | 0.03 s | 1.50 | 5440 KiB | 5120 KiB | 0.94 |
+
+Across these two fixture-level medians, the arithmetic mean original/Rust
+wall-time speedup is 0.59x and the mean Rust/C peak-RSS ratio is 0.88x.
 
 ## CLI
 
