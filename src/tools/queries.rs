@@ -2,12 +2,12 @@
 //!
 //! Lists the queries stored in a database, or dumps the SQL for a named query.
 
-use std::ffi::CString;
+use std::io::Write;
 
 use crate::libmdb::data::*;
 use crate::mdbtools::*;
 use crate::safe::{Catalog, Db};
-use crate::tools::util::{cstr_append, cstr_copy, RawBuffer, ScratchBuf};
+use crate::tools::util::{CheckedWriter, RawBuffer};
 
 const QUERY_BIND_SIZE: usize = 200000;
 
@@ -62,30 +62,274 @@ impl QueryFields {
     }
 }
 
-struct SqlParts {
-    tables: ScratchBuf,
-    predicate: ScratchBuf,
-    columns: ScratchBuf,
-    where_clause: ScratchBuf,
-    sorting: ScratchBuf,
+fn ident(name: &str) -> String {
+    format!("[{}]", name.replace(']', "]]"))
+}
+fn parameter(name: &str, ty: i32) -> String {
+    let ty = match ty {
+        MDB_BOOL => "Bit",
+        MDB_BYTE => "Byte",
+        MDB_INT => "Short",
+        MDB_LONGINT => "Long",
+        MDB_MONEY => "Currency",
+        MDB_FLOAT => "IEEESingle",
+        MDB_DOUBLE => "IEEEDouble",
+        MDB_DATETIME => "DateTime",
+        MDB_BINARY => "Binary",
+        MDB_TEXT => "Text",
+        MDB_OLE => "LongBinary",
+        MDB_MEMO => "LongText",
+        MDB_REPID => "Guid",
+        MDB_NUMERIC => "Decimal",
+        _ => "Value",
+    };
+    let name = if name.contains('[') {
+        name.to_owned()
+    } else {
+        name.split('!').map(ident).collect::<Vec<_>>().join("!")
+    };
+    format!("{name} {ty}")
 }
 
-impl SqlParts {
-    fn new(size: usize) -> Self {
+struct Source {
+    names: Vec<String>,
+    sql: String,
+    conditions: Vec<String>,
+}
+impl Source {
+    fn table(name: &str, alias: &str) -> Self {
+        let mut sql = ident(name);
+        let key = if alias.is_empty() {
+            name
+        } else {
+            sql.push_str(" AS ");
+            sql.push_str(&ident(alias));
+            alias
+        };
         Self {
-            tables: ScratchBuf::new(size),
-            predicate: ScratchBuf::new(size),
-            columns: ScratchBuf::new(size),
-            where_clause: ScratchBuf::new(size),
-            sorting: ScratchBuf::new(size),
+            names: vec![key.to_owned()],
+            sql,
+            conditions: Vec::new(),
         }
+    }
+    fn contains(&self, name: &str) -> bool {
+        self.names.iter().any(|key| key.eq_ignore_ascii_case(name))
+    }
+    fn render(&self, nested: bool) -> String {
+        if self.conditions.is_empty() {
+            return self.sql.clone();
+        }
+        let on = if self.conditions.len() == 1 {
+            self.conditions[0].clone()
+        } else {
+            format!("({})", self.conditions.join(") AND ("))
+        };
+        let sql = format!("{} ON {on}", self.sql);
+        if nested {
+            format!("({sql})")
+        } else {
+            sql
+        }
+    }
+}
+#[derive(Default)]
+struct SqlParts {
+    kind: i32,
+    flags: i32,
+    target: String,
+    predicate: String,
+    filter: String,
+    having: String,
+    sources: Vec<Source>,
+    joins: Vec<(String, String, String, i32)>,
+    columns: Vec<String>,
+    targets: Vec<String>,
+    parameters: Vec<String>,
+    grouping: Vec<String>,
+    sorting: Vec<String>,
+    unions: Vec<String>,
+    rows: Vec<String>,
+    pivot: Vec<String>,
+    values: Vec<String>,
+    row_groups: Vec<String>,
+}
+impl SqlParts {
+    fn add(&mut self, attribute: i32, flag: i32, a: &str, b: &str, expr: &str) {
+        match attribute {
+            1 => {
+                self.kind = flag;
+                self.target = ident(a);
+            }
+            2 => self.parameters.push(parameter(a, flag)),
+            3 => {
+                self.flags = flag;
+                self.predicate = if flag & 8 != 0 {
+                    " DISTINCTROW"
+                } else if flag & 2 != 0 {
+                    " DISTINCT"
+                } else {
+                    ""
+                }
+                .to_owned();
+                if flag & 0x30 != 0 {
+                    self.predicate.push_str(" TOP ");
+                    self.predicate.push_str(a);
+                    if flag & 0x20 != 0 {
+                        self.predicate.push_str(" PERCENT");
+                    }
+                }
+            }
+            5 if a.is_empty() && !expr.is_empty() => {
+                self.unions.push(expr.trim_ascii_end().to_owned())
+            }
+            5 => self.sources.push(Source::table(a, b)),
+            6 => {
+                let column = if a.is_empty() || a == expr {
+                    expr.to_owned()
+                } else {
+                    format!("{expr} AS {}", ident(a))
+                };
+                self.columns.push(column.clone());
+                match flag {
+                    1 => self.pivot.push(expr.to_owned()),
+                    2 => self.rows.push(column),
+                    _ => self.values.push(column),
+                }
+                if !b.is_empty() {
+                    self.targets.push(ident(b));
+                }
+            }
+            7 => self
+                .joins
+                .push((a.to_owned(), b.to_owned(), expr.to_owned(), flag)),
+            8 => self.filter = format!(" WHERE {expr}"),
+            9 => {
+                self.grouping.push(expr.to_owned());
+                if flag != 1 {
+                    self.row_groups.push(expr.to_owned());
+                }
+            }
+            10 => self.having = format!(" HAVING {expr}"),
+            11 => self.sorting.push(if a == "D" {
+                format!("{expr} DESC")
+            } else {
+                expr.to_owned()
+            }),
+            _ => {}
+        }
+    }
+
+    // Fold joins in catalog order. Earlier joins become parenthesized
+    // sources, with no recursive traversal or fixed-size assembly buffer.
+    fn build_from_clause(&mut self) -> String {
+        for (a, b, expr, flag) in self.joins.drain(..) {
+            if let Some(src) = self
+                .sources
+                .iter_mut()
+                .find(|t| t.contains(&a) && t.contains(&b))
+            {
+                if !src.conditions.is_empty() {
+                    src.conditions.push(expr);
+                }
+                continue;
+            }
+            let mut take = |name: &str| {
+                self.sources
+                    .iter()
+                    .position(|s| s.contains(name))
+                    .map(|i| self.sources.remove(i))
+                    .unwrap_or_else(|| Source::table(name, ""))
+            };
+            let mut left = take(&a);
+            let right = take(&b);
+            let join = match flag {
+                2 => "LEFT",
+                3 => "RIGHT",
+                _ => "INNER",
+            };
+            let sql = format!("{} {join} JOIN {}", left.render(true), right.render(true));
+            left.names.extend(right.names);
+            self.sources.push(Source {
+                names: left.names,
+                sql,
+                conditions: vec![expr],
+            });
+        }
+        self.sources
+            .iter()
+            .map(|t| t.render(false))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    fn render(mut self) -> String {
+        let clause = |prefix: &str, items: &[String]| {
+            if items.is_empty() {
+                String::new()
+            } else {
+                format!("{prefix}{}", items.join(","))
+            }
+        };
+        let tables = self.build_from_clause();
+        let mut sql = String::new();
+        if !self.parameters.is_empty() {
+            sql.push_str(&format!("PARAMETERS {}; ", self.parameters.join(",")));
+        }
+        let order = clause("ORDER BY ", &self.sorting);
+        if self.kind == 9 {
+            sql.push_str(&self.unions.join(if self.flags & 2 != 0 {
+                " UNION "
+            } else {
+                " UNION ALL "
+            }));
+            sql.push(' ');
+            sql.push_str(&order);
+            return sql;
+        }
+        if self.kind == 3 {
+            sql.push_str(&format!("INSERT INTO {} ", self.target));
+            if !self.targets.is_empty() {
+                sql.push_str(&format!("({}) ", self.targets.join(",")));
+            }
+        }
+        if self.kind == 6 {
+            sql.push_str(&format!("TRANSFORM {} ", self.values.join(",")));
+            self.columns = self.rows;
+            self.grouping = self.row_groups;
+        } else if self.flags & 1 != 0 {
+            self.columns.insert(0, "*".to_owned());
+        }
+        sql.push_str(&format!(
+            "SELECT{} {}",
+            self.predicate,
+            self.columns.join(",")
+        ));
+        if self.kind == 2 {
+            sql.push_str(&format!(" INTO {}", self.target));
+        }
+        sql.push_str(&format!(
+            " FROM {tables}{}{}{}",
+            self.filter,
+            clause(" GROUP BY ", &self.grouping),
+            self.having
+        ));
+        if self.kind != 6 || !order.is_empty() {
+            sql.push(' ');
+        }
+        sql.push_str(&order);
+        if self.kind == 6 {
+            sql.push_str(&format!(" PIVOT {}", self.pivot.join(",")));
+        } else if self.flags & 4 != 0 {
+            sql.push_str(" WITH OWNERACCESS OPTION");
+        }
+        sql
     }
 }
 
 /// `mdb-queries [options] <file> [query name]`
 ///
 /// Original GOption flags (mdb-queries.c):
-///   -L/--list, -1/--newline, -d/--delimiter <delim>, --version
+///   -L/--list, -1/--newline, -d/--delimiter `<delim>`, --version
 #[derive(clap::Args, Debug)]
 #[command(
     about = "list or export queries from an Access database",
@@ -122,45 +366,23 @@ pub struct Args {
 
 pub fn run(args: Args) -> i32 {
     {
-        let mut list_only: i32 = if args.list { 1 } else { 0 };
-        let line_break: i32 = if args.newline { 1 } else { 0 };
-        let mut query_name_cs: Option<CString> = None;
-        let bind_size: usize = QUERY_BIND_SIZE;
-
+        let bind_size = QUERY_BIND_SIZE;
         let mut fields = QueryFields::new(bind_size);
-        let mut sql = SqlParts::new(bind_size);
-        let mut flagint: i32;
-
-        // The original counts argc (program name + positionals). With clap the
-        // program name is dropped, so argc == 1 + number of positionals present.
-        let query_cs = args
-            .query_name
-            .as_ref()
-            .map(|q| CString::new(q.as_str()).unwrap());
-        let argc: i32 = 1 + args.file.is_some() as i32 + query_cs.is_some() as i32;
-
+        let mut sql = SqlParts::default();
+        let mut out = CheckedWriter::new(std::io::stdout().lock());
         if args.version {
-            if argc > 1 {
-                // help to stderr (clap usage would differ; print a faithful note)
-                eprintln!("{}", USAGE_LINE);
+            if args.file.is_some() {
+                eprintln!("{USAGE_LINE}");
             }
-            println!("{}", MDB_FULL_VERSION);
-            return (argc > 1) as i32;
+            let _ = writeln!(out, "{MDB_FULL_VERSION}");
+            return out.status().max(args.file.is_some() as i32);
         }
-
-        /* let's turn list_only on if only a database filename was passed */
-        if argc == 2 {
-            list_only = 1;
-        } else if argc == 3 {
-            query_name_cs = query_cs;
-        } else {
-            eprint!("Wrong number of arguments.\n\n");
-            eprintln!("{}", USAGE_LINE);
+        let Some(file) = args.file.as_ref() else {
+            eprintln!("Wrong number of arguments.\n\n{USAGE_LINE}");
             return 1;
-        }
-
+        };
         /* open the database */
-        let mut db = match Db::open(args.file.as_ref().unwrap()) {
+        let mut db = match Db::open(file) {
             Ok(db) => db,
             Err(_) => {
                 eprintln!("Couldn't open database.");
@@ -178,38 +400,29 @@ pub fn run(args: Args) -> i32 {
             }
         };
 
-        if list_only != 0 {
-            // -d delimiter
-            list_queries(
-                &catalog,
-                line_break,
-                args.delimiter.as_deref().map(str::as_bytes),
-            );
-        } else {
-            let query_name = query_name_cs.as_ref().unwrap().as_c_str();
+        if let Some(query_name) = args.query_name.as_deref().filter(|_| !args.list) {
             /* let's get the entry for the user specified query */
             let query_object_name = catalog
                 .iter()
                 .find(|entry| {
-                    entry.object_type() == MDB_QUERY && entry.name_cstr() == query_name
+                    entry.object_type() == MDB_QUERY
+                        && entry.name_cstr().to_bytes() == query_name.as_bytes()
                 })
                 .map(|entry| entry.name_cstr().to_owned());
 
             let Some(query_object_name) = query_object_name else {
-                let qn = query_name.to_string_lossy();
+                let qn = query_name;
                 eprintln!("Couldn't locate the specified query: {}", qn);
-                return 0;
+                return 1;
             };
-
-            drop(catalog);
 
             /* Let's get the id for the query */
             let Some(query_id) = mdb_get_query_id(&mut db, query_object_name.to_bytes()) else {
-                return 0;
+                return 1;
             };
 
             let Some(mut table_owner) = db.read_table("MSysQueries") else {
-                return 0;
+                return 1;
             };
             let (mdb, table) = table_owner.handle_and_def();
 
@@ -225,102 +438,34 @@ pub fn run(args: Args) -> i32 {
 
             while mdb_fetch_row(mdb, table) != 0 {
                 if query_id.as_slice() == fields.objectid.cstr_slice(table) {
-                    flagint = catoi(fields.flag.cstr_slice(table));
-                    //we have a row for our query
-                    match catoi(fields.attribute.cstr_slice(table)) {
-                        3 => {
-                            // predicate
-                            if flagint & 0x30 != 0 {
-                                cstr_copy(sql.predicate.as_mut_bytes(), b" TOP ");
-                                cstr_append(sql.predicate.as_mut_bytes(), fields.name1.cstr_slice(table));
-                                if flagint & 0x20 != 0 {
-                                    cstr_append(sql.predicate.as_mut_bytes(), b" PERCENT");
-                                }
-                            } else if flagint & 0x8 != 0 {
-                                cstr_copy(sql.predicate.as_mut_bytes(), b" DISTINCTROW");
-                            } else if flagint & 0x2 != 0 {
-                                cstr_copy(sql.predicate.as_mut_bytes(), b" DISTINCT");
-                            }
-                        }
-                        5 => {
-                            // table name
-                            if !sql.tables.is_empty_cstr() {
-                                cstr_append(sql.tables.as_mut_bytes(), b",");
-                            }
-                            cstr_append(sql.tables.as_mut_bytes(), b"[");
-                            cstr_append(sql.tables.as_mut_bytes(), fields.name1.cstr_slice(table));
-                            cstr_append(sql.tables.as_mut_bytes(), b"]");
-                        }
-                        6 => {
-                            // column name
-                            if sql.columns.is_empty_cstr() {
-                                cstr_copy(sql.columns.as_mut_bytes(), fields.expression.cstr_slice(table));
-                            } else {
-                                cstr_append(sql.columns.as_mut_bytes(), b",");
-                                cstr_append(sql.columns.as_mut_bytes(), fields.expression.cstr_slice(table));
-                            }
-                        }
-                        7 => {
-                            // join/relationship where clause
-                        }
-                        8 => {
-                            // where clause
-                            cstr_copy(sql.where_clause.as_mut_bytes(), fields.expression.cstr_slice(table));
-                        }
-                        11 => {
-                            // sorting
-                            if sql.sorting.is_empty_cstr() {
-                                cstr_copy(sql.sorting.as_mut_bytes(), b"ORDER BY ");
-                                cstr_append(sql.sorting.as_mut_bytes(), fields.expression.cstr_slice(table));
-                                if fields.name1.cstr_slice(table) == b"D" {
-                                    cstr_append(sql.sorting.as_mut_bytes(), b" DESCENDING");
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
+                    sql.add(
+                        catoi(fields.attribute.cstr_slice(table)),
+                        catoi(fields.flag.cstr_slice(table)),
+                        &String::from_utf8_lossy(fields.name1.cstr_slice(table)),
+                        &String::from_utf8_lossy(fields.name2.cstr_slice(table)),
+                        &String::from_utf8_lossy(fields.expression.cstr_slice(table)),
+                    );
                 }
             }
-
-            /* print out the sql statement */
-            // Use to_string_lossy on each C buffer for %s emission.
-            let pred = String::from_utf8_lossy(sql.predicate.cstr_slice());
-            let cols = String::from_utf8_lossy(sql.columns.cstr_slice());
-            let tabs = String::from_utf8_lossy(sql.tables.cstr_slice());
-            let sortv = String::from_utf8_lossy(sql.sorting.cstr_slice());
-            if sql.where_clause.is_empty_cstr() {
-                println!("SELECT{} {} FROM {} {}", pred, cols, tabs, sortv);
+            if let Some(err) = &mdb.read_error {
+                eprintln!("{err}");
+                return 1;
+            }
+            let _ = writeln!(out, "{}", sql.render());
+        } else {
+            let delimiter = if args.newline {
+                "\n"
             } else {
-                let wh = String::from_utf8_lossy(sql.where_clause.cstr_slice());
-                println!(
-                    "SELECT{} {} FROM {} WHERE {} {}",
-                    pred, cols, tabs, wh, sortv
-                );
+                args.delimiter.as_deref().unwrap_or(" ")
+            };
+            for entry in catalog.iter().filter(|e| e.object_type() == MDB_QUERY) {
+                let _ = write!(out, "{}{delimiter}", entry.name());
+            }
+            if !args.newline {
+                let _ = writeln!(out);
             }
         }
-
-        0
-    }
-}
-
-/// void mdb_list_queries(MdbHandle *mdb, int line_break, char *delimiter)
-fn list_queries(catalog: &Catalog<'_>, line_break: i32, delimiter: Option<&[u8]>) {
-    for entry in catalog
-        .iter()
-        .filter(|entry| entry.object_type() == MDB_QUERY)
-    {
-        let name = entry.name();
-        if line_break != 0 {
-            println!("{}", name);
-        } else if let Some(delim) = delimiter {
-            let d = String::from_utf8_lossy(delim);
-            print!("{}{}", name, d);
-        } else {
-            print!("{} ", name);
-        }
-    }
-    if line_break == 0 {
-        println!();
+        out.status()
     }
 }
 
@@ -329,6 +474,7 @@ fn mdb_get_query_id(db: &mut Db, query: &[u8]) -> Option<Vec<u8>> {
     let bind_size = db.handle_mut().bind_size;
     let mut id = RawBuffer::new(bind_size);
     let mut name = RawBuffer::new(bind_size);
+    let mut ty = RawBuffer::new(bind_size);
 
     let mut table_owner = db.read_table("MSysObjects")?;
     let (mdb, table) = table_owner.handle_and_def();
@@ -336,11 +482,12 @@ fn mdb_get_query_id(db: &mut Db, query: &[u8]) -> Option<Vec<u8>> {
     let mut result = None;
     id.bind_by_cstr(table, c"Id", None);
     name.bind_by_cstr(table, c"Name", None);
+    ty.bind_by_cstr(table, c"Type", None);
 
     mdb_rewind_table(table);
 
     while mdb_fetch_row(mdb, table) != 0 {
-        if query == name.cstr_slice(table) {
+        if query == name.cstr_slice(table) && catoi(ty.cstr_slice(table)) & 0x7f == MDB_QUERY {
             result = Some(id.cstr_slice(table).to_vec());
             break;
         }

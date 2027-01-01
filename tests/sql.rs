@@ -64,7 +64,7 @@ unsafe fn run_query(sql: *mut MdbSQL, query: &str) -> (Vec<String>, Vec<Vec<Stri
 fn test_sql_select_star() {
     unsafe {
         let mut sql = mdb_sql_init();
-        let h = mdb_sql_open(&mut *sql, db_path_c().to_bytes())
+        let h = mdb_sql_open(&mut sql, db_path_c().to_bytes())
             .expect("mdb_sql_open failed")
             .as_ptr();
         assert!(!h.is_null(), "mdb_sql_open failed");
@@ -87,7 +87,7 @@ fn test_sql_select_star() {
 fn test_sql_projection() {
     unsafe {
         let mut sql = mdb_sql_init();
-        let _ = mdb_sql_open(&mut *sql, db_path_c().to_bytes());
+        let _ = mdb_sql_open(&mut sql, db_path_c().to_bytes());
 
         let (cols, rows) = run_query(&mut *sql, "select CustomerID, City from Customers");
         assert_eq!(cols, vec!["CustomerID".to_string(), "City".to_string()]);
@@ -104,14 +104,14 @@ fn test_sql_projection() {
 fn test_sql_where_clause() {
     unsafe {
         let mut sql = mdb_sql_init();
-        let _ = mdb_sql_open(&mut *sql, db_path_c().to_bytes());
+        let _ = mdb_sql_open(&mut sql, db_path_c().to_bytes());
 
         let (_cols, rows) = run_query(
             &mut *sql,
             "select CustomerID, Country from Customers where Country = 'Germany'",
         );
         eprintln!("Germany customers: {}", rows.len());
-        assert!(rows.len() > 0, "expected some German customers");
+        assert!(!rows.is_empty(), "expected some German customers");
         assert!(rows.len() < 91, "WHERE did not filter anything");
         assert!(
             rows.iter().all(|r| r[1] == "Germany"),
@@ -126,7 +126,7 @@ fn test_sql_where_clause() {
 fn test_sql_count_star() {
     unsafe {
         let mut sql = mdb_sql_init();
-        let _ = mdb_sql_open(&mut *sql, db_path_c().to_bytes());
+        let _ = mdb_sql_open(&mut sql, db_path_c().to_bytes());
 
         let (_cols, rows) = run_query(&mut *sql, "select count(*) from Customers");
         eprintln!("count(*) -> {:?}", rows);
@@ -141,13 +141,16 @@ fn test_sql_count_star() {
 fn test_sql_parse_error_is_reported() {
     {
         let mut sql = mdb_sql_init();
-        let _ = mdb_sql_open(&mut *sql, db_path_c().to_bytes());
+        let _ = mdb_sql_open(&mut sql, db_path_c().to_bytes());
 
         let q = CString::new("this is not valid sql").unwrap();
-        let res = mdb_sql_run_query(&mut *sql, q.to_bytes());
+        let res = mdb_sql_run_query(&mut sql, q.to_bytes());
         assert!(!res, "invalid SQL should fail");
-        assert_ne!(mdb_sql_has_error(&*sql), 0, "error flag should be set");
-        eprintln!("parse error msg: {}", String::from_utf8_lossy(mdb_sql_last_error(&mut *sql)).into_owned());
+        assert_ne!(mdb_sql_has_error(&sql), 0, "error flag should be set");
+        eprintln!(
+            "parse error msg: {}",
+            String::from_utf8_lossy(mdb_sql_last_error(&mut sql)).into_owned()
+        );
 
         mdb_sql_exit(sql);
     }

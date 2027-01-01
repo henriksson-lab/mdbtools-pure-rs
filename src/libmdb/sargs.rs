@@ -1,6 +1,6 @@
 //! Translation of `src/libmdb/sargs.c`
 
-use crate::libmdb::data::mdb_col_to_string;
+use crate::libmdb::data::{mdb_col_to_string, mdbi_fixed_value_ok};
 use crate::libmdb::fakeglib::*;
 use crate::libmdb::file::{mdb_get_double, mdb_get_int16, mdb_get_int32, mdb_get_single};
 use crate::libmdb::iconv::mdb_unicode2ascii;
@@ -147,76 +147,106 @@ pub fn mdb_find_indexable_sargs(table: &mut MdbTableDef, node: &mut MdbSargNode)
      * probably better off table scanning.
      */
     if mdb_is_relational_op(node.op) {
-        if let Some(ci) = node.col {
+        if let Some(col) = node.col.and_then(|ci| table.columns.get_mut(ci)) {
+            if matches!(node.op, MDB_ISNULL | MDB_NOTNULL)
+                || (col.col_type == MDB_LONGINT && !node.value.is_int())
+            {
+                return 0;
+            }
             //printf("op = %d value = %s\n", node->op, node->value.s);
             sarg.op = node.op;
             sarg.value = node.value.clone();
-            mdb_add_sarg(&mut table.columns[ci], &sarg);
+            mdb_add_sarg(col, &sarg);
         }
     }
     0
 }
 
-/// int mdb_test_sarg(MdbHandle *mdb, MdbColumn *col, MdbSargNode *node, MdbField *field)
+/// JET NUMERIC stores the sign followed by four little-endian 32-bit
+/// words in order from most to least significant.
+pub(crate) fn numeric_value(bytes: &[u8], scale: i32) -> Option<f64> {
+    let mut magnitude = 0u128;
+    for chunk in bytes.get(1..17)?.as_chunks::<4>().0 {
+        magnitude = (magnitude << 32) | u128::from(u32::from_le_bytes(*chunk));
+    }
+    let sign = if bytes[0] & 0x80 != 0 { -1. } else { 1. };
+    Some(sign * magnitude as f64 / 10f64.powi(scale.clamp(0, 255)))
+}
+
+fn field_null(mdb: &mut MdbHandle, col: &MdbColumn, field: &MdbField) -> bool {
+    col.col_type != MDB_BOOL
+        && (field.is_null != 0
+            || !field.value.is_set()
+            || field.siz < 0
+            || !mdbi_fixed_value_ok(mdb, col.col_type, field.siz))
+}
+
 pub fn mdb_test_sarg(
     mdb: &mut MdbHandle,
     col: &MdbColumn,
     node: &MdbSargNode,
     field: &mut MdbField,
 ) -> i32 {
-    let mut tmpbuf: [u8; 256] = [0; 256];
-    let mut ret: i32 = 1;
-    let col_ref = &*col;
-    let field_ref = &*field;
-    let node_ref = &*node;
-
-    if node_ref.op == MDB_ISNULL {
-        ret = field_ref.is_null as i32;
-    } else if node_ref.op == MDB_NOTNULL {
-        ret = (field_ref.is_null == 0) as i32;
+    let null = field_null(mdb, col, field);
+    match node.op {
+        MDB_ISNULL => return i32::from(null),
+        MDB_NOTNULL => return i32::from(!null),
+        _ if null => return 0,
+        _ => {}
     }
-    match col_ref.col_type {
-        MDB_BOOL => {
-            ret = mdb_test_int(node_ref, (field_ref.is_null == 0) as i32);
+    let mut expected = node.value.as_f64();
+    let value = &field.value;
+    let actual = match col.col_type {
+        MDB_BOOL => f64::from(field.is_null == 0),
+        MDB_BYTE | MDB_LONGINT => value.as_f64(),
+        MDB_INT => f64::from(value.as_i32() as i16),
+        MDB_COMPLEX => match value {
+            MdbValue::Int(i) => f64::from(*i),
+            _ => f64::from(mdb_get_int32(value.as_bytes(), 0) as i32),
+        },
+        MDB_FLOAT => {
+            expected = f64::from(expected as f32);
+            value.as_f64()
         }
-        MDB_BYTE | MDB_INT | MDB_LONGINT => {
-            ret = mdb_test_int(node_ref, field_ref.value.as_i32());
+        MDB_DOUBLE => value.as_f64(),
+        MDB_DATETIME => {
+            expected = poor_mans_trunc(expected);
+            poor_mans_trunc(value.as_f64())
         }
-        MDB_FLOAT | MDB_DOUBLE => {
-            ret = mdb_test_double(node_ref.op, node_ref.value.as_f64(), field_ref.value.as_f64());
+        MDB_MONEY => {
+            let amount = if let MdbValue::Money(m) = value {
+                *m
+            } else {
+                let Some(raw) = value.as_bytes().first_chunk::<8>() else {
+                    return 0;
+                };
+                i64::from_le_bytes(*raw)
+            };
+            amount as f64 / 10000.
+        }
+        MDB_NUMERIC => {
+            let Some(number) = numeric_value(value.as_bytes(), col.col_prec) else {
+                return 0;
+            };
+            number
         }
         MDB_TEXT => {
-            let bytes = field_ref.value.as_bytes();
-            mdb_unicode2ascii(mdb, bytes, &mut tmpbuf);
+            let mut tmpbuf = [0; 1024];
+            mdb_unicode2ascii(mdb, value.as_bytes(), &mut tmpbuf);
             let len = tmpbuf.iter().position(|&b| b == 0).unwrap_or(tmpbuf.len());
-            ret = mdb_test_string_bytes(node_ref, &tmpbuf[..len]);
+            return mdb_test_string_bytes(node, &tmpbuf[..len]);
         }
         MDB_MEMO | MDB_REPID => {
-            let page = (*mdb).pg_buf;
-            let val = mdb_col_to_string(
-                mdb,
-                &page,
-                field_ref.start,
-                col_ref.col_type,
-                mdb_get_int32(field_ref.value.as_bytes(), 0) as i32,
-            );
-            ret = mdb_test_string_bytes(node_ref, &val);
+            if field.start < 0 || field.start as usize + field.siz as usize > mdb.pg_buf.len() {
+                return 0;
+            }
+            let page = mdb.pg_buf;
+            let bytes = mdb_col_to_string(mdb, &page, field.start, col.col_type, field.siz);
+            return mdb_test_string_bytes(node, &bytes);
         }
-        MDB_DATETIME => {
-            ret = mdb_test_double(
-                node_ref.op,
-                poor_mans_trunc(node_ref.value.as_f64()),
-                poor_mans_trunc(field_ref.value.as_f64()),
-            );
-        }
-        _ => {
-            eprintln!(
-                "Calling mdb_test_sarg on unknown type.  Add code to mdb_test_sarg() for type {}",
-                col_ref.col_type
-            );
-        }
-    }
-    ret
+        _ => return 0,
+    };
+    mdb_test_double(node.op, expected, actual)
 }
 
 /// int mdb_find_field(int col_num, MdbField *fields, int num_fields)
@@ -238,42 +268,56 @@ pub fn mdb_test_sarg_node(
     node: &MdbSargNode,
     fields: &mut [MdbField],
 ) -> i32 {
-    let node_ref = &*node;
-    if mdb_is_relational_op(node_ref.op) {
-        /* for const = const expressions */
-        let Some(ci) = node_ref.col else {
-            return node_ref.value.as_i32();
+    i32::from(evaluate(mdb, table, node, fields) == Some(true))
+}
+
+// None is SQL UNKNOWN. Collapse it to false only at the WHERE boundary.
+fn evaluate(
+    mdb: &mut MdbHandle,
+    table: &MdbTableDef,
+    node: &MdbSargNode,
+    fields: &mut [MdbField],
+) -> Option<bool> {
+    if mdb_is_relational_op(node.op) {
+        let Some(ci) = node.col else {
+            let value = node.value.as_i32();
+            return (value >= 0).then_some(value != 0);
         };
-        let col: &MdbColumn = table.columns[ci].as_ref();
-        let elem = mdb_find_field(col.col_num, fields);
-        if mdb_test_sarg(mdb, col, node, &mut fields[elem as usize]) == 0 {
-            return 0;
+        let col = table.columns.get(ci)?;
+        // Cracked fields carry the column position, not the physical column
+        // number. They can differ after a column is deleted.
+        let index = if fields
+            .get(ci)
+            .is_some_and(|field| field.colnum == ci as i32)
+        {
+            ci
+        } else {
+            fields.iter().position(|field| field.colnum == ci as i32)?
+        };
+        let field = fields.get_mut(index)?;
+        if !matches!(node.op, MDB_ISNULL | MDB_NOTNULL) && field_null(mdb, col, field) {
+            return None;
         }
-    } else {
-        /* logical op */
-        let op = node_ref.op;
-        match op {
-            MDB_NOT => {
-                let left = node.left.as_deref().unwrap();
-                let rc = mdb_test_sarg_node(mdb, table, left, fields);
-                return (rc == 0) as i32;
-            }
-            MDB_AND => {
-                if mdb_test_sarg_node(mdb, table, node.left.as_deref().unwrap(), fields) == 0 {
-                    return 0;
-                }
-                return mdb_test_sarg_node(mdb, table, node.right.as_deref().unwrap(), fields);
-            }
-            MDB_OR => {
-                if mdb_test_sarg_node(mdb, table, node.left.as_deref().unwrap(), fields) != 0 {
-                    return 1;
-                }
-                return mdb_test_sarg_node(mdb, table, node.right.as_deref().unwrap(), fields);
-            }
-            _ => {}
-        }
+        return Some(mdb_test_sarg(mdb, col, node, field) != 0);
     }
-    1
+    let lhs = evaluate(mdb, table, node.left.as_deref()?, fields);
+    let mut rhs = || evaluate(mdb, table, node.right.as_deref()?, fields);
+    match node.op {
+        MDB_NOT => lhs.map(|b| !b),
+        MDB_AND if lhs == Some(false) => Some(false),
+        MDB_OR if lhs == Some(true) => Some(true),
+        MDB_AND => match rhs() {
+            Some(false) => Some(false),
+            Some(true) => lhs,
+            None => None,
+        },
+        MDB_OR => match rhs() {
+            Some(true) => Some(true),
+            Some(false) => lhs,
+            None => None,
+        },
+        _ => None,
+    }
 }
 
 /// int mdb_test_sargs(MdbTableDef *table, MdbField *fields, int num_fields)
@@ -296,20 +340,20 @@ pub fn mdb_add_sarg(col: &mut MdbColumn, in_sarg: &MdbSarg) -> i32 {
     // `g_memdup`); `MdbSarg` now owns heap data via `MdbValue`, so a bitwise
     // `ptr::read` would double-own the buffer.
     col.sargs.push(in_sarg.clone());
-    col.num_sargs += 1;
+    col.num_sargs = col.sargs.len() as u32;
+    col.idx_sarg_cache.clear();
 
     1
 }
-
 
 pub fn mdb_add_sarg_by_name_bytes(
     table: &mut MdbTableDef,
     colname: &[u8],
     in_sarg: &mut MdbSarg,
 ) -> i32 {
-    for i in 0..table.num_cols as usize {
-        if table.columns[i].name().to_bytes().eq_ignore_ascii_case(colname) {
-            return mdb_add_sarg(&mut table.columns[i], in_sarg);
+    for col in &mut table.columns {
+        if col.name_bytes().eq_ignore_ascii_case(colname) {
+            return mdb_add_sarg(col, in_sarg);
         }
     }
     /* else didn't find the column return 0! */

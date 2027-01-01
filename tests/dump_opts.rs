@@ -111,7 +111,7 @@ fn test_mdb_buffer_dump_format() {
     //   then for k in 4..16 (12 iterations) "   " (3 spaces each)
     //   then "  " + asc + "\n"   (asc only has 4 chars; rest are NUL/empty)
     let row1_hex = "00 01 ff 41 ";
-    let fill: String = std::iter::repeat("   ").take(12).collect();
+    let fill: String = std::iter::repeat_n("   ", 12).collect();
     let expected_row1 = format!("0016x  {}{}{}  ...A\n", row1_hex, " ", fill);
 
     let expected = format!("{}{}", expected_row0, expected_row1);
@@ -166,16 +166,8 @@ fn test_options_mdbopts() {
             1,
             "debug_all -> USAGE"
         );
-        assert_eq!(
-            mdb_get_option(MDB_DEBUG_OLE as u64),
-            1,
-            "debug_all -> OLE"
-        );
-        assert_eq!(
-            mdb_get_option(MDB_DEBUG_ROW as u64),
-            1,
-            "debug_all -> ROW"
-        );
+        assert_eq!(mdb_get_option(MDB_DEBUG_OLE as u64), 1, "debug_all -> OLE");
+        assert_eq!(mdb_get_option(MDB_DEBUG_ROW as u64), 1, "debug_all -> ROW");
         assert_eq!(
             mdb_get_option(MDB_DEBUG_PROPS as u64),
             1,

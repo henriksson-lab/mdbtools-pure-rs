@@ -66,14 +66,14 @@ fn db_path() -> CString {
 
 /// Open nwind, read the named table (after populating the catalog) and its columns.
 unsafe fn open_table(name: &str) -> (Box<MdbHandle>, Box<MdbTableDef>) {
-    let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-        .expect("mdb_open failed");
-    let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
+    let mut mdb =
+        mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed");
+    let _ = mdb_read_catalog(&mut (mdb), MDB_TABLE);
     let tname = CString::new(name).unwrap();
-    let mut table = mdb_read_table_by_name(&mut *(mdb), tname.to_bytes(), MDB_TABLE)
-        .expect("table not found");
+    let mut table =
+        mdb_read_table_by_name(&mut (mdb), tname.to_bytes(), MDB_TABLE).expect("table not found");
     assert!(
-        mdb_read_columns(&mut *mdb, &mut *table),
+        mdb_read_columns(&mut mdb, &mut table),
         "mdb_read_columns({name}) returned NULL"
     );
     (mdb, table)
@@ -112,13 +112,13 @@ fn test_stats_counts_page_reads() {
     unsafe {
         let (mut mdb, mut table) = open_table("Orders");
 
-        mdb_stats_on(&mut *mdb);
+        mdb_stats_on(&mut mdb);
         assert!(
-            (*mdb).stats.is_some(),
+            mdb.stats.is_some(),
             "stats struct not allocated by mdb_stats_on"
         );
         assert_eq!(
-            (*mdb).stats.as_ref().unwrap().collect,
+            mdb.stats.as_ref().unwrap().collect,
             1,
             "collect flag not set after mdb_stats_on"
         );
@@ -127,16 +127,20 @@ fn test_stats_counts_page_reads() {
         eprintln!("Orders: fetched {rows} rows");
         assert!(rows > 0, "fetched zero rows from Orders");
 
-        let reads_after_scan = (*mdb).stats.as_ref().unwrap().pg_reads;
+        let reads_after_scan = mdb.stats.as_ref().unwrap().pg_reads;
         eprintln!("pg_reads after scan = {reads_after_scan}");
         assert!(
             reads_after_scan > 0,
             "expected pg_reads > 0 after a full table scan, got {reads_after_scan}"
         );
-        assert_eq!((*mdb).stats.as_ref().unwrap().collect, 1, "collect should still be on");
+        assert_eq!(
+            mdb.stats.as_ref().unwrap().collect,
+            1,
+            "collect should still be on"
+        );
 
         // Capture mdb_dump_stats output into a Vec<u8> via &mut dyn Write.
-        let dumped = capture_dump(|w| mdb_dump_stats(&*mdb, w));
+        let dumped = capture_dump(|w| mdb_dump_stats(&mdb, w));
         eprintln!("mdb_dump_stats produced: {dumped:?}");
         assert!(
             dumped.contains("Physical Page Reads:"),
@@ -148,18 +152,18 @@ fn test_stats_counts_page_reads() {
         );
 
         // Turn stats off: further page reads must NOT be counted.
-        mdb_stats_off(&mut *mdb);
+        mdb_stats_off(&mut mdb);
         assert_eq!(
-            (*mdb).stats.as_ref().unwrap().collect,
+            mdb.stats.as_ref().unwrap().collect,
             0,
             "collect flag not cleared by mdb_stats_off"
         );
-        let reads_at_off = (*mdb).stats.as_ref().unwrap().pg_reads;
+        let reads_at_off = mdb.stats.as_ref().unwrap().pg_reads;
 
         // Re-scan: this forces fresh page reads, but counting is disabled.
         let rows2 = scan_all_rows(&mut *mdb, &mut *table, 1000);
         assert!(rows2 > 0, "second scan fetched zero rows");
-        let reads_after_off = (*mdb).stats.as_ref().unwrap().pg_reads;
+        let reads_after_off = mdb.stats.as_ref().unwrap().pg_reads;
         eprintln!("pg_reads after stats_off + rescan = {reads_after_off} (was {reads_at_off})");
         assert_eq!(
             reads_after_off, reads_at_off,
@@ -175,16 +179,16 @@ fn test_stats_counts_page_reads() {
 fn test_dump_stats_without_collection_is_noop() {
     let _io = io_guard();
     {
-        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed");
+        let mut mdb =
+            mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed");
         assert!(
-            (*mdb).stats.is_none(),
+            mdb.stats.is_none(),
             "stats should be NULL on a fresh handle"
         );
         // Must not crash / dereference NULL.
         let mut sink: Vec<u8> = Vec::new();
-        mdb_dump_stats(&*mdb, &mut sink);
-        mdb_stats_off(&mut *mdb); // also a no-op on NULL stats
+        mdb_dump_stats(&mdb, &mut sink);
+        mdb_stats_off(&mut mdb); // also a no-op on NULL stats
         mdb_close(mdb);
     }
 }
@@ -199,8 +203,8 @@ fn test_free_map_walk() {
     unsafe {
         let (mut mdb, mut table) = open_table("Customers");
 
-        let map: &[u8] = &(*table).free_usage_map;
-        let map_sz = (*table).freemap_sz;
+        let map: &[u8] = &table.free_usage_map;
+        let map_sz = table.freemap_sz;
         assert!(!map.is_empty(), "free_usage_map not populated");
         assert!(map_sz > 0, "freemap_sz is zero");
         let map_type = map[0];
@@ -216,7 +220,7 @@ fn test_free_map_walk() {
         let mut pages: Vec<i32> = Vec::new();
         let mut iters = 0;
         loop {
-            pgnum = mdb_map_find_next(&mut *(mdb), map, map_sz as c_uint, pgnum as u32);
+            pgnum = mdb_map_find_next(&mut (mdb), map, map_sz as c_uint, pgnum as u32);
             iters += 1;
             // mdb_map_find_next returns 0 on EOF, -1 on error, else a page number.
             if pgnum <= 0 {
@@ -243,7 +247,7 @@ fn test_free_map_walk() {
         // mdb_map_find_next_freepage: must return a valid page (>0), or 0/-1
         // (0 => would allocate a new page; -1 => map read error), never crash.
         for &row_size in &[1, 100, 1000] {
-            let fp = mdb_map_find_next_freepage(&mut *mdb, &mut *table, row_size);
+            let fp = mdb_map_find_next_freepage(&mut mdb, &mut table, row_size);
             eprintln!("mdb_map_find_next_freepage(row_size={row_size}) = {fp}");
             assert!(
                 fp >= -1,
@@ -271,15 +275,15 @@ fn test_pg_get_freespace_sane() {
     unsafe {
         let (mut mdb, mut table) = open_table("Customers");
 
-        let pg_size = (*(*mdb).fmt).pg_size as c_int;
-        let first_dpg = (*table).first_data_pg;
+        let pg_size = mdb.fmt.pg_size as c_int;
+        let first_dpg = table.first_data_pg;
         assert!(first_dpg > 0, "first_data_pg not set");
 
         // Load the first data page into pg_buf, then query its free space.
-        let got = mdb_read_pg(&mut *(mdb), first_dpg as u64);
+        let got = mdb_read_pg(&mut (mdb), first_dpg as u64);
         assert_eq!(got, pg_size as isize, "did not read a full data page");
 
-        let free = mdb_pg_get_freespace(&mut *mdb);
+        let free = mdb_pg_get_freespace(&mut mdb);
         eprintln!("first data page {first_dpg}: freespace={free}, pg_size={pg_size}");
         assert!(free >= 0, "freespace negative ({free})");
         assert!(free < pg_size, "freespace {free} >= page size {pg_size}");

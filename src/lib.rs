@@ -22,7 +22,6 @@
 #![allow(unused_mut)]
 #![allow(unused_assignments)]
 #![allow(unused_imports)]
-#![allow(clippy::all)]
 
 pub mod extras;
 pub mod fuzz;

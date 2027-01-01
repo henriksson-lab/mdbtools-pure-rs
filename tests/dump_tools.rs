@@ -108,10 +108,12 @@ unsafe fn capture_dump<F: FnOnce(&mut Vec<u8>)>(_tag: &str, f: F) -> String {
 fn test_dump_catalog_table() {
     let _io = io_guard();
     unsafe {
-        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed");
+        let mut mdb =
+            mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed");
 
-        let out = capture_dump("cat_table", |w| mdb_dump_catalog(&mut *(mdb), w, MDB_TABLE));
+        let out = capture_dump("cat_table", |w| {
+            mdb_dump_catalog(&mut (mdb), w, MDB_TABLE).unwrap()
+        });
         eprintln!("--- mdb_dump_catalog(MDB_TABLE) ---\n{out}");
 
         // Every emitted line follows the "Type: .. Name: .. Page: .." format and,
@@ -171,11 +173,15 @@ fn test_dump_catalog_table() {
 fn test_dump_catalog_any() {
     let _io = io_guard();
     unsafe {
-        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed");
+        let mut mdb =
+            mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed");
 
-        let table_out = capture_dump("cat_t", |w| mdb_dump_catalog(&mut *(mdb), w, MDB_TABLE));
-        let any_out = capture_dump("cat_any", |w| mdb_dump_catalog(&mut *(mdb), w, MDB_ANY));
+        let table_out = capture_dump("cat_t", |w| {
+            mdb_dump_catalog(&mut (mdb), w, MDB_TABLE).unwrap()
+        });
+        let any_out = capture_dump("cat_any", |w| {
+            mdb_dump_catalog(&mut (mdb), w, MDB_ANY).unwrap()
+        });
         eprintln!("--- mdb_dump_catalog(MDB_ANY) ---\n{any_out}");
 
         let table_lines = table_out.lines().filter(|l| !l.trim().is_empty()).count();
@@ -228,16 +234,19 @@ fn test_dump_catalog_any() {
 fn test_table_dump_customers() {
     let _io = io_guard();
     unsafe {
-        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed");
+        let mut mdb =
+            mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed");
 
         // Populate the catalog and locate the Customers entry.
-        let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
+        let _ = mdb_read_catalog(&mut (mdb), MDB_TABLE);
         let name = CString::new("Customers").unwrap();
-        let idx = mdb_get_catalogentry_by_name(&mut *(mdb), name.as_bytes()).expect("Customers catalog entry not found");
-        let entry = mdb_catalog_entry(&(*mdb).catalog, idx);
+        let idx = mdb_get_catalogentry_by_name(&mut (mdb), name.as_bytes())
+            .expect("Customers catalog entry not found");
+        let entry = mdb_catalog_entry(&mdb.catalog, idx);
 
-        let out = capture_dump("tbl_cust", |w| mdb_table_dump(&mut *(mdb), &mut *(entry), w));
+        let out = capture_dump("tbl_cust", |w| {
+            mdb_table_dump(&mut (mdb), &mut *(entry), w).unwrap()
+        });
         eprintln!("--- mdb_table_dump(Customers) ---\n{out}");
 
         // Header block, exact text from table.c.

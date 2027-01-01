@@ -73,11 +73,14 @@ pub fn run(args: Args) -> i32 {
 
     let mut db = match Db::open(&args.database) {
         Ok(db) => db,
-        Err(_) => return 1,
+        Err(e) => return super::util::report_error(e),
     };
+    if page < 0 || start < 0 || stop < start {
+        return 1;
+    }
     let page_buf = match db.read_page(page as u64) {
         Ok(buf) => buf,
-        Err(_) => return 1,
+        Err(e) => return super::util::report_error(e),
     };
 
     // C: fprintf(stderr, "%4x %4x %c\n", j, byte, byte)
@@ -85,6 +88,9 @@ pub fn run(args: Args) -> i32 {
     //   `%c`  -> raw byte as a character (printed regardless of printability)
     let stderr = std::io::stderr();
     let mut stderr = stderr.lock();
+    if stop as usize > page_buf.len() {
+        return 1;
+    }
     for j in start..stop {
         let byte = page_buf[j as usize] as i32;
         // C `%4x` treats its argument as unsigned (twos-complement on

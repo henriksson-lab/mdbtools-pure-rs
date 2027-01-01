@@ -183,10 +183,6 @@ fn import_roundtrip_shippers() {
     // Phone (Text 24). Note mdb-import parses integer columns as HEX
     // (strtol base 16) per convert_field() in mdb-import.c, so we use a
     // value that is unambiguous either way and verify via the readback.
-    //
-    // We deliberately use *unquoted* fields: the C `prep_row()` quote-strip
-    // logic has a long-standing bug (see NOTE at end of file) that mangles
-    // double-quoted values. Unquoted import is the correct, faithful path.
     let db = copy_fixture();
     let db_str = db.to_str().unwrap();
 
@@ -198,8 +194,8 @@ fn import_roundtrip_shippers() {
         let mut f = fs::File::create(&csv).expect("create csv");
         // Two new rows. ShipperID parsed base-16 by mdb-import: "a" -> 10,
         // "b" -> 11. CompanyName / Phone are plain text.
-        writeln!(f, "a,Quick Ship Co,5550100").unwrap();
-        writeln!(f, "b,Air Cargo Intl,5550200").unwrap();
+        write!(f, "a,\"Quick Ship Co\",5550100\r\n").unwrap();
+        write!(f, "b,Air Cargo Intl,").unwrap();
     }
 
     let out = Command::new(MDBTOOLS)
@@ -237,7 +233,9 @@ fn import_roundtrip_shippers() {
         "imported CompanyName missing:\n{after_body}"
     );
     assert!(
-        after_body.contains("Air Cargo Intl"),
+        after_body
+            .lines()
+            .any(|l| l.contains("Air Cargo Intl") && l.ends_with(',')),
         "imported CompanyName missing:\n{after_body}"
     );
     assert!(
@@ -273,16 +271,38 @@ fn import_wrong_arg_count_errors() {
         "expected usage error, got stderr:\n{stderr}"
     );
 }
-
-// NOTE (faithful C bug, NOT fixed here):
-// `prep_row()` in mdb-import.c (and thus src/util/mdb-import.rs) attempts to
-// strip surrounding double quotes from a field with:
-//     s[strlen(s)-1] = '\0';
-//     memmove(s+1, s, strlen(s));
-// The memmove direction is reversed (it should be `memmove(s, s+1, ...)` to
-// drop the *leading* quote). As written it shifts the buffer right, leaving a
-// spurious leading `""`. The Rust port reproduces this exactly, so quoted CSV
-// values like `"Quick Ship"` import as `""Quick Ship`. This bug lives in the
-// in-scope mdb-import quote-handling, but matches upstream mdbtools byte-for-
-// byte; the round-trip test above therefore uses unquoted fields (the correct
-// path) rather than masking the parity by silently rewriting the parser.
+#[test]
+fn update_only_the_matched_row() {
+    let path = copy_fixture();
+    let db = path.to_str().unwrap();
+    let update = |filter: &str| {
+        Command::new(MDBTOOLS)
+            .args(["updrow", db, "Shippers", filter, "Phone=5550100"])
+            .output()
+            .unwrap()
+    };
+    assert!(!update("ShipperID = 9999").status.success());
+    assert_eq!(fs::read(&path).unwrap(), fs::read(FIXTURE).unwrap());
+    assert!(update("ShipperID = 2").status.success());
+    let after = run_export(db, "Shippers");
+    fs::remove_file(path).unwrap();
+    assert_eq!(
+        after,
+        run_export(FIXTURE, "Shippers").replace("(503) 555-3199", "5550100")
+    );
+}
+#[test]
+fn sql_rejects_output_alias_through_mdbpath() {
+    let path = copy_fixture();
+    let out = Command::new(MDBTOOLS)
+        .env("MDBPATH", path.parent().unwrap())
+        .args(["sql", "-o"])
+        .arg(&path)
+        .arg(path.file_name().unwrap())
+        .output()
+        .unwrap();
+    let after = fs::read(&path).unwrap();
+    fs::remove_file(path).unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(after, fs::read(FIXTURE).unwrap());
+}

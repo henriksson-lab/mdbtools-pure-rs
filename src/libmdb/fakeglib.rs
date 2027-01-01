@@ -17,6 +17,10 @@ use std::os::raw::c_char;
 /// the idiomatic replacement for `CStr::from_ptr(p).to_bytes()` — a plain
 /// byte walk with no `CStr` round-trip and no UTF-8 assumption. A null pointer
 /// yields an empty slice.
+///
+/// # Safety
+/// Each non-null pointer must address a readable NUL-terminated string.
+/// The storage must remain valid and immutable for the returned lifetime.
 #[inline]
 pub unsafe fn c_str_bytes<'a>(p: *const c_char) -> &'a [u8] {
     if p.is_null() {
@@ -31,6 +35,10 @@ pub unsafe fn c_str_bytes<'a>(p: *const c_char) -> &'a [u8] {
 
 /// Like [`c_str_bytes`] but includes the trailing NUL terminator (replacement
 /// for `CStr::from_ptr(p).to_bytes_with_nul()`). A null pointer yields `&[0]`.
+///
+/// # Safety
+/// Each non-null pointer must address a readable NUL-terminated string.
+/// The storage must remain valid and immutable for the returned lifetime.
 #[inline]
 pub unsafe fn c_str_bytes_with_nul<'a>(p: *const c_char) -> &'a [u8] {
     if p.is_null() {
@@ -43,6 +51,10 @@ pub unsafe fn c_str_bytes_with_nul<'a>(p: *const c_char) -> &'a [u8] {
     std::slice::from_raw_parts(p as *const u8, len + 1)
 }
 
+///
+/// # Safety
+/// Each non-null pointer must address a readable NUL-terminated string.
+/// The storage must remain valid and immutable for the returned lifetime.
 #[inline]
 pub unsafe fn g_ascii_strcasecmp(a: *const c_char, b: *const c_char) -> i32 {
     // ASCII-only case-insensitive compare. Treats every byte until either

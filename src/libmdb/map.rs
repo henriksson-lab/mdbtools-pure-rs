@@ -22,7 +22,10 @@ fn mdb_map_find_next0(_mdb: &mut MdbHandle, map: &[u8], map_sz: u32, start_pg: u
     };
     for i in start..usage_bitlen {
         if usage_bitmap[(i / 8) as usize] & (1 << (i % 8)) != 0 {
-            return (pgnum + i) as i32;
+            return pgnum
+                .checked_add(i)
+                .and_then(|p| i32::try_from(p).ok())
+                .unwrap_or(0);
         }
     }
     /* didn't find anything */
@@ -39,7 +42,10 @@ fn mdb_map_find_next1(mdb: &mut MdbHandle, map: &[u8], map_sz: u32, start_pg: u3
      * map_ind gives us the starting usage_map entry
      * offset gives us a page offset into the bitmap
      */
-    let pg_size = (*(*mdb).fmt).pg_size;
+    let pg_size = mdb.fmt.pg_size;
+    if !(5..=MDB_PGSIZE as isize).contains(&pg_size) {
+        return -1;
+    }
     let usage_bitlen: u32 = ((pg_size - 4) * 8) as u32;
     let max_map_pgs: u32 = (map_sz - 1) / 4;
     let mut map_ind: u32 = (start_pg + 1) / usage_bitlen;
@@ -48,6 +54,7 @@ fn mdb_map_find_next1(mdb: &mut MdbHandle, map: &[u8], map_sz: u32, start_pg: u3
     while map_ind < max_map_pgs {
         let map_pg: u32 = mdb_get_int32(map, ((map_ind * 4) + 1) as i32) as u32;
         if map_pg == 0 {
+            offset = 0;
             map_ind += 1;
             continue;
         }
@@ -56,10 +63,11 @@ fn mdb_map_find_next1(mdb: &mut MdbHandle, map: &[u8], map_sz: u32, start_pg: u3
             return -1;
         }
 
-        let usage_bitmap: &[u8] = &(*mdb).alt_pg_buf[4..];
+        let usage_bitmap: &[u8] = &mdb.alt_pg_buf[4..];
         for i in offset..usage_bitlen {
             if usage_bitmap[(i / 8) as usize] & (1 << (i % 8)) != 0 {
-                return (map_ind * usage_bitlen + i) as i32;
+                return i32::try_from(u64::from(map_ind) * u64::from(usage_bitlen) + u64::from(i))
+                    .unwrap_or(0);
             }
         }
         offset = 0;
@@ -74,7 +82,10 @@ fn mdb_map_find_next1(mdb: &mut MdbHandle, map: &[u8], map_sz: u32, start_pg: u3
 /* returns -1 on error (unsupported map type) */
 /// i32 mdb_map_find_next(MdbHandle *mdb, unsigned char *map, unsigned int map_sz, u32 start_pg)
 pub fn mdb_map_find_next(mdb: &mut MdbHandle, map: &[u8], map_sz: u32, start_pg: u32) -> i32 {
-    if map.is_empty() {
+    if map_sz == 0 || map_sz as usize > map.len() {
+        return -1;
+    }
+    if start_pg >= i32::MAX as u32 || map_sz > u32::MAX / 8 {
         return 0;
     }
     match map[0] {
@@ -103,7 +114,12 @@ pub fn mdb_map_find_next_freepage(
     let mut cur_pg: u32 = 0;
 
     loop {
-        pgnum = mdb_map_find_next(&mut *mdb, &table.free_usage_map, table.freemap_sz as u32, cur_pg);
+        pgnum = mdb_map_find_next(
+            &mut *mdb,
+            &table.free_usage_map,
+            table.freemap_sz as u32,
+            cur_pg,
+        );
         //printf("looking at page %d\n", pgnum);
         if pgnum == 0 {
             /* allocate new page */
@@ -114,7 +130,9 @@ pub fn mdb_map_find_next_freepage(
         }
         cur_pg = pgnum as u32;
 
-        mdb_read_pg(&mut *mdb, pgnum as u64);
+        if mdb_read_pg(mdb, pgnum as u64) == 0 {
+            return -1;
+        }
         let free_space = mdb_pg_get_freespace(&mut *mdb);
 
         if free_space >= row_size {

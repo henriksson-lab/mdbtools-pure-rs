@@ -42,12 +42,12 @@ unsafe fn cstr(p: *const c_char) -> String {
 unsafe fn open_customers() -> (Box<MdbHandle>, Box<MdbTableDef>) {
     let mut mdb =
         mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed");
-    let _ = mdb_read_catalog(&mut *mdb, MDB_TABLE);
+    let _ = mdb_read_catalog(&mut mdb, MDB_TABLE);
     let tname = CString::new("Customers").unwrap();
     let mut table =
-        mdb_read_table_by_name(&mut *mdb, tname.to_bytes(), MDB_TABLE).expect("table not found");
+        mdb_read_table_by_name(&mut mdb, tname.to_bytes(), MDB_TABLE).expect("table not found");
     assert!(
-        mdb_read_columns(&mut *mdb, &mut *table),
+        mdb_read_columns(&mut mdb, &mut table),
         "mdb_read_columns(Customers) NULL"
     );
     (mdb, table)
@@ -127,20 +127,14 @@ fn test_open_buffer_garbage() {
     {
         // (a) tiny buffer (1 byte, non-zero first byte)
         let mut tiny = vec![0xAAu8];
-        let mdb_t = mdb_open_buffer(
-            &tiny,
-            MdbFileFlags::MDB_NOFLAGS,
-        );
+        let mdb_t = mdb_open_buffer(&tiny, MdbFileFlags::MDB_NOFLAGS);
         // NOTE: fmemopen succeeds on a 1-byte buffer; page-0 read is zero-padded
         // to pg_size, but pg_buf[0]=0xAA != 0 -> NULL. Observed: NULL.
         assert!(mdb_t.is_none(), "1-byte garbage buffer should yield NULL");
 
         // (b) zero-length buffer.
         let mut empty: Vec<u8> = vec![0u8; 1]; // valid (non-dangling) ptr, len 0
-        let mdb_e = mdb_open_buffer(
-            &empty[..0],
-            MdbFileFlags::MDB_NOFLAGS,
-        );
+        let mdb_e = mdb_open_buffer(&empty[..0], MdbFileFlags::MDB_NOFLAGS);
         // NOTE (implementation-defined): on this glibc, fmemopen(.., 0, ..)
         // SUCCEEDS (returns a stream), and _mdb_read_pg zero-pads the empty
         // page to pg_size. An all-zero page passes the `pg_buf[0]==0` gate, and
@@ -152,7 +146,7 @@ fn test_open_buffer_garbage() {
         if let Some(mdb_e) = mdb_e {
             eprintln!("zero-len buffer -> non-NULL handle (all-zero page == empty Jet3)");
             assert_eq!(
-                (*mdb_e).f.as_ref().unwrap().borrow().jet_version,
+                mdb_e.f.as_ref().unwrap().borrow().jet_version,
                 MDB_VER_JET3 as u32,
                 "zero buffer should be interpreted as Jet3"
             );
@@ -169,10 +163,7 @@ fn test_open_buffer_garbage() {
                 (state >> 16) as u8
             })
             .collect();
-        let mdb_g = mdb_open_buffer(
-            &garbage,
-            MdbFileFlags::MDB_NOFLAGS,
-        );
+        let mdb_g = mdb_open_buffer(&garbage, MdbFileFlags::MDB_NOFLAGS);
         // NOTE: outcome depends on the random first byte / version byte. With
         // this fixed LCG seed the first byte is non-zero, so file.c rejects it
         // at the `pg_buf[0]!=0` gate and returns NULL. The hard guarantee is
@@ -190,12 +181,12 @@ fn test_open_buffer_garbage() {
 #[test]
 fn test_read_table_by_name_bogus() {
     {
-        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed");
-        let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
+        let mut mdb =
+            mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed");
+        let _ = mdb_read_catalog(&mut (mdb), MDB_TABLE);
 
         let bogus = CString::new("NoSuchTable_zzz_42").unwrap();
-        let t = mdb_read_table_by_name(&mut *(mdb), bogus.to_bytes(), MDB_TABLE);
+        let t = mdb_read_table_by_name(&mut (mdb), bogus.to_bytes(), MDB_TABLE);
         assert!(t.is_none(), "bogus table name should return NULL");
 
         mdb_close(mdb);
@@ -208,12 +199,12 @@ fn test_read_table_by_name_bogus() {
 #[test]
 fn test_read_table_wrong_objtype() {
     {
-        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed");
+        let mut mdb =
+            mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed");
 
         // "Orders" exists as a table but is requested as a form.
         let name = CString::new("Orders").unwrap();
-        let t = mdb_read_table_by_name(&mut *(mdb), name.to_bytes(), MDB_FORM);
+        let t = mdb_read_table_by_name(&mut (mdb), name.to_bytes(), MDB_FORM);
 
         // NOTE: Northwind has no *form* literally named "Orders", so the
         // form-filtered catalog has no match -> NULL. (If a same-named form
@@ -235,29 +226,29 @@ fn test_read_table_wrong_objtype() {
 fn test_bind_out_of_range_column() {
     unsafe {
         let (mut mdb, mut table) = open_customers();
-        let ncols = (*table).num_cols as c_int;
+        let ncols = table.num_cols as c_int;
         assert!(ncols > 0);
 
         // col 0: invalid (mdb_bind_column is 1-based; 0 -> internal index -1).
-        let r0 = mdb_bind_column(&mut *table, 0, MDB_BIND_SIZE);
+        let r0 = mdb_bind_column(&mut table, 0, MDB_BIND_SIZE);
         assert_eq!(r0, -1, "bind col 0 should return -1");
 
         // col num_cols+1: past the end.
-        let r_over = mdb_bind_column(&mut *table, ncols + 1, MDB_BIND_SIZE);
+        let r_over = mdb_bind_column(&mut table, ncols + 1, MDB_BIND_SIZE);
         assert_eq!(r_over, -1, "bind col num_cols+1 should return -1");
 
         // a wildly large column number.
-        let r_huge = mdb_bind_column(&mut *table, 100_000, MDB_BIND_SIZE);
+        let r_huge = mdb_bind_column(&mut table, 100_000, MDB_BIND_SIZE);
         assert_eq!(r_huge, -1, "bind huge col should return -1");
 
         // negative column number.
-        let r_neg = mdb_bind_column(&mut *table, -5, MDB_BIND_SIZE);
+        let r_neg = mdb_bind_column(&mut table, -5, MDB_BIND_SIZE);
         assert_eq!(r_neg, -1, "bind negative col should return -1");
 
         // The table is uncorrupted: a fetch still works without crashing.
-        mdb_rewind_table(&mut *table);
+        mdb_rewind_table(&mut table);
         let mut rows = 0;
-        while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
+        while mdb_fetch_row(&mut mdb, &mut table) != 0 {
             rows += 1;
             if rows >= 200 {
                 break;
@@ -277,9 +268,9 @@ fn test_fetch_without_binding() {
     unsafe {
         let (mut mdb, mut table) = open_customers();
 
-        mdb_rewind_table(&mut *table);
+        mdb_rewind_table(&mut table);
         let mut rows = 0;
-        while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
+        while mdb_fetch_row(&mut mdb, &mut table) != 0 {
             rows += 1;
             if rows >= 1000 {
                 break;
@@ -299,9 +290,9 @@ fn test_fetch_past_end() {
     unsafe {
         let (mut mdb, mut table) = open_customers();
 
-        mdb_rewind_table(&mut *table);
+        mdb_rewind_table(&mut table);
         let mut rows = 0;
-        while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
+        while mdb_fetch_row(&mut mdb, &mut table) != 0 {
             rows += 1;
             if rows >= 5000 {
                 panic!("runaway fetch loop -- never reached end of table");
@@ -319,9 +310,9 @@ fn test_fetch_past_end() {
         // contract that callers actually rely on is: rewind, THEN fetch. So we
         // assert the only real guarantee here -- no crash on repeated fetches
         // past the natural end -- and document the observed return values.
-        let r1 = mdb_fetch_row(&mut *mdb, &mut *table);
-        let r2 = mdb_fetch_row(&mut *mdb, &mut *table);
-        let r3 = mdb_fetch_row(&mut *mdb, &mut *table);
+        let r1 = mdb_fetch_row(&mut mdb, &mut table);
+        let r2 = mdb_fetch_row(&mut mdb, &mut table);
+        let r3 = mdb_fetch_row(&mut mdb, &mut table);
         eprintln!("fetch-past-end returns: {r1}, {r2}, {r3} (each must be 0 or 1, no crash)");
         for r in [r1, r2, r3] {
             assert!(r == 0 || r == 1, "fetch must return a defined 0/1, got {r}");
@@ -329,9 +320,9 @@ fn test_fetch_past_end() {
 
         // The robust, documented way to restart iteration is to rewind first;
         // after a rewind the row count is deterministic again.
-        mdb_rewind_table(&mut *table);
+        mdb_rewind_table(&mut table);
         let mut rows2 = 0;
-        while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
+        while mdb_fetch_row(&mut mdb, &mut table) != 0 {
             rows2 += 1;
             if rows2 >= 5000 {
                 panic!("runaway fetch loop after rewind");
@@ -349,11 +340,11 @@ fn test_fetch_past_end() {
 fn test_rewind_idempotent() {
     unsafe {
         let (mut mdb, mut table) = open_customers();
-        let ncols = (*table).num_cols as usize;
+        let ncols = table.num_cols as usize;
 
         // Bind each column so we can capture row contents from the columns.
         for i in 0..ncols {
-            mdb_bind_column(&mut *table, (i + 1) as c_int, MDB_BIND_SIZE);
+            mdb_bind_column(&mut table, (i + 1) as c_int, MDB_BIND_SIZE);
         }
 
         // Helper to read the current row across all columns via the column
@@ -368,18 +359,22 @@ fn test_rewind_idempotent() {
         };
 
         // First scan: capture row 1.
-        mdb_rewind_table(&mut *table);
-        assert_ne!(mdb_fetch_row(&mut *mdb, &mut *table), 0, "expected at least one row");
+        mdb_rewind_table(&mut table);
+        assert_ne!(
+            mdb_fetch_row(&mut mdb, &mut table),
+            0,
+            "expected at least one row"
+        );
         let first_pass: Vec<String> = read_row();
 
         // Advance a couple more rows to move the cursor.
-        let _ = mdb_fetch_row(&mut *mdb, &mut *table);
-        let _ = mdb_fetch_row(&mut *mdb, &mut *table);
+        let _ = mdb_fetch_row(&mut mdb, &mut table);
+        let _ = mdb_fetch_row(&mut mdb, &mut table);
 
         // Rewind and re-fetch: must reproduce the same first row.
-        mdb_rewind_table(&mut *table);
+        mdb_rewind_table(&mut table);
         assert_ne!(
-            mdb_fetch_row(&mut *mdb, &mut *table),
+            mdb_fetch_row(&mut mdb, &mut table),
             0,
             "expected first row again after rewind"
         );
@@ -402,9 +397,9 @@ fn test_rewind_idempotent() {
 #[test]
 fn test_single_open_close_clean() {
     {
-        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed");
-        assert!((*mdb).f.is_some(), "MdbFile should be allocated");
+        let mut mdb =
+            mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed");
+        assert!(mdb.f.is_some(), "MdbFile should be allocated");
         mdb_close(mdb);
         // No assertion after close: the point is simply that this returns
         // without a crash / leak-trip under a single open/close cycle.

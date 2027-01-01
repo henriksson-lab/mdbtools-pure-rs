@@ -2,7 +2,7 @@
 //!
 //! Flag mapping (clap long/short mirror the original GOptionEntry table):
 //!   -D/--date-format, -T/--datetime-format, -U/--no-unprintable,
-//!   positionals <database> <table>.
+//!   positionals `<database>` `<table>`.
 //!
 //! The original `--version` (long only) is handled by the unified binary's
 //! propagated `--version`. clap's auto `-h`/`--help` does not conflict with any
@@ -31,6 +31,14 @@ pub struct Args {
     /// Change unprintable characters to spaces (otherwise escaped as \u00XX)
     #[arg(short = 'U', long = "no-unprintable")]
     no_unprintable: bool,
+
+    /// Stop after exporting this many rows (negative means all).
+    #[arg(long, allow_negative_numbers = true, value_name = "rows")]
+    limit: Option<i32>,
+
+    /// Output one JSON array instead of one object per line.
+    #[arg(short = 'A', long)]
+    array: bool,
 
     /// MDB database file
     #[arg(value_name = "database")]
@@ -99,7 +107,7 @@ const QUOTE_CHAR: &[u8] = b"\"";
 const ESCAPE_CHAR: &[u8] = b"\\";
 const SEPARATOR_CHAR: &[u8] = b":";
 const ROW_START: &[u8] = b"{";
-const ROW_END: &[u8] = b"}\n";
+const ROW_END: &[u8] = b"}";
 const DELIMITER: &[u8] = b",";
 
 fn print_quoted_bytes<W: Write + ?Sized>(outfile: &mut W, bytes: &[u8], drop_nonascii: bool) {
@@ -124,11 +132,7 @@ fn print_quoted_bytes<W: Write + ?Sized>(outfile: &mut W, bytes: &[u8], drop_non
     outfile.write_all(QUOTE_CHAR).ok();
 }
 
-fn print_quoted_cstr_bytes<W: Write + ?Sized>(
-    outfile: &mut W,
-    value: &[u8],
-    drop_nonascii: bool,
-) {
+fn print_quoted_cstr_bytes<W: Write + ?Sized>(outfile: &mut W, value: &[u8], drop_nonascii: bool) {
     let end = value.iter().position(|&b| b == 0).unwrap_or(value.len());
     print_quoted_bytes(outfile, &value[..end], drop_nonascii);
 }
@@ -158,17 +162,23 @@ fn print_col<W: Write + ?Sized>(
     outfile.write_all(SEPARATOR_CHAR).ok();
     if !is_quote_type(col_type) {
         // raw nul-terminated bytes
-        let end = col_val.iter().position(|&b| b == 0).unwrap_or(col_val.len());
+        let end = col_val
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(col_val.len());
         outfile.write_all(&col_val[..end]).ok();
     } else if is_binary_type(col_type) {
-        let bytes = &col_val[..bin_len as usize];
+        let bytes = &col_val[..(bin_len as usize).min(col_val.len())];
         print_binary_value(outfile, bytes);
     } else {
         let bytes = if bin_len == -1 {
-            let end = col_val.iter().position(|&b| b == 0).unwrap_or(col_val.len());
+            let end = col_val
+                .iter()
+                .position(|&b| b == 0)
+                .unwrap_or(col_val.len());
             &col_val[..end]
         } else {
-            &col_val[..bin_len as usize]
+            &col_val[..(bin_len as usize).min(col_val.len())]
         };
         print_quoted_bytes(outfile, bytes, drop_nonascii);
     }
@@ -180,7 +190,7 @@ pub fn run(args: Args) -> i32 {
 
         let mut db = match Db::open(&args.database) {
             Ok(db) => db,
-            Err(_) => return 1,
+            Err(e) => return super::util::report_error(e),
         };
 
         if let Some(fmt) = args.datetime_format.as_ref() {
@@ -192,12 +202,9 @@ pub fn run(args: Args) -> i32 {
 
         mdb_set_bind_size(db.handle_mut(), EXPORT_BIND_SIZE);
 
-        let Some(mut table_owner) = db.read_table(&args.table) else {
-            eprintln!(
-                "Error: Table {} does not exist in this database.",
-                args.table
-            );
-            return 1;
+        let mut table_owner = match db.try_read_table(&args.table) {
+            Ok(table) => table,
+            Err(e) => return super::util::report_error(e),
         };
 
         // Cache fields that are stable across the fetch loop.
@@ -218,8 +225,20 @@ pub fn run(args: Args) -> i32 {
 
         {
             let stdout = std::io::stdout();
-            let mut outfile = stdout.lock();
-            while mdb_fetch_row(mdb, table) != 0 {
+            let mut outfile = super::util::CheckedWriter::new(stdout.lock());
+            let mut rows = 0u64;
+            let limit = args
+                .limit
+                .filter(|n| *n >= 0)
+                .map_or(u64::MAX, |n| n as u64);
+            if args.array {
+                outfile.write_all(b"[").ok();
+            }
+            while rows < limit && mdb_fetch_row(mdb, table) != 0 {
+                if args.array && rows != 0 {
+                    outfile.write_all(b",\n").ok();
+                }
+                rows += 1;
                 outfile.write_all(ROW_START).ok();
                 let mut add_delimiter = false;
                 for (i, col) in columns.iter().enumerate() {
@@ -254,9 +273,18 @@ pub fn run(args: Args) -> i32 {
                     add_delimiter = true;
                 }
                 outfile.write_all(ROW_END).ok();
+                if !args.array {
+                    outfile.write_all(b"\n").ok();
+                }
             }
+            if args.array {
+                outfile.write_all(b"]\n").ok();
+            }
+            if let Some(error) = &mdb.read_error {
+                eprintln!("{error}");
+                return 1;
+            }
+            outfile.status()
         }
-
-        0
     }
 }

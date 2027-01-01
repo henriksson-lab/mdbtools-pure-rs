@@ -30,12 +30,12 @@ pub fn run(_args: Args) -> i32 {
     let mut db = match Db::open(MDB_FILE.to_str().unwrap_or("Northwind.mdb")) {
         Ok(db) => db,
         Err(_) => {
-            std::process::exit(1);
+            return 1;
         }
     };
 
     let Some(mut table) = db.read_table(TABLE_NAME.to_str().unwrap_or("Orders")) else {
-        std::process::exit(1);
+        return 1;
     };
 
     let column_names: Vec<String> = (&table)
@@ -43,17 +43,18 @@ pub fn run(_args: Args) -> i32 {
         .map(|col| col.name().to_owned())
         .collect();
     let (mdb, table_def) = table.handle_and_def();
-    print_table(mdb, table_def, &column_names);
-    0
+    print_table(mdb, table_def, &column_names)
 }
 
 /// void print_table(MdbTableDef *table)
-fn print_table(mdb: &mut MdbHandle, table: &mut MdbTableDef, column_names: &[String]) {
-    let mut sarg = MdbSarg::default();
-
-    sarg.op = MDB_EQUAL;
-    // sarg.value = MdbValue::Int(11070);
-    sarg.value = MdbValue::Text(b"Reggiani Caseifici".to_vec());
+fn print_table(mdb: &mut MdbHandle, table: &mut MdbTableDef, column_names: &[String]) -> i32 {
+    if column_names.is_empty() {
+        return 1;
+    }
+    let mut sarg = MdbSarg {
+        op: MDB_EQUAL,
+        value: MdbValue::Text(b"Reggiani Caseifici".to_vec()),
+    };
     mdb_add_sarg_by_name_bytes(table, b"ShipName", &mut sarg);
 
     mdb_rewind_table(table);
@@ -66,7 +67,7 @@ fn print_table(mdb: &mut MdbHandle, table: &mut MdbTableDef, column_names: &[Str
     if let Err(column) = bound_values.bind_all_values_only(table) {
         // C: fprintf(stderr, "Failed to bind column {}", j+1);
         eprintln!("Failed to bind column {column}");
-        std::process::exit(1);
+        return 1;
     }
 
     /* print header */
@@ -92,4 +93,5 @@ fn print_table(mdb: &mut MdbHandle, table: &mut MdbTableDef, column_names: &[Str
         }
         let _ = stdout.write_all(b"\n");
     }
+    i32::from(mdb.read_error.is_some())
 }

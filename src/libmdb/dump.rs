@@ -7,16 +7,21 @@ use std::io::Write;
 /// Translated from the C `dump.c`. The original wrote to `stdout` via
 /// `fprintf`. We accept any `std::io::Write` to keep the library output
 /// redirectable from Rust callers (tests use a `Vec<u8>` writer).
-pub fn mdb_buffer_dump(
+pub fn mdb_buffer_dump(outfile: &mut dyn Write, buf: &[u8], start: usize, len: usize) {
+    let _ = try_buffer_dump(outfile, buf, start, len);
+}
+
+/// Write a hex dump and propagate the first output error.
+pub fn try_buffer_dump(
     outfile: &mut dyn Write,
     buf: &[u8],
     start: usize,
     len: usize,
-) {
+) -> std::io::Result<()> {
     let mut asc: [u8; 20] = [0; 20];
     let mut k = 0usize;
 
-    for j in 0..len {
+    for j in 0..len.min(buf.len().saturating_sub(start)) {
         let c: u8 = buf[start + j];
         if k == 0 {
             // C: fprintf(stdout, "%04" PRIu64 "x  ", (uint64_t)(start+j));
@@ -24,31 +29,32 @@ pub fn mdb_buffer_dump(
             // Note: original C uses "%04llux  " (decimal offset followed by 'x  ').
             // Reproduce that byte-for-byte: %04 with default width => minimum 4
             // digits, but glibc widens for larger values, matching {:04}.
-            let _ = write!(outfile, "{:04}x  ", start + j);
+            write!(outfile, "{:04}x  ", start + j)?;
         }
-        let _ = write!(outfile, "{:02x} ", c);
+        write!(outfile, "{:02x} ", c)?;
         // C `isprint` matches 0x20..=0x7e in the C/POSIX locale.
         asc[k] = if (0x20..=0x7e).contains(&c) { c } else { b'.' };
         k += 1;
         if k == 8 {
-            let _ = write!(outfile, " ");
+            write!(outfile, " ")?;
         }
         if k == 16 {
             // asc is full 16 bytes here; trailing NULs always zero, behaves
             // like printing the C `%s` of `asc` (which is NUL-terminated due
             // to the leftover trailing zero in the 20-byte buffer).
-            let _ = writeln!(outfile, "  {}", cstr_from_buf(&asc));
+            writeln!(outfile, "  {}", cstr_from_buf(&asc))?;
             asc = [0; 20];
             k = 0;
         }
     }
     if k < 8 {
-        let _ = write!(outfile, " ");
+        write!(outfile, " ")?;
     }
     for _ in k..16 {
-        let _ = write!(outfile, "   ");
+        write!(outfile, "   ")?;
     }
-    let _ = writeln!(outfile, "  {}", cstr_from_buf(&asc));
+    writeln!(outfile, "  {}", cstr_from_buf(&asc))?;
+    Ok(())
 }
 
 /// Render the leading NUL-terminated bytes of `asc` as a string, exactly

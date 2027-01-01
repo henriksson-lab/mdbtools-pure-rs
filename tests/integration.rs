@@ -33,10 +33,10 @@ unsafe fn cstr_to_string(p: *const c_char) -> String {
 #[test]
 fn test_open_close() {
     {
-        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed");
-        assert!((*mdb).f.is_some(), "MdbFile is NULL");
-        let ver = (*mdb).f.as_ref().unwrap().borrow().jet_version;
+        let mut mdb =
+            mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed");
+        assert!(mdb.f.is_some(), "MdbFile is NULL");
+        let ver = mdb.f.as_ref().unwrap().borrow().jet_version;
         // nwind.mdb is a Jet 3 (Access 97) database.
         assert_eq!(ver, MDB_VER_JET3 as u32, "unexpected jet version {ver}");
         mdb_close(mdb);
@@ -46,55 +46,52 @@ fn test_open_close() {
 /// Read the table catalog and confirm the well-known Northwind tables are present.
 #[test]
 fn test_catalog_table_names() {
-    unsafe {
-        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed");
+    let mut mdb =
+        mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed");
 
-        assert!(
-            mdb_read_catalog(&mut *(mdb), MDB_TABLE),
-            "mdb_read_catalog returned NULL"
-        );
-        let catalog = &(*mdb).catalog;
+    assert!(
+        mdb_read_catalog(&mut (mdb), MDB_TABLE),
+        "mdb_read_catalog returned NULL"
+    );
+    let catalog = &mdb.catalog;
 
-        let mut names = Vec::new();
-        let len = catalog.len();
-        assert!(len > 0, "catalog is empty");
-        for i in 0..len {
-            let entry = &catalog[i] as *const MdbCatalogEntry as *mut MdbCatalogEntry;
-            let name = (*entry).name_str().into_owned();
-            names.push(name);
-        }
-
-        eprintln!("catalog entries ({}): {:?}", len, names);
-        for expected in ["Customers", "Orders", "Products", "Employees"] {
-            assert!(
-                names.iter().any(|n| n == expected),
-                "expected table `{expected}` not found in catalog"
-            );
-        }
-        mdb_close(mdb);
+    let mut names = Vec::new();
+    let len = catalog.len();
+    assert!(len > 0, "catalog is empty");
+    for entry in catalog {
+        let name = entry.name_str().into_owned();
+        names.push(name);
     }
+
+    eprintln!("catalog entries ({}): {:?}", len, names);
+    for expected in ["Customers", "Orders", "Products", "Employees"] {
+        assert!(
+            names.iter().any(|n| n == expected),
+            "expected table `{expected}` not found in catalog"
+        );
+    }
+    mdb_close(mdb);
 }
 
 /// Read the columns of the Customers table and check known column names/count.
 #[test]
 fn test_read_columns() {
     unsafe {
-        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed");
+        let mut mdb =
+            mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed");
         // populate the catalog first (mdb_read_table_by_name relies on it)
-        let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
+        let _ = mdb_read_catalog(&mut (mdb), MDB_TABLE);
 
         let tname = CString::new("Customers").unwrap();
-        let mut table = mdb_read_table_by_name(&mut *(mdb), tname.to_bytes(), MDB_TABLE)
+        let mut table = mdb_read_table_by_name(&mut (mdb), tname.to_bytes(), MDB_TABLE)
             .expect("table not found");
 
         assert!(
-            mdb_read_columns(&mut *mdb, &mut *table),
+            mdb_read_columns(&mut mdb, &mut table),
             "mdb_read_columns returned NULL"
         );
-        let cols = &(*table).columns;
-        let ncols = (*table).num_cols;
+        let cols = &table.columns;
+        let ncols = table.num_cols;
         assert!(ncols > 0, "Customers has zero columns");
 
         let mut colnames = Vec::new();
@@ -115,31 +112,31 @@ fn test_read_columns() {
 #[test]
 fn test_fetch_rows() {
     unsafe {
-        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed");
-        let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
+        let mut mdb =
+            mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed");
+        let _ = mdb_read_catalog(&mut (mdb), MDB_TABLE);
 
         let tname = CString::new("Customers").unwrap();
-        let mut table = mdb_read_table_by_name(&mut *(mdb), tname.to_bytes(), MDB_TABLE)
+        let mut table = mdb_read_table_by_name(&mut (mdb), tname.to_bytes(), MDB_TABLE)
             .expect("table not found");
-        let _ = mdb_read_columns(&mut *mdb, &mut *table);
-        let ncols = (*table).num_cols as usize;
+        let _ = mdb_read_columns(&mut mdb, &mut table);
+        let ncols = table.num_cols as usize;
 
-        mdb_rewind_table(&mut *table);
+        mdb_rewind_table(&mut table);
 
         // bind an owned buffer per column (mirrors mdb-export)
         let bind_size = MDB_BIND_SIZE;
         for i in 0..ncols {
             // columns are 1-based in mdb_bind_column
-            mdb_bind_column(&mut *table, (i + 1) as c_int, bind_size);
+            mdb_bind_column(&mut table, (i + 1) as c_int, bind_size);
         }
 
         let mut rows_read = 0;
-        while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
+        while mdb_fetch_row(&mut mdb, &mut table) != 0 {
             if rows_read < 3 {
                 let mut fields = Vec::new();
                 for i in 0..ncols {
-                    let col = mdb_column(&(*table).columns, i);
+                    let col = mdb_column(&table.columns, i);
                     fields.push(cstr_to_string(mdb_col_bound_ptr(&*col)));
                 }
                 eprintln!("row {}: {:?}", rows_read, fields);

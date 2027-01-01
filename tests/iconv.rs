@@ -79,7 +79,7 @@ fn test_target_charset() {
         );
         for path in [jet3_path(), jet4_path()] {
             let mdb = open(&path);
-            let cs = mdb_target_charset(&*mdb);
+            let cs = mdb_target_charset(&mdb);
             assert!(!cs.is_empty(), "mdb_target_charset returned empty");
             let s = String::from_utf8_lossy(cs).into_owned();
             assert_eq!(s, "UTF-8", "unexpected target charset");
@@ -97,13 +97,13 @@ fn test_ascii_roundtrip_jet4() {
         // only relevant distinction is IS_JET3 vs not; every non-Jet3 version
         // uses the UCS-2LE on-disk path.
         assert_ne!(
-            jet_version(&*mdb),
+            jet_version(&mdb),
             MDB_VER_JET3 as u32,
             "ASampleDatabase.accdb is expected to use the non-Jet3 (UCS-2LE) path"
         );
 
         let input = "Hello";
-        let (recovered, enc_len, _) = round_trip(&mut *mdb, input);
+        let (recovered, enc_len, _) = round_trip(&mut mdb, input);
         assert_eq!(recovered, input, "Jet4 ASCII round-trip failed");
 
         // For Jet4 the on-disk form is UCS-2LE, so before "unicode
@@ -121,7 +121,7 @@ fn test_ascii_roundtrip_jet4() {
 
         // Also verify a short string that skips the compression branch
         // (dlen<=4 after conversion): "Hi" -> 4 UCS-2LE bytes, no prefix.
-        let (rec2, enc2, _) = round_trip(&mut *mdb, "Hi");
+        let (rec2, enc2, _) = round_trip(&mut mdb, "Hi");
         assert_eq!(rec2, "Hi");
         assert_eq!(enc2, 4, "2-char ASCII should be 4 UCS-2LE bytes on Jet4");
 
@@ -135,13 +135,13 @@ fn test_ascii_roundtrip_jet3() {
     unsafe {
         let mut mdb = open(&jet3_path());
         assert_eq!(
-            jet_version(&*mdb),
+            jet_version(&mdb),
             MDB_VER_JET3 as u32,
             "nwind.mdb is expected to be Jet3"
         );
 
         let input = "Hello, world!";
-        let (recovered, enc_len, _) = round_trip(&mut *mdb, input);
+        let (recovered, enc_len, _) = round_trip(&mut mdb, input);
         assert_eq!(recovered, input, "Jet3 ASCII round-trip failed");
         // Jet3 single-byte code page: 1 byte per ASCII char, no compression.
         assert_eq!(
@@ -165,7 +165,7 @@ fn test_nonascii_roundtrip() {
         // round-trip through UTF-8 -> UCS-2LE -> UTF-8 is lossless.
         let mut mdb4 = open(&jet4_path());
         for s in samples {
-            let (recovered, enc_len, _) = round_trip(&mut *mdb4, s);
+            let (recovered, enc_len, _) = round_trip(&mut mdb4, s);
             assert_eq!(recovered, s, "Jet4 non-ASCII round-trip failed for {s:?}");
             assert!(enc_len > 0, "empty Jet4 encoding for {s:?}");
         }
@@ -179,7 +179,7 @@ fn test_nonascii_roundtrip() {
         // replaced by '?' by iconv's reverse step; the chosen samples are all
         // within CP1252.
         for s in samples {
-            let (recovered, enc_len, _) = round_trip(&mut *mdb3, s);
+            let (recovered, enc_len, _) = round_trip(&mut mdb3, s);
             assert_eq!(recovered, s, "Jet3 non-ASCII round-trip failed for {s:?}");
             assert!(enc_len > 0, "empty Jet3 encoding for {s:?}");
         }
@@ -196,11 +196,11 @@ fn test_empty_string() {
             // slen=0 with a NUL-terminated empty string: strlen() -> 0.
             let src = CString::new("").unwrap();
             let mut enc = vec![0u8; 64];
-            let enc_len = mdb_ascii2unicode(&mut *mdb, src.as_bytes(), &mut enc);
+            let enc_len = mdb_ascii2unicode(&mut mdb, src.as_bytes(), &mut enc);
             assert_eq!(enc_len, 0, "empty ascii2unicode should write 0 bytes");
 
             let mut dec = vec![0u8; 64];
-            let dec_len = mdb_unicode2ascii(&mut *mdb, &enc[..enc_len as usize], &mut dec);
+            let dec_len = mdb_unicode2ascii(&mut mdb, &enc[..enc_len as usize], &mut dec);
             assert_eq!(dec_len, 0, "empty unicode2ascii should write 0 bytes");
             assert_eq!(dec[0], 0, "result must be NUL-terminated");
             mdb_close(mdb);
@@ -217,11 +217,17 @@ fn test_null_and_zero_guards() {
         let mut buf = vec![0u8; 16];
 
         // empty dest -> early return 0.
-        assert_eq!(mdb_ascii2unicode(&mut *mdb, &src.as_bytes()[..3], &mut []), 0);
-        assert_eq!(mdb_unicode2ascii(&mut *mdb, &src.as_bytes()[..3], &mut []), 0);
+        assert_eq!(
+            mdb_ascii2unicode(&mut mdb, &src.as_bytes()[..3], &mut []),
+            0
+        );
+        assert_eq!(
+            mdb_unicode2ascii(&mut mdb, &src.as_bytes()[..3], &mut []),
+            0
+        );
         // empty src -> 0 (the slice API makes NULL impossible by construction).
-        assert_eq!(mdb_ascii2unicode(&mut *mdb, &[], &mut buf), 0);
-        assert_eq!(mdb_unicode2ascii(&mut *mdb, &[], &mut buf), 0);
+        assert_eq!(mdb_ascii2unicode(&mut mdb, &[], &mut buf), 0);
+        assert_eq!(mdb_unicode2ascii(&mut mdb, &[], &mut buf), 0);
         mdb_close(mdb);
     }
 }
@@ -237,13 +243,13 @@ fn test_exact_sized_dest() {
         // Encode.
         let src = CString::new(input).unwrap();
         let mut enc = vec![0u8; 16];
-        let enc_len = mdb_ascii2unicode(&mut *mdb, src.as_bytes(), &mut enc);
+        let enc_len = mdb_ascii2unicode(&mut mdb, src.as_bytes(), &mut enc);
         assert_eq!(enc_len, 4);
 
         // Decode into a buffer sized to hold exactly the 4 chars + NUL, with a
         // guard byte after it to detect overflow.
         let mut dec = [0xAAu8; 6]; // [0..5] usable as dlen=5, [5] is the guard
-        let dec_len = mdb_unicode2ascii(&mut *mdb, &enc[..enc_len as usize], &mut dec[..5]);
+        let dec_len = mdb_unicode2ascii(&mut mdb, &enc[..enc_len as usize], &mut dec[..5]);
         assert_eq!(dec_len, 4, "exact-sized decode length wrong");
         assert_eq!(&dec[0..4], b"ABCD");
         assert_eq!(dec[4], 0, "missing NUL terminator at dlen-1");

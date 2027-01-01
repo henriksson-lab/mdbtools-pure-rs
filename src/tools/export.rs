@@ -4,7 +4,7 @@
 //!   -H/--no-header, -d/--delimiter, -R/--row-delimiter, -Q/--no-quote,
 //!   -q/--quote, -X/--escape, -e/--escape-invisible, -I/--insert,
 //!   -N/--namespace, -S/--batch-size, -D/--date-format, -T/--datetime-format,
-//!   -0/--null, -b/--bin, -B/--boolean-words, positionals <database> <table>.
+//!   -0/--null, -b/--bin, -B/--boolean-words, positionals `<database>` `<table>`.
 //!
 //! The original `--version` (long only) is handled by the unified binary's
 //! propagated `--version`. clap's auto `-h`/`--help` does not conflict with any
@@ -26,14 +26,14 @@ fn quoted_backend_name(
     namespace: Option<&[u8]>,
     // NUL-terminated name bytes; only the bytes up to the first NUL are used.
     name: &[u8],
-) -> Vec<u8> {
+) -> Option<Vec<u8>> {
     let name = &name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())];
-    let quote_schema_name = mdb.default_backend().unwrap().quote_schema_name.unwrap();
+    let quote_schema_name = mdb.default_backend()?.quote_schema_name?;
     let quoted = mdb_normalise_and_replace(mdb, quote_schema_name(namespace, name));
     // Own the bytes NUL-terminated for the downstream `write_cstr_bytes`.
     let mut buf = quoted;
     buf.push(0);
-    buf
+    Some(buf)
 }
 
 #[derive(clap::Args, Debug)]
@@ -54,11 +54,11 @@ pub struct Args {
     #[arg(short = 'Q', long = "no-quote")]
     no_quote: bool,
 
-    /// Use <char> to wrap text-like fields. Default is double quote.
+    /// Use `<char>` to wrap text-like fields. Default is double quote.
     #[arg(short = 'q', long = "quote", value_name = "char")]
     quote: Option<String>,
 
-    /// Use <char> to escape quoted characters within a field. Default is doubling.
+    /// Use `<char>` to escape quoted characters within a field. Default is doubling.
     #[arg(short = 'X', long = "escape", value_name = "format")]
     escape: Option<String>,
 
@@ -91,17 +91,25 @@ pub struct Args {
     #[arg(short = 'T', long = "datetime-format", value_name = "format")]
     datetime_format: Option<String>,
 
-    /// Use <char> to represent a NULL value
+    /// Use `<char>` to represent a NULL value
     #[arg(short = '0', long = "null", value_name = "char")]
     null: Option<String>,
 
     /// Binary export mode
-    #[arg(short = 'b', long = "bin", value_name = "strip|raw|octal|hex")]
+    #[arg(short = 'b', long = "bin", value_name = "strip|raw|octal|hex|null")]
     bin: Option<String>,
 
-    /// Use TRUE/FALSE in Boolean fields (default is 0/1)
+    /// Use TRUE/FALSE in Boolean fields (default is 0/1 except for PostgreSQL)
     #[arg(short = 'B', long = "boolean-words")]
     boolean_words: bool,
+
+    /// Stop after exporting this many rows (negative means all).
+    #[arg(long, allow_negative_numbers = true, value_name = "rows")]
+    limit: Option<i32>,
+
+    /// Maximum bound field size in bytes.
+    #[arg(long, default_value_t=EXPORT_BIND_SIZE as i32, value_name="bytes")]
+    bind_size: i32,
 
     /// MDB database file
     #[arg(value_name = "database")]
@@ -157,77 +165,43 @@ fn vec_content(v: &[u8]) -> &[u8] {
     &v[..v.len().saturating_sub(1)]
 }
 
-/// static void format_value(...)
-fn format_value(
-    outfile: &mut dyn Write,
-    // The value bytes; `length` (passed below) bounds how many are consumed.
-    value: &[u8],
-    length: usize,
+struct ValueFormat<'a> {
     quote_text: i32,
-    col_type: i32,
-    escape_char: Option<&[u8]>,
-    quote_char: &[u8],
+    quote: &'a [u8],
+    escape: Option<&'a [u8]>,
     bin_mode: i32,
-    export_flags: i32,
-    backend_name: &[u8],
-) {
-    if backend_name == b"sqlite"
-        && is_binary_type(col_type)
-        && bin_mode == MDB_BINEXPORT_HEXADECIMAL
-    {
-        outfile.write_all(b"X").ok();
+    flags: i32,
+}
+impl ValueFormat<'_> {
+    fn print(
+        &self,
+        out: &mut dyn Write,
+        value: &[u8],
+        length: usize,
+        col_type: i32,
+        backend: &[u8],
+    ) {
+        let (prefix, quote, suffix): (&[u8], &[u8], &[u8]) = match backend {
+            _ if !is_binary_type(col_type) || self.bin_mode != MDB_BINEXPORT_HEXADECIMAL => {
+                (b"", self.quote, b"")
+            }
+            b"sqlite" => (b"X", b"'", b""),
+            b"mysql" => (b"0x", b"", b""),
+            b"postgres" => (b"decode(", b"'", b", 'hex')"),
+            _ => (b"", self.quote, b""),
+        };
+        let _ = out.write_all(prefix);
         mdb_print_col(
-            outfile,
+            out,
             value,
-            quote_text,
+            self.quote_text,
             col_type,
             length as i32,
-            b"'",
-            escape_char,
-            bin_mode | export_flags,
+            quote,
+            self.escape,
+            self.bin_mode | self.flags,
         );
-    } else if backend_name == b"mysql"
-        && is_binary_type(col_type)
-        && bin_mode == MDB_BINEXPORT_HEXADECIMAL
-    {
-        outfile.write_all(b"0x").ok();
-        mdb_print_col(
-            outfile,
-            value,
-            quote_text,
-            col_type,
-            length as i32,
-            b"",
-            escape_char,
-            bin_mode | export_flags,
-        );
-    } else if backend_name == b"postgres"
-        && is_binary_type(col_type)
-        && bin_mode == MDB_BINEXPORT_HEXADECIMAL
-    {
-        outfile.write_all(b"decode(").ok();
-        mdb_print_col(
-            outfile,
-            value,
-            quote_text,
-            col_type,
-            length as i32,
-            b"'",
-            escape_char,
-            bin_mode | export_flags,
-        );
-        outfile.write_all(b", 'hex')").ok();
-    } else {
-        mdb_print_col(
-            outfile,
-            value,
-            quote_text,
-            col_type,
-            length as i32,
-            quote_char,
-            escape_char,
-            bin_mode | export_flags,
-        );
+        let _ = out.write_all(suffix);
     }
 }
 
@@ -261,7 +235,11 @@ pub fn run(args: Args) -> i32 {
             Some(row_delimiter) => escapes(row_delimiter),
             None => b"\n\0".to_vec(),
         });
-        let escape_char_storage = args.escape.as_deref().map(escapes);
+        let escape_char_storage = args
+            .escape
+            .as_deref()
+            .map(escapes)
+            .or_else(|| (insert_dialect == Some(b"mysql")).then(|| b"\\\0".to_vec()));
         let null_text_storage = Some(match args.null.as_deref() {
             Some(null_text) => escapes(null_text),
             None => b"\0".to_vec(),
@@ -292,7 +270,7 @@ pub fn run(args: Args) -> i32 {
         let batch_size: i32 = args.batch_size;
         let escape_cr_lf: i32 = args.escape_invisible as i32;
         let mut export_flags: i32 = 0;
-        let bin_mode: i32;
+
         // Positionals: argv[1] = database, argv[2] = table.
         let mut table_arg = args.table.as_bytes().to_vec();
         table_arg.push(0);
@@ -303,12 +281,13 @@ pub fn run(args: Args) -> i32 {
             header_row = 0;
         }
 
-        bin_mode = match args.bin.as_deref() {
+        let bin_mode: i32 = match args.bin.as_deref() {
             None => MDB_BINEXPORT_RAW,
             Some("strip") => MDB_BINEXPORT_STRIP,
             Some("raw") => MDB_BINEXPORT_RAW,
             Some("octal") => MDB_BINEXPORT_OCTAL,
             Some("hex") => MDB_BINEXPORT_HEXADECIMAL,
+            Some("null") => MDB_BINEXPORT_NULL,
             Some(_) => {
                 eprintln!("Invalid binary mode");
                 return 1;
@@ -321,8 +300,30 @@ pub fn run(args: Args) -> i32 {
 
         let mut db = match Db::open(&args.database) {
             Ok(db) => db,
-            Err(_) => return 1,
+            Err(e) => return super::util::report_error(e),
         };
+
+        if args.bind_size < MDB_BIND_SIZE as i32 {
+            eprintln!("Bind size must be at least {MDB_BIND_SIZE}");
+            return 1;
+        }
+        if batch_size <= 0 {
+            eprintln!("Batch size must be positive");
+            return 1;
+        }
+        let bind_size = args.bind_size as usize;
+        if boolean_words != 0 || insert_dialect == Some(b"postgres") {
+            mdb_set_boolean_fmt_words(db.handle_mut());
+        }
+
+        mdb_set_bind_size(db.handle_mut(), bind_size);
+
+        if let Some(dialect) = insert_dialect {
+            if mdb_set_default_backend(db.handle_mut(), dialect) == 0 {
+                eprintln!("Invalid backend type");
+                return 1;
+            }
+        }
 
         if let Some(s) = &date_fmt_storage {
             mdb_set_date_fmt(db.handle_mut(), vec_content(s));
@@ -332,25 +333,9 @@ pub fn run(args: Args) -> i32 {
             mdb_set_shortdate_fmt(db.handle_mut(), vec_content(s));
         }
 
-        if boolean_words != 0 {
-            mdb_set_boolean_fmt_words(db.handle_mut());
-        }
-
-        mdb_set_bind_size(db.handle_mut(), EXPORT_BIND_SIZE);
-
-        if let Some(dialect) = insert_dialect {
-            if mdb_set_default_backend(db.handle_mut(), dialect) == 0 {
-                eprintln!("Invalid backend type");
-                return 1;
-            }
-        }
-
-        let Some(mut table_owner) = db.read_table(&args.table) else {
-            eprintln!(
-                "Error: Table {} does not exist in this database.",
-                args.table
-            );
-            return 1;
+        let mut table_owner = match db.try_read_table(&args.table) {
+            Ok(table) => table,
+            Err(e) => return super::util::report_error(e),
         };
 
         // Cache fields that are stable across the fetch loop.
@@ -363,7 +348,7 @@ pub fn run(args: Args) -> i32 {
         let (mdb, table) = table_owner.handle_and_def();
         mdb_rewind_table(table);
 
-        let mut bound = BindBuffers::new(num_cols, EXPORT_BIND_SIZE);
+        let mut bound = BindBuffers::new(num_cols, bind_size);
         if let Err(column) = bound.bind_all(table) {
             eprintln!("Failed to bind column {column}");
             return 1;
@@ -371,160 +356,133 @@ pub fn run(args: Args) -> i32 {
 
         {
             let stdout = std::io::stdout();
-            let mut outfile = stdout.lock();
+            let mut outfile =
+                super::util::CheckedWriter::new(std::io::BufWriter::new(stdout.lock()));
+            let mut rows = 0u64;
+            let limit = args
+                .limit
+                .filter(|n| *n >= 0)
+                .map_or(u64::MAX, |n| n as u64);
 
             if header_row != 0 {
                 for (_i, col) in columns.iter().enumerate() {
                     if _i != 0 {
                         write_cstr_bytes(&mut outfile, delimiter);
                     }
-                    write_cstr_bytes(&mut outfile, col.name_bytes());
+                    let name = vec_content(col.name_bytes());
+                    let contains =
+                        |pat: &[u8]| pat.is_empty() || name.windows(pat.len()).any(|s| s == pat);
+                    if quote_text != 0
+                        && (contains(delimiter)
+                            || contains(quote_char)
+                            || name.contains(&b'\r')
+                            || name.contains(&b'\n'))
+                    {
+                        mdb_print_col(
+                            &mut outfile,
+                            name,
+                            1,
+                            MDB_TEXT,
+                            name.len() as i32,
+                            quote_char,
+                            escape_char,
+                            bin_mode | export_flags,
+                        );
+                    } else {
+                        outfile.write_all(name).ok();
+                    }
                 }
                 write_cstr_bytes(&mut outfile, row_delimiter);
             }
 
-            if mdb.default_backend().unwrap().capabilities & MDB_SHEXP_BULK_INSERT as u32 != 0 {
-                let mut counter: i32 = 0;
-                while mdb_fetch_row(mdb, table) != 0 {
-                    if counter % batch_size == 0 {
-                        counter = 0;
-                        let quoted_name = quoted_backend_name(mdb, namespace, table_name);
+            let bulk = mdb
+                .default_backend()
+                .is_some_and(|b| b.capabilities & MDB_SHEXP_BULK_INSERT as u32 != 0);
+            let batch = if bulk { batch_size as u64 } else { 1 };
+            let format = ValueFormat {
+                quote_text,
+                quote: quote_char,
+                escape: escape_char,
+                bin_mode,
+                flags: export_flags,
+            };
+            let mut warned = false;
+            while rows < limit && mdb_fetch_row(mdb, table) != 0 {
+                if insert_dialect.is_some() {
+                    if rows.is_multiple_of(batch) {
+                        let Some(name) = quoted_backend_name(mdb, namespace, table_name) else {
+                            return 1;
+                        };
                         outfile.write_all(b"INSERT INTO ").ok();
-                        write_cstr_bytes(&mut outfile, &quoted_name);
+                        write_cstr_bytes(&mut outfile, &name);
                         outfile.write_all(b" (").ok();
-                        for (_i, col) in columns.iter().enumerate() {
-                            if _i > 0 {
+                        for (i, col) in columns.iter().enumerate() {
+                            if i > 0 {
                                 outfile.write_all(b", ").ok();
                             }
-                            let quoted_name =
-                                quoted_backend_name(mdb, None, col.name_bytes());
-                            write_cstr_bytes(&mut outfile, &quoted_name);
+                            let Some(name) = quoted_backend_name(mdb, None, col.name_bytes())
+                            else {
+                                return 1;
+                            };
+                            write_cstr_bytes(&mut outfile, &name);
                         }
                         outfile.write_all(b") VALUES ").ok();
                     } else {
                         outfile.write_all(b", ").ok();
                     }
                     outfile.write_all(b"(").ok();
-                    for (_i, col) in columns.iter().enumerate() {
-                        if _i > 0 {
-                            write_cstr_bytes(&mut outfile, delimiter);
-                        }
-                        if bound.is_null(table, _i) {
-                            if insert_dialect.is_some() {
-                                outfile.write_all(b"NULL").ok();
-                            } else {
-                                write_cstr_bytes(&mut outfile, null_text);
-                            }
-                        } else {
-                            if col.col_type() == MDB_OLE {
-                                let value = mdb_ole_read_full(mdb, &mut table.columns[_i]);
-                                let length = value.len();
-                                format_value(
-                                    &mut outfile,
-                                    &value,
-                                    length,
-                                    quote_text,
-                                    col.col_type(),
-                                    escape_char,
-                                    quote_char,
-                                    bin_mode,
-                                    export_flags,
-                                    &mdb.backend_name,
-                                );
-                            } else {
-                                format_value(
-                                    &mut outfile,
-                                    bound.value_bytes(table, _i),
-                                    bound.len(table, _i) as usize,
-                                    quote_text,
-                                    col.col_type(),
-                                    escape_char,
-                                    quote_char,
-                                    bin_mode,
-                                    export_flags,
-                                    &mdb.backend_name,
-                                );
-                            }
-                        }
+                }
+                for (i, col) in columns.iter().enumerate() {
+                    if i > 0 {
+                        write_cstr_bytes(&mut outfile, delimiter);
                     }
+                    let ty = col.col_type();
+                    let len = bound.len(table, i).max(0) as usize;
+                    if !warned && ty != MDB_OLE && len >= bind_size - 1 {
+                        eprintln!("Warning: value in column {} was truncated to the maximum bind size; use --bind-size to increase it",String::from_utf8_lossy(vec_content(col.name_bytes())));
+                        warned = true;
+                    }
+                    if bound.is_null(table, i)
+                        || (bin_mode == MDB_BINEXPORT_NULL && is_binary_type(ty))
+                    {
+                        write_cstr_bytes(
+                            &mut outfile,
+                            if insert_dialect.is_some() {
+                                b"NULL"
+                            } else {
+                                null_text
+                            },
+                        );
+                        continue;
+                    }
+                    let ole;
+                    let (value, length) = if ty == MDB_OLE {
+                        ole = mdb_ole_read_full(mdb, &mut table.columns[i]);
+                        (ole.as_slice(), ole.len())
+                    } else {
+                        (bound.value_bytes(table, i), len)
+                    };
+                    format.print(&mut outfile, value, length, ty, &mdb.backend_name);
+                }
+                rows += 1;
+                if insert_dialect.is_some() {
                     outfile.write_all(b")").ok();
-                    if counter % batch_size == batch_size - 1 {
-                        outfile.write_all(b";").ok();
-                        write_cstr_bytes(&mut outfile, row_delimiter);
+                    if !rows.is_multiple_of(batch) {
+                        continue;
                     }
-                    counter += 1;
-                }
-                if counter % batch_size != 0 {
                     outfile.write_all(b";").ok();
-                    write_cstr_bytes(&mut outfile, row_delimiter);
                 }
-            } else {
-                while mdb_fetch_row(mdb, table) != 0 {
-                    if insert_dialect.is_some() {
-                        let quoted_name = quoted_backend_name(mdb, namespace, table_name);
-                        outfile.write_all(b"INSERT INTO ").ok();
-                        write_cstr_bytes(&mut outfile, &quoted_name);
-                        outfile.write_all(b" (").ok();
-                        for (_i, col) in columns.iter().enumerate() {
-                            if _i > 0 {
-                                outfile.write_all(b", ").ok();
-                            }
-                            let quoted_name =
-                                quoted_backend_name(mdb, None, col.name_bytes());
-                            write_cstr_bytes(&mut outfile, &quoted_name);
-                        }
-                        outfile.write_all(b") VALUES (").ok();
-                    }
-
-                    for (_i, col) in columns.iter().enumerate() {
-                        if _i > 0 {
-                            write_cstr_bytes(&mut outfile, delimiter);
-                        }
-                        if bound.is_null(table, _i) {
-                            if insert_dialect.is_some() {
-                                outfile.write_all(b"NULL").ok();
-                            } else {
-                                write_cstr_bytes(&mut outfile, null_text);
-                            }
-                        } else {
-                            if col.col_type() == MDB_OLE {
-                                let value = mdb_ole_read_full(mdb, &mut table.columns[_i]);
-                                let length = value.len();
-                                format_value(
-                                    &mut outfile,
-                                    &value,
-                                    length,
-                                    quote_text,
-                                    col.col_type(),
-                                    escape_char,
-                                    quote_char,
-                                    bin_mode,
-                                    export_flags,
-                                    &mdb.backend_name,
-                                );
-                            } else {
-                                format_value(
-                                    &mut outfile,
-                                    bound.value_bytes(table, _i),
-                                    bound.len(table, _i) as usize,
-                                    quote_text,
-                                    col.col_type(),
-                                    escape_char,
-                                    quote_char,
-                                    bin_mode,
-                                    export_flags,
-                                    &mdb.backend_name,
-                                );
-                            }
-                        }
-                    }
-                    if insert_dialect.is_some() {
-                        outfile.write_all(b");").ok();
-                    }
-                    write_cstr_bytes(&mut outfile, row_delimiter);
-                }
+                write_cstr_bytes(&mut outfile, row_delimiter);
             }
+            if insert_dialect.is_some() && !rows.is_multiple_of(batch) {
+                outfile.write_all(b";").ok();
+                write_cstr_bytes(&mut outfile, row_delimiter);
+            }
+            if let Some(error) = &mdb.read_error {
+                eprintln!("{error}");
+                return 1;
+            }
+            outfile.status()
         }
-        0
     }
 }

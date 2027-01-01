@@ -1,374 +1,310 @@
-//! Hand-written port of `src/sql/parser.y` (the bison grammar).
-//!
-//! This is a recursive-descent parser that drives exactly the same
-//! `mdb_sql_*` builder calls, in the same order, as the bison semantic
-//! actions, producing identical effects on the `MdbSQL` object.
-//!
-//! The bison grammar (reproduced for reference):
-//!
-//! ```text
-//! stmt:        query | error
-//! query:       SELECT top_clause column_list FROM table where_clause limit_clause
-//!            | CONNECT TO database
-//!            | DISCONNECT
-//!            | DESCRIBE TABLE table
-//!            | LIST TABLES
-//! top_clause:  /empty/ | TOP NUMBER | TOP NUMBER PERCENT
-//! where_clause:/empty/ | WHERE sarg_list
-//! limit_clause:/empty/ | LIMIT NUMBER
-//! sarg_list:   sarg | OPENING sarg_list CLOSING | NOT sarg_list
-//!            | sarg_list OR sarg_list | sarg_list AND sarg_list
-//! sarg:        identifier operator constant
-//!            | constant operator identifier
-//!            | constant operator constant
-//!            | identifier nulloperator
-//! identifier:  NAME | IDENT
-//! operator:    EQ|GT|LT|LTEQ|GTEQ|NEQ|LIKE|ILIKE
-//! nulloperator:IS NUL | IS NOT NUL
-//! constant:    STRPTIME constant ',' constant CLOSING | NUMBER | STRING
-//! database:    PATH | NAME | IDENT
-//! table:       identifier
-//! column_list: COUNT '*' CLOSING | '*' | column | column ',' column_list
-//! column:      identifier
-//! ```
-
+//! Recursive descent translation of src/sql/parser.y. A statement is fully
+//! parsed before execution. In particular a bad suffix cannot change connections.
 use crate::mdbtools::*;
 use crate::sql::lexer::*;
 use crate::sql::mdbsql::*;
 
-/// Operator-precedence sentinels matching bison `%left`/`%right`.
-/// (only used internally for the sarg_list expression parser)
-
-/// Parser state, equivalent to the bison `sql_context` plus the lookahead.
+type Parsed<T> = Result<T, String>;
+type ColumnRef = (Option<Vec<u8>>, Vec<u8>);
+const MAX_NESTING: usize = 64;
 struct Parser<'a> {
     lexer: Lexer,
-    mdb: &'a mut MdbSQL,
-    /// one-token lookahead
+    sql: &'a mut MdbSQL,
     tok: i32,
-    lval: YYSTYPE,
-    /// set to true on a syntax error (mirrors bison returning non-zero)
-    error: bool,
+    value: YYSTYPE,
 }
 
-impl<'a> Parser<'a> {
-    fn new(mdb: &'a mut MdbSQL, lexer: Lexer) -> Parser<'a> {
-        let mut p = Parser {
-            lexer,
-            mdb,
-            tok: 0,
-            lval: YYSTYPE::default(),
-            error: false,
-        };
-        p.advance();
-        p
+impl Parser<'_> {
+    fn take(&mut self) -> Vec<u8> {
+        let old = std::mem::take(&mut self.value);
+        self.tok = self.lexer.yylex(&mut self.value);
+        old.name
     }
-
-    /// Pull the next token into the lookahead.
-    fn advance(&mut self) {
-        let mut lval = YYSTYPE::default();
-        self.tok = self.lexer.yylex(&mut lval);
-        self.lval = lval;
-    }
-
-    /// Report a parse error: this mirrors the bison `error` production, which
-    /// runs `mdb_sql_reset` and makes yyparse return non-zero.
-    fn fail(&mut self) {
-        if !self.error {
-            self.error = true;
-            mdb_sql_reset(&mut *self.mdb);
+    fn eat(&mut self, tok: i32) -> bool {
+        if self.tok != tok {
+            return false;
         }
+        self.take();
+        true
     }
-
-    /// Consume a token of the given type, or fail.  Returns the semantic value
-    /// captured at the moment of consumption.
-    fn expect(&mut self, t: i32) -> YYSTYPE {
-        if self.tok == t {
-            let v = std::mem::take(&mut self.lval);
-            self.advance();
-            v
+    fn expect(&mut self, tok: i32) -> Parsed<Vec<u8>> {
+        if self.tok == tok {
+            Ok(self.take())
         } else {
-            self.fail();
-            YYSTYPE::default()
+            Err("syntax error".into())
         }
     }
-
-    /// `yyerror` equivalent for explicit semantic errors (TOP/LIMIT conflicts).
-    fn yyerror(&mut self, msg: &str) {
-        mdb_sql_set_error(&mut *self.mdb, msg);
-    }
-
-    /* -------------------------------------------------------------- */
-    /* Grammar productions                                            */
-    /* -------------------------------------------------------------- */
-
-    /// stmt: query | error
-    fn stmt(&mut self) {
-        self.query();
-        if self.error {
-            return;
-        }
-        // bison's start symbol consumes the whole input; anything left over is
-        // a syntax error.
-        if self.tok != YYEOF {
-            self.fail();
+    fn identifier(&mut self) -> Parsed<Vec<u8>> {
+        if matches!(self.tok, NAME | IDENT) {
+            Ok(self.take())
+        } else {
+            Err("Expected identifier".into())
         }
     }
-
-    /// query: the five top-level statement forms, dispatched by first token.
-    fn query(&mut self) {
-        match self.tok {
+    fn alias(&mut self) -> Parsed<Option<Vec<u8>>> {
+        if self.eat(AS) || matches!(self.tok, NAME | IDENT) {
+            self.identifier().map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+    fn column(&mut self, allow_star: bool) -> Parsed<ColumnRef> {
+        let first = self.identifier()?;
+        if !self.eat('.' as i32) {
+            return Ok((None, first));
+        }
+        let name = if allow_star && self.eat('*' as i32) {
+            b"*".to_vec()
+        } else {
+            self.identifier()?
+        };
+        Ok((Some(first), name))
+    }
+    fn table(&mut self) -> Parsed<()> {
+        let name = self.identifier()?;
+        let alias = self.alias()?;
+        self.sql.tables.push(MdbSQLTable { name, alias });
+        self.sql.num_tables = self.sql.tables.len() as u32;
+        Ok(())
+    }
+    fn select_list(&mut self) -> Parsed<()> {
+        if self.eat(COUNT) {
+            self.expect('*' as i32)?;
+            self.expect(CLOSING)?;
+            mdb_sql_sel_count(self.sql);
+        } else if self.eat('*' as i32) {
+            mdb_sql_all_columns(self.sql);
+        } else {
+            loop {
+                let (qualifier, name) = self.column(true)?;
+                let alias = if name == b"*" { None } else { self.alias()? };
+                add_column(self.sql, qualifier, name, alias);
+                if !self.eat(',' as i32) {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+    fn order(&mut self) -> Parsed<()> {
+        self.expect(BY)?;
+        loop {
+            let (qualifier, name) = self.column(false)?;
+            let descending = if self.tok == NAME {
+                let dir = self.take();
+                if dir.eq_ignore_ascii_case(b"desc") {
+                    true
+                } else if dir.eq_ignore_ascii_case(b"asc") {
+                    false
+                } else {
+                    return Err(format!(
+                        "Expected ASC or DESC after {} in ORDER BY, not {}",
+                        String::from_utf8_lossy(&name),
+                        String::from_utf8_lossy(&dir)
+                    ));
+                }
+            } else {
+                false
+            };
+            self.sql.order_by.push(OrderColumn {
+                qualifier,
+                name,
+                descending,
+            });
+            if !self.eat(',' as i32) {
+                return Ok(());
+            }
+        }
+    }
+    fn query(&mut self) -> Parsed<()> {
+        let command = self.tok;
+        self.take();
+        let mut path = Vec::new();
+        match command {
             SELECT => {
-                self.advance();
-                self.top_clause();
-                if self.error {
-                    return;
+                if self.eat(TOP) {
+                    let n = self.expect(NUMBER)?;
+                    let percent = i32::from(self.eat(PERCENT));
+                    if mdb_sql_add_limit_bytes(self.sql, &n, percent) != 0 {
+                        return Err(if percent != 0 {
+                            "Percent values must be between 0 and 100"
+                        } else {
+                            "Invalid TOP value"
+                        }
+                        .into());
+                    }
                 }
-                self.column_list();
-                if self.error {
-                    return;
+                self.select_list()?;
+                self.expect(FROM)?;
+                self.table()?;
+                if self.eat(WHERE) {
+                    self.expression(0, OR)?;
                 }
-                self.expect(FROM);
-                if self.error {
-                    return;
+                if self.eat(ORDER) {
+                    self.order()?;
                 }
-                self.table();
-                if self.error {
-                    return;
+                if self.eat(LIMIT) {
+                    let n = self.expect(NUMBER)?;
+                    if self.sql.limit != -1 {
+                        return Err("Can not have TOP and LIMIT clauses".into());
+                    }
+                    if mdb_sql_add_limit_bytes(self.sql, &n, 0) != 0 {
+                        return Err("Invalid LIMIT value".into());
+                    }
                 }
-                self.where_clause();
-                if self.error {
-                    return;
-                }
-                self.limit_clause();
-                if self.error {
-                    return;
-                }
-                mdb_sql_select(&mut *self.mdb);
             }
             CONNECT => {
-                self.advance();
-                self.expect(TO);
-                if self.error {
-                    return;
-                }
-                let db = self.database();
-                if self.error {
-                    return;
-                }
-                mdb_sql_open(&mut *self.mdb, &db);
+                self.expect(TO)?;
+                path = if self.tok == PATH {
+                    self.take()
+                } else {
+                    self.identifier()?
+                };
             }
-            DISCONNECT => {
-                self.advance();
-                mdb_sql_close(&mut *self.mdb);
-            }
+            DISCONNECT => {}
             DESCRIBE => {
-                self.advance();
-                self.expect(TABLE);
-                if self.error {
-                    return;
-                }
-                self.table();
-                if self.error {
-                    return;
-                }
-                mdb_sql_describe_table(&mut *self.mdb);
+                self.expect(TABLE)?;
+                self.table()?;
             }
             LIST => {
-                self.advance();
-                self.expect(TABLES);
-                if self.error {
-                    return;
-                }
-                mdb_sql_listtables(&mut *self.mdb);
+                self.expect(TABLES)?;
             }
-            _ => {
-                self.fail();
+            _ => return Err("syntax error".into()),
+        }
+        if self.tok != YYEOF {
+            return Err("syntax error".into());
+        }
+        match command {
+            SELECT => mdb_sql_select(self.sql),
+            CONNECT => {
+                mdb_sql_open(self.sql, &path);
+            }
+            DISCONNECT => mdb_sql_close(self.sql),
+            DESCRIBE => mdb_sql_describe_table(self.sql),
+            LIST => mdb_sql_listtables(self.sql),
+            _ => return Err("syntax error".into()),
+        }
+        Ok(())
+    }
+
+    // Merge adjacent equal-size subtrees while reading a chain. IN lists and
+    // flat runs of AND/OR then require only logarithmic depth to test and drop.
+    fn merge(&mut self, op: i32, n: usize) {
+        for _ in 0..n {
+            if op == AND {
+                mdb_sql_add_and(self.sql);
+            } else {
+                mdb_sql_add_or(self.sql);
             }
         }
     }
-
-    /// top_clause: /empty/ | TOP NUMBER | TOP NUMBER PERCENT
-    fn top_clause(&mut self) {
-        if self.tok != TOP {
-            return;
+    fn expression(&mut self, depth: usize, op: i32) -> Parsed<()> {
+        if depth >= MAX_NESTING {
+            return Err("SQL expression is too deeply nested".into());
         }
-        self.advance();
-        let num = self.expect(NUMBER);
-        if self.error {
-            return;
-        }
-        if self.tok == PERCENT {
-            self.advance();
-            if mdb_sql_add_limit_bytes(&mut *self.mdb, &num.name, 1) != 0 {
-                self.yyerror("Percent values must be between 0 and 100");
-            }
-        } else {
-            mdb_sql_add_limit_bytes(&mut *self.mdb, &num.name, 0);
-        }
-    }
-
-    /// where_clause: /empty/ | WHERE sarg_list
-    fn where_clause(&mut self) {
-        if self.tok != WHERE {
-            return;
-        }
-        self.advance();
-        self.sarg_list(0);
-    }
-
-    /// limit_clause: /empty/ | LIMIT NUMBER
-    fn limit_clause(&mut self) {
-        if self.tok != LIMIT {
-            return;
-        }
-        self.advance();
-        let num = self.expect(NUMBER);
-        if self.error {
-            return;
-        }
-        if mdb_sql_get_limit(&*self.mdb) != -1 {
-            self.yyerror("Can not have TOP and LIMIT clauses");
-        } else {
-            mdb_sql_add_limit_bytes(&mut *self.mdb, &num.name, 0);
-        }
-    }
-
-    /// sarg_list with operator precedence (bison: `%left OR`, `%left AND`,
-    /// `%right NOT`, and parenthesised `OPENING sarg_list CLOSING`).
-    ///
-    /// `min_bp` is the minimum binding power this call will accept, used for
-    /// precedence climbing.  Binding powers: OR=1, AND=2.  NOT is a prefix
-    /// operator that is higher than AND/OR (right associative).
-    ///
-    /// The semantic actions (`mdb_sql_add_or/and/not`) run after both operands
-    /// are parsed, matching the bottom-up tree construction in the C builders.
-    fn sarg_list(&mut self, min_bp: i32) {
-        // --- prefix / primary ---
-        self.sarg_prefix();
-        if self.error {
-            return;
-        }
-
-        // --- infix OR / AND with precedence climbing ---
+        let mut n = 0usize;
         loop {
-            let (lbp, is_and) = match self.tok {
-                OR => (1, false),
-                AND => (2, true),
-                _ => break,
-            };
-            if lbp < min_bp {
+            if op == OR {
+                self.expression(depth, AND)?;
+            } else if self.eat(NOT) {
+                let mut neg = true;
+                while self.eat(NOT) {
+                    neg = !neg;
+                }
+                self.primary(depth)?;
+                if neg {
+                    mdb_sql_add_not(self.sql);
+                }
+            } else {
+                self.primary(depth)?;
+            }
+            n += 1;
+            self.merge(op, n.trailing_zeros() as usize);
+            if !self.eat(op) {
                 break;
             }
-            self.advance();
-            // left-associative: parse the right side with strictly higher bp
-            self.sarg_list(lbp + 1);
-            if self.error {
-                return;
+        }
+        self.merge(op, n.count_ones() as usize - 1);
+        Ok(())
+    }
+    fn primary(&mut self, depth: usize) -> Parsed<()> {
+        if self.eat(OPENING) {
+            self.expression(depth + 1, OR)?;
+            self.expect(CLOSING)?;
+            return Ok(());
+        }
+        if matches!(self.tok, NAME | IDENT) {
+            let (qualifier, name) = self.column(false)?;
+            check_qualifier(self.sql, qualifier.as_deref())?;
+            if self.eat(IS) {
+                let op = if self.eat(NOT) {
+                    MDB_NOTNULL
+                } else {
+                    MDB_ISNULL
+                };
+                self.expect(NUL)?;
+                add_predicate(self.sql, &name, op, MdbValue::Null)?;
+                return Ok(());
             }
-            if is_and {
-                mdb_sql_add_and(&mut *self.mdb);
+            let neg = self.eat(NOT);
+            if self.eat(IN) {
+                self.expect(OPENING)?;
+                let mut n = 0usize;
+                loop {
+                    let value = self.constant(0)?;
+                    add_predicate(self.sql, &name, MDB_EQUAL, value)?;
+                    n += 1;
+                    self.merge(OR, n.trailing_zeros() as usize);
+                    if !self.eat(',' as i32) {
+                        break;
+                    }
+                }
+                self.expect(CLOSING)?;
+                self.merge(OR, n.count_ones() as usize - 1);
+            } else if self.eat(BETWEEN) {
+                let low = self.constant(0)?;
+                self.expect(AND)?;
+                let high = self.constant(0)?;
+                add_predicate(self.sql, &name, MDB_GTEQ, low)?;
+                add_predicate(self.sql, &name, MDB_LTEQ, high)?;
+                mdb_sql_add_and(self.sql);
             } else {
-                mdb_sql_add_or(&mut *self.mdb);
-            }
-        }
-    }
-
-    /// Handles the prefix `NOT`, parenthesised groups, and a bare `sarg`.
-    fn sarg_prefix(&mut self) {
-        match self.tok {
-            NOT => {
-                self.advance();
-                // NOT is %right and binds tighter than AND/OR; parse a full
-                // sarg_list at NOT's level (3) so `NOT a AND b` => (NOT a) AND b.
-                self.sarg_list(3);
-                if self.error {
-                    return;
+                if neg {
+                    return Err("Expected IN or BETWEEN".into());
                 }
-                mdb_sql_add_not(&mut *self.mdb);
+                let op = self.operator()?;
+                let value = self.constant(0)?;
+                add_predicate(self.sql, &name, op, value)?;
             }
-            OPENING => {
-                self.advance();
-                self.sarg_list(0);
-                if self.error {
-                    return;
-                }
-                self.expect(CLOSING);
+            if neg {
+                mdb_sql_add_not(self.sql);
             }
-            _ => {
-                self.sarg();
-            }
-        }
-    }
-
-    /// sarg: the four comparison forms.
-    ///   identifier operator constant
-    /// | constant operator identifier
-    /// | constant operator constant
-    /// | identifier nulloperator
-    fn sarg(&mut self) {
-        if self.tok == NAME || self.tok == IDENT {
-            // identifier ...
-            let id = std::mem::take(&mut self.lval);
-            self.advance();
-
-            // nulloperator?  IS NUL | IS NOT NUL
-            if self.tok == IS {
-                let op = self.nulloperator();
-                if self.error {
-                    return;
-                }
-                mdb_sql_add_sarg_bytes(&mut *self.mdb, &id.name, op, None);
-                return;
-            }
-
-            // identifier operator constant
-            let op = self.operator();
-            if self.error {
-                return;
-            }
-            let cst = self.constant();
-            if self.error {
-                return;
-            }
-            mdb_sql_add_sarg_bytes(&mut *self.mdb, &id.name, op, Some(&cst));
-        } else if is_constant_start(self.tok) {
-            // constant operator (identifier | constant)
-            let c1 = self.constant();
-            if self.error {
-                return;
-            }
-            let mut op = self.operator();
-            if self.error {
-                return;
-            }
-            if self.tok == NAME || self.tok == IDENT {
-                // constant operator identifier  -> reverse the operator
-                let id = std::mem::take(&mut self.lval);
-                self.advance();
-                op = match op {
+        } else {
+            let left = self.constant(0)?;
+            let op = self.operator()?;
+            if matches!(self.tok, NAME | IDENT) {
+                let (qualifier, name) = self.column(false)?;
+                check_qualifier(self.sql, qualifier.as_deref())?;
+                let reversed = match op {
                     MDB_GT => MDB_LT,
                     MDB_LT => MDB_GT,
                     MDB_GTEQ => MDB_LTEQ,
                     MDB_LTEQ => MDB_GTEQ,
-                    other => other,
+                    MDB_LIKE | MDB_ILIKE => {
+                        return Err("The pattern of LIKE must be on its right".into())
+                    }
+                    _ => op,
                 };
-                mdb_sql_add_sarg_bytes(&mut *self.mdb, &id.name, op, Some(&c1));
+                add_predicate(self.sql, &name, reversed, left)?;
             } else {
-                // constant operator constant
-                let c2 = self.constant();
-                if self.error {
-                    return;
-                }
-                mdb_sql_eval_expr_bytes(&mut *self.mdb, &c1, op, &c2);
+                let right = self.constant(0)?;
+                eval_literals(self.sql, left, op, right)?;
             }
-        } else {
-            self.fail();
         }
+        Ok(())
     }
-
-    /// operator: EQ|GT|LT|LTEQ|GTEQ|NEQ|LIKE|ILIKE  -> MDB_* code
-    fn operator(&mut self) -> i32 {
-        let r = match self.tok {
+    fn operator(&mut self) -> Parsed<i32> {
+        let op = match self.tok {
             EQ => MDB_EQUAL,
             GT => MDB_GT,
             LT => MDB_LT,
@@ -377,157 +313,49 @@ impl<'a> Parser<'a> {
             NEQ => MDB_NEQ,
             LIKE => MDB_LIKE,
             ILIKE => MDB_ILIKE,
-            _ => {
-                self.fail();
-                return 0;
-            }
+            _ => return Err("Expected comparison operator".into()),
         };
-        self.advance();
-        r
+        self.take();
+        Ok(op)
     }
-
-    /// nulloperator: IS NUL -> MDB_ISNULL | IS NOT NUL -> MDB_NOTNULL
-    fn nulloperator(&mut self) -> i32 {
-        self.expect(IS);
-        if self.error {
-            return 0;
+    fn constant(&mut self, depth: usize) -> Parsed<MdbValue> {
+        if depth >= MAX_NESTING {
+            return Err("SQL expression is too deeply nested".into());
         }
-        if self.tok == NOT {
-            self.advance();
-            self.expect(NUL);
-            MDB_NOTNULL
-        } else {
-            self.expect(NUL);
-            MDB_ISNULL
-        }
-    }
-
-    /// constant: STRPTIME constant ',' constant CLOSING | NUMBER | STRING
-    /// Returns owned token bytes.
-    fn constant(&mut self) -> Vec<u8> {
         match self.tok {
+            NUMBER | STRING => Ok(literal(&self.take())),
+            DATE_LITERAL => date_literal(&self.take()),
             STRPTIME => {
-                self.advance();
-                let c1 = self.constant();
-                if self.error {
-                    return Vec::new();
-                }
-                self.expect(b',' as i32);
-                if self.error {
-                    return Vec::new();
-                }
-                let c2 = self.constant();
-                if self.error {
-                    return Vec::new();
-                }
-                self.expect(CLOSING);
-                if self.error {
-                    return Vec::new();
-                }
-                mdb_sql_strptime_bytes(&mut *self.mdb, &c1, &c2).unwrap_or_default()
+                self.take();
+                let data = self.constant(depth + 1)?;
+                self.expect(',' as i32)?;
+                let format = self.constant(depth + 1)?;
+                self.expect(CLOSING)?;
+                parse_strptime(data, format)
             }
-            NUMBER => {
-                let v = std::mem::take(&mut self.lval);
-                self.advance();
-                v.name
+            63 => {
+                self.take();
+                next_param(self.sql)
             }
-            STRING => {
-                let v = std::mem::take(&mut self.lval);
-                self.advance();
-                v.name
-            }
-            _ => {
-                self.fail();
-                Vec::new()
-            }
-        }
-    }
-
-    /// database: PATH | NAME | IDENT
-    fn database(&mut self) -> Vec<u8> {
-        if self.tok == PATH || self.tok == NAME || self.tok == IDENT {
-            let v = std::mem::take(&mut self.lval);
-            self.advance();
-            v.name
-        } else {
-            self.fail();
-            Vec::new()
-        }
-    }
-
-    /// table: identifier
-    fn table(&mut self) {
-        if self.tok == NAME || self.tok == IDENT {
-            let v = std::mem::take(&mut self.lval);
-            self.advance();
-            mdb_sql_add_table_bytes(&mut *self.mdb, &v.name);
-        } else {
-            self.fail();
-        }
-    }
-
-    /// column_list:
-    ///     COUNT '*' CLOSING | '*' | column | column ',' column_list
-    fn column_list(&mut self) {
-        if self.tok == COUNT {
-            self.advance();
-            self.expect(b'*' as i32);
-            if self.error {
-                return;
-            }
-            self.expect(CLOSING);
-            if self.error {
-                return;
-            }
-            mdb_sql_sel_count(&mut *self.mdb);
-            return;
-        }
-        if self.tok == b'*' as i32 {
-            self.advance();
-            mdb_sql_all_columns(&mut *self.mdb);
-            return;
-        }
-        // column (',' column)*
-        loop {
-            self.column();
-            if self.error {
-                return;
-            }
-            if self.tok == b',' as i32 {
-                self.advance();
-                continue;
-            }
-            break;
-        }
-    }
-
-    /// column: identifier
-    fn column(&mut self) {
-        if self.tok == NAME || self.tok == IDENT {
-            let v = std::mem::take(&mut self.lval);
-            self.advance();
-            mdb_sql_add_column_bytes(&mut *self.mdb, &v.name);
-        } else {
-            self.fail();
+            _ => Err("syntax error".into()),
         }
     }
 }
 
-/// True if `tok` can begin a `constant` production.
-fn is_constant_start(tok: i32) -> bool {
-    tok == NUMBER || tok == STRING || tok == STRPTIME
-}
-
-/// `int yyparse(struct sql_context*)`.
-///
-/// Entry point that drives the recursive-descent parser.  Returns 0 on
-/// success and 1 on a parse error, matching bison's convention.
-pub fn yyparse(mdb: &mut MdbSQL, lexer: Lexer) -> i32 {
-    let mut parser = Parser::new(mdb, lexer);
-    parser.stmt();
-    if parser.error {
-        1
-    } else {
-        0
+/// Parse and execute a statement. Errors retain the first useful diagnostic.
+pub fn yyparse(sql: &mut MdbSQL, lexer: Lexer) -> i32 {
+    sql.num_params = 0;
+    let mut parser = Parser {
+        sql,
+        lexer,
+        tok: YYEOF,
+        value: YYSTYPE::default(),
+    };
+    parser.take();
+    if let Err(message) = parser.query() {
+        mdb_sql_reset(sql);
+        mdb_sql_set_error(sql, &message);
+        return 1;
     }
+    0
 }

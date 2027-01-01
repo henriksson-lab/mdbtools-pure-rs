@@ -82,8 +82,8 @@ fn test_objtype_strings() {
 #[test]
 fn test_read_catalog_any_vs_tables() {
     unsafe {
-        let mut mdb_box = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed");
+        let mut mdb_box =
+            mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed");
         let mdb: *mut MdbHandle = &mut *mdb_box;
 
         // --- MDB_ANY: all objects ---
@@ -92,7 +92,7 @@ fn test_read_catalog_any_vs_tables() {
             "mdb_read_catalog(MDB_ANY) returned NULL"
         );
         let catalog = &(*mdb).catalog;
-        let any_len = (&(*mdb).catalog).len();
+        let any_len = (*mdb).catalog.len();
         assert!(any_len > 0, "MDB_ANY catalog is empty");
         assert_eq!(
             (*mdb).num_catalog as usize,
@@ -102,14 +102,13 @@ fn test_read_catalog_any_vs_tables() {
 
         let mut counts: BTreeMap<c_int, usize> = BTreeMap::new();
         let mut any_names_by_type: BTreeMap<c_int, Vec<String>> = BTreeMap::new();
-        for i in 0..any_len {
-            let entry = &catalog[i] as *const MdbCatalogEntry as *mut MdbCatalogEntry;
-            let ot = (*entry).object_type;
+        for entry in catalog {
+            let ot = entry.object_type;
             *counts.entry(ot).or_insert(0) += 1;
             any_names_by_type
                 .entry(ot)
                 .or_default()
-                .push((*entry).name_str().into_owned());
+                .push(entry.name_str().into_owned());
         }
 
         eprintln!("=== MDB_ANY catalog: {any_len} entries ===");
@@ -152,16 +151,14 @@ fn test_read_catalog_any_vs_tables() {
             "mdb_read_catalog(MDB_TABLE) returned NULL"
         );
         let tcatalog = &(*mdb).catalog;
-        let tlen = (&(*mdb).catalog).len();
+        let tlen = (*mdb).catalog.len();
         let mut table_names = Vec::new();
-        for i in 0..tlen {
-            let entry = &tcatalog[i] as *const MdbCatalogEntry as *mut MdbCatalogEntry;
+        for entry in tcatalog {
             assert_eq!(
-                (*entry).object_type,
-                MDB_TABLE,
+                entry.object_type, MDB_TABLE,
                 "MDB_TABLE catalog contained a non-table object_type"
             );
-            table_names.push((*entry).name_str().into_owned());
+            table_names.push(entry.name_str().into_owned());
         }
         eprintln!("=== MDB_TABLE catalog: {tlen} entries ===");
 
@@ -202,8 +199,8 @@ fn test_read_catalog_any_vs_tables() {
 #[test]
 fn test_get_catalogentry_by_name() {
     unsafe {
-        let mut mdb_box = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed");
+        let mut mdb_box =
+            mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed");
         let mdb: *mut MdbHandle = &mut *mdb_box;
         // Populate with tables only. mdb_get_catalogentry_by_name returns the
         // first by-name match regardless of type (matching the C), and Northwind
@@ -213,7 +210,8 @@ fn test_get_catalogentry_by_name() {
         assert!(mdb_read_catalog(&mut *(mdb), MDB_TABLE));
 
         let cust = CString::new("Customers").unwrap();
-        let idx = mdb_get_catalogentry_by_name(&mut *(mdb), cust.as_bytes()).expect("Customers not found by name");
+        let idx = mdb_get_catalogentry_by_name(&mut *(mdb), cust.as_bytes())
+            .expect("Customers not found by name");
         let entry = mdb_catalog_entry(&(*mdb).catalog, idx);
         assert_eq!(
             (*entry).name_str(),
@@ -229,7 +227,10 @@ fn test_get_catalogentry_by_name() {
         // case-insensitive lookup (g_ascii_strcasecmp).
         let lower = CString::new("customers").unwrap();
         let entry_lc = mdb_get_catalogentry_by_name(&mut *(mdb), lower.as_bytes());
-        let entry_lc = mdb_catalog_entry(&(*mdb).catalog, entry_lc.expect("case-insensitive lookup failed"));
+        let entry_lc = mdb_catalog_entry(
+            &(*mdb).catalog,
+            entry_lc.expect("case-insensitive lookup failed"),
+        );
         assert_eq!(
             entry_lc, entry,
             "case-insensitive lookup returned a different entry"
@@ -283,7 +284,7 @@ fn test_fuzz_no_crash() {
 
         // (c) all-zero buffers of various sizes
         assert_eq!(run_fuzz("zeros-4096", &vec![0u8; 4096]), 0);
-        assert_eq!(run_fuzz("zeros-16", &vec![0u8; 16]), 0);
+        assert_eq!(run_fuzz("zeros-16", &[0u8; 16]), 0);
 
         // (d) garbage / pseudo-random bytes (deterministic LCG, no rand dep)
         let mut state: u32 = 0x1234_5678;

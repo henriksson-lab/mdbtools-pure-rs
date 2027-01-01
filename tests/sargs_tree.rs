@@ -20,9 +20,7 @@ use mdbtools::libmdb::fakeglib::*;
 use mdbtools::mdbtools::*;
 
 use mdbtools::libmdb::catalog::mdb_read_catalog;
-use mdbtools::libmdb::data::{
-    mdb_bind_column, mdb_col_bound_ptr, mdb_fetch_row, mdb_rewind_table,
-};
+use mdbtools::libmdb::data::{mdb_bind_column, mdb_col_bound_ptr, mdb_fetch_row, mdb_rewind_table};
 use mdbtools::libmdb::file::{mdb_close, mdb_open};
 use mdbtools::libmdb::iconv::mdb_ascii2unicode;
 use mdbtools::libmdb::sargs::{
@@ -61,8 +59,7 @@ unsafe fn find_col(table: &MdbTableDef, name: &str) -> *mut MdbColumn {
 /// Index of a column (given its pointer) within `table.columns`, for the
 /// `MdbSargNode.col` field (now an `Option<usize>` rather than a `*mut`).
 unsafe fn col_idx(table: &MdbTableDef, colptr: *mut MdbColumn) -> Option<usize> {
-    (0..table.num_cols as usize)
-        .find(|&i| table.columns[i].as_ref() as *const MdbColumn == colptr as *const MdbColumn)
+    (0..table.num_cols as usize).find(|&i| std::ptr::eq(table.columns[i].as_ref(), colptr))
 }
 
 // ---------------------------------------------------------------------------
@@ -70,10 +67,11 @@ unsafe fn col_idx(table: &MdbTableDef, colptr: *mut MdbColumn) -> Option<usize> 
 // ---------------------------------------------------------------------------
 
 unsafe fn mk_str(op: c_int, val: &str) -> MdbSargNode {
-    let mut node: MdbSargNode = MdbSargNode::default();
-    node.op = op;
-    node.value = MdbValue::Text(val.as_bytes().to_vec());
-    node
+    MdbSargNode {
+        op,
+        value: MdbValue::Text(val.as_bytes().to_vec()),
+        ..Default::default()
+    }
 }
 
 unsafe fn s_test(node: &mut MdbSargNode, field: &str) -> c_int {
@@ -130,55 +128,54 @@ fn test_string_leaf_all_ops() {
 }
 
 unsafe fn mk_int(op: c_int, val: c_int) -> MdbSargNode {
-    let mut node: MdbSargNode = MdbSargNode::default();
-    node.op = op;
-    node.value = MdbValue::Int(val);
-    node
+    MdbSargNode {
+        op,
+        value: MdbValue::Int(val),
+        ..Default::default()
+    }
 }
 
 #[test]
 fn test_int_leaf_all_ops() {
     unsafe {
         let mut n = mk_int(MDB_EQUAL, 10);
-        assert_eq!(mdb_test_int(&mut n, 10), 1);
-        assert_eq!(mdb_test_int(&mut n, 11), 0);
+        assert_eq!(mdb_test_int(&n, 10), 1);
+        assert_eq!(mdb_test_int(&n, 11), 0);
 
         let mut n = mk_int(MDB_NEQ, 10);
-        assert_eq!(mdb_test_int(&mut n, 11), 1);
-        assert_eq!(mdb_test_int(&mut n, 10), 0);
+        assert_eq!(mdb_test_int(&n, 11), 1);
+        assert_eq!(mdb_test_int(&n, 10), 0);
 
         // GT: value < field => field > value
         let mut n = mk_int(MDB_GT, 10);
-        assert_eq!(mdb_test_int(&mut n, 20), 1, "20 > 10");
-        assert_eq!(mdb_test_int(&mut n, 5), 0, "5 !> 10");
-        assert_eq!(mdb_test_int(&mut n, 10), 0, "10 !> 10");
+        assert_eq!(mdb_test_int(&n, 20), 1, "20 > 10");
+        assert_eq!(mdb_test_int(&n, 5), 0, "5 !> 10");
+        assert_eq!(mdb_test_int(&n, 10), 0, "10 !> 10");
 
         // LT: value > field => field < value
         let mut n = mk_int(MDB_LT, 10);
-        assert_eq!(mdb_test_int(&mut n, 5), 1, "5 < 10");
-        assert_eq!(mdb_test_int(&mut n, 20), 0, "20 !< 10");
-        assert_eq!(mdb_test_int(&mut n, 10), 0, "10 !< 10");
+        assert_eq!(mdb_test_int(&n, 5), 1, "5 < 10");
+        assert_eq!(mdb_test_int(&n, 20), 0, "20 !< 10");
+        assert_eq!(mdb_test_int(&n, 10), 0, "10 !< 10");
 
         let mut n = mk_int(MDB_GTEQ, 10);
-        assert_eq!(mdb_test_int(&mut n, 10), 1, "10 >= 10");
-        assert_eq!(mdb_test_int(&mut n, 11), 1, "11 >= 10");
-        assert_eq!(mdb_test_int(&mut n, 9), 0, "9 !>= 10");
+        assert_eq!(mdb_test_int(&n, 10), 1, "10 >= 10");
+        assert_eq!(mdb_test_int(&n, 11), 1, "11 >= 10");
+        assert_eq!(mdb_test_int(&n, 9), 0, "9 !>= 10");
 
         let mut n = mk_int(MDB_LTEQ, 10);
-        assert_eq!(mdb_test_int(&mut n, 10), 1, "10 <= 10");
-        assert_eq!(mdb_test_int(&mut n, 9), 1, "9 <= 10");
-        assert_eq!(mdb_test_int(&mut n, 11), 0, "11 !<= 10");
+        assert_eq!(mdb_test_int(&n, 10), 1, "10 <= 10");
+        assert_eq!(mdb_test_int(&n, 9), 1, "9 <= 10");
+        assert_eq!(mdb_test_int(&n, 11), 0, "11 !<= 10");
 
         // val_type DOUBLE path: node.value.d is truncated to i32 for compare
-        let mut nd: MdbSargNode = MdbSargNode::default();
-        nd.op = MDB_EQUAL;
-        nd.value = MdbValue::Double(42.0);
-        assert_eq!(
-            mdb_test_int(&mut nd, 42),
-            1,
-            "double-typed 42.0 equals int 42"
-        );
-        assert_eq!(mdb_test_int(&mut nd, 43), 0);
+        let nd = MdbSargNode {
+            op: MDB_EQUAL,
+            value: MdbValue::Double(42.0),
+            ..Default::default()
+        };
+        assert_eq!(mdb_test_int(&nd, 42), 1, "double-typed 42.0 equals int 42");
+        assert_eq!(mdb_test_int(&nd, 43), 0);
     }
 }
 
@@ -237,26 +234,27 @@ impl TextField {
 
     /// Build an MdbField for `col` pointing at our encoded bytes.
     unsafe fn field(&mut self, col: *mut MdbColumn) -> MdbField {
-        let mut f: MdbField = MdbField::default();
-        f.value = MdbValue::Text(self.bytes.clone());
-        f.siz = self.bytes.len() as c_int;
-        f.colnum = (*col).col_num;
-        f.is_null = 0;
-        f.is_fixed = 0;
-        f
+        MdbField {
+            value: MdbValue::Text(self.bytes.clone()),
+            siz: self.bytes.len() as c_int,
+            colnum: (*col).col_num,
+            is_null: 0,
+            is_fixed: 0,
+            ..Default::default()
+        }
     }
 }
 
 #[test]
 fn test_sargs_and_or_not_trees() {
     unsafe {
-        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed");
-        let _ = mdb_read_catalog(&mut *mdb, MDB_TABLE);
+        let mut mdb =
+            mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed");
+        let _ = mdb_read_catalog(&mut mdb, MDB_TABLE);
         let tname = CString::new("Customers").unwrap();
-        let mut table = mdb_read_table_by_name(&mut *mdb, tname.to_bytes(), MDB_TABLE)
-            .expect("table not found");
-        let _ = mdb_read_columns(&mut *mdb, &mut *table);
+        let mut table =
+            mdb_read_table_by_name(&mut mdb, tname.to_bytes(), MDB_TABLE).expect("table not found");
+        let _ = mdb_read_columns(&mut mdb, &mut table);
 
         let country = find_col(&table, "Country");
         let city = find_col(&table, "City");
@@ -288,11 +286,13 @@ fn test_sargs_and_or_not_trees() {
         };
 
         // --- AND tree: Country='Germany' AND City='Berlin' ---
-        let mut and_node: MdbSargNode = MdbSargNode::default();
-        and_node.op = MDB_AND;
-        and_node.left = Some(mk_leaf(MDB_EQUAL, "Germany", country));
-        and_node.right = Some(mk_leaf(MDB_EQUAL, "Berlin", city));
-        (*table).sarg_tree = Some(Box::new(and_node));
+        let and_node = MdbSargNode {
+            op: MDB_AND,
+            left: Some(mk_leaf(MDB_EQUAL, "Germany", country)),
+            right: Some(mk_leaf(MDB_EQUAL, "Berlin", city)),
+            ..Default::default()
+        };
+        table.sarg_tree = Some(Box::new(and_node));
 
         assert_eq!(eval("Germany", "Berlin"), 1, "AND: both match");
         assert_eq!(eval("Germany", "Munich"), 0, "AND: only left");
@@ -300,11 +300,13 @@ fn test_sargs_and_or_not_trees() {
         assert_eq!(eval("France", "Paris"), 0, "AND: neither");
 
         // --- OR tree: Country='Germany' OR City='Berlin' ---
-        let mut or_node: MdbSargNode = MdbSargNode::default();
-        or_node.op = MDB_OR;
-        or_node.left = Some(mk_leaf(MDB_EQUAL, "Germany", country));
-        or_node.right = Some(mk_leaf(MDB_EQUAL, "Berlin", city));
-        (*table).sarg_tree = Some(Box::new(or_node));
+        let or_node = MdbSargNode {
+            op: MDB_OR,
+            left: Some(mk_leaf(MDB_EQUAL, "Germany", country)),
+            right: Some(mk_leaf(MDB_EQUAL, "Berlin", city)),
+            ..Default::default()
+        };
+        table.sarg_tree = Some(Box::new(or_node));
 
         assert_eq!(eval("Germany", "Berlin"), 1, "OR: both");
         assert_eq!(eval("Germany", "Munich"), 1, "OR: left only");
@@ -312,20 +314,22 @@ fn test_sargs_and_or_not_trees() {
         assert_eq!(eval("France", "Paris"), 0, "OR: neither");
 
         // --- NOT tree: NOT (Country='Germany') ---
-        let mut not_node: MdbSargNode = MdbSargNode::default();
-        not_node.op = MDB_NOT;
-        not_node.left = Some(mk_leaf(MDB_EQUAL, "Germany", country));
-        (*table).sarg_tree = Some(Box::new(not_node));
+        let not_node = MdbSargNode {
+            op: MDB_NOT,
+            left: Some(mk_leaf(MDB_EQUAL, "Germany", country)),
+            ..Default::default()
+        };
+        table.sarg_tree = Some(Box::new(not_node));
 
         assert_eq!(eval("Germany", "x"), 0, "NOT inverts a match");
         assert_eq!(eval("France", "x"), 1, "NOT inverts a non-match");
 
         // --- null sarg_tree => always pass ---
-        (*table).sarg_tree = None;
-        let mut tf = TextField::new(&mut *mdb, "anything");
+        table.sarg_tree = None;
+        let mut tf = TextField::new(&mut mdb, "anything");
         let mut fields = [tf.field(country)];
         assert_eq!(
-            mdb_test_sargs(&mut *mdb, &mut *table, &mut fields),
+            mdb_test_sargs(&mut mdb, &mut table, &mut fields),
             1,
             "no sarg tree => row always passes"
         );
@@ -343,14 +347,14 @@ fn test_end_to_end_and_filter() {
     unsafe {
         // Build the tree wired to a freshly opened table (its columns must be the
         // ones the fetch sees), then fetch through that same table inline.
-        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed");
-        let _ = mdb_read_catalog(&mut *mdb, MDB_TABLE);
+        let mut mdb =
+            mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed");
+        let _ = mdb_read_catalog(&mut mdb, MDB_TABLE);
         let tname = CString::new("Customers").unwrap();
-        let mut table = mdb_read_table_by_name(&mut *mdb, tname.to_bytes(), MDB_TABLE)
-            .expect("table not found");
-        let _ = mdb_read_columns(&mut *mdb, &mut *table);
-        let ncols = (*table).num_cols as usize;
+        let mut table =
+            mdb_read_table_by_name(&mut mdb, tname.to_bytes(), MDB_TABLE).expect("table not found");
+        let _ = mdb_read_columns(&mut mdb, &mut table);
+        let ncols = table.num_cols as usize;
 
         let country = find_col(&table, "Country");
         let city = find_col(&table, "City");
@@ -359,19 +363,21 @@ fn test_end_to_end_and_filter() {
         leaf_country.col = col_idx(&table, country);
         let mut leaf_city = mk_str(MDB_EQUAL, "Berlin");
         leaf_city.col = col_idx(&table, city);
-        let mut and_node: MdbSargNode = MdbSargNode::default();
-        and_node.op = MDB_AND;
-        and_node.left = Some(Box::new(leaf_country));
-        and_node.right = Some(Box::new(leaf_city));
+        let and_node = MdbSargNode {
+            op: MDB_AND,
+            left: Some(Box::new(leaf_country)),
+            right: Some(Box::new(leaf_city)),
+            ..Default::default()
+        };
 
-        (*table).sarg_tree = Some(Box::new(and_node));
-        mdb_rewind_table(&mut *table);
+        table.sarg_tree = Some(Box::new(and_node));
+        mdb_rewind_table(&mut table);
 
         let mut ci = usize::MAX;
         let mut ti = usize::MAX;
         for i in 0..ncols {
-            mdb_bind_column(&mut *table, (i + 1) as c_int, MDB_BIND_SIZE);
-            let col = mdb_column(&(*table).columns, i);
+            mdb_bind_column(&mut table, (i + 1) as c_int, MDB_BIND_SIZE);
+            let col = mdb_column(&table.columns, i);
             match (*col).name_str().as_ref() {
                 "Country" => ci = i,
                 "City" => ti = i,
@@ -381,9 +387,9 @@ fn test_end_to_end_and_filter() {
 
         let mut rows = 0;
         let mut guard = 0;
-        while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
-            let c = cstr(mdb_col_bound_ptr(&*mdb_column(&(*table).columns, ci)));
-            let t = cstr(mdb_col_bound_ptr(&*mdb_column(&(*table).columns, ti)));
+        while mdb_fetch_row(&mut mdb, &mut table) != 0 {
+            let c = cstr(mdb_col_bound_ptr(&*mdb_column(&table.columns, ci)));
+            let t = cstr(mdb_col_bound_ptr(&*mdb_column(&table.columns, ti)));
             assert_eq!(c, "Germany", "AND filter leaked non-German row: {c:?}");
             assert_eq!(t, "Berlin", "AND filter leaked non-Berlin row: {t:?}");
             rows += 1;
@@ -395,7 +401,7 @@ fn test_end_to_end_and_filter() {
         eprintln!("AND(Country=Germany, City=Berlin) matched {rows} rows");
         assert!(rows > 0, "expected at least one Berlin/Germany customer");
 
-        (*table).sarg_tree = None;
+        table.sarg_tree = None;
         mdb_close(mdb);
     }
 }
@@ -406,19 +412,19 @@ fn test_end_to_end_or_filter_is_union() {
         // Count Germany-only and France-only via two single-leaf trees, then the
         // OR tree, and assert |OR| == |Germany| + |France| (disjoint countries).
         let count_country = |want: &str| -> usize {
-            let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-                .expect("mdb_open failed");
-            let _ = mdb_read_catalog(&mut *mdb, MDB_TABLE);
+            let mut mdb =
+                mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed");
+            let _ = mdb_read_catalog(&mut mdb, MDB_TABLE);
             let tname = CString::new("Customers").unwrap();
-            let mut table = mdb_read_table_by_name(&mut *mdb, tname.to_bytes(), MDB_TABLE)
+            let mut table = mdb_read_table_by_name(&mut mdb, tname.to_bytes(), MDB_TABLE)
                 .expect("table not found");
-            let _ = mdb_read_columns(&mut *mdb, &mut *table);
+            let _ = mdb_read_columns(&mut mdb, &mut table);
             let country = find_col(&table, "Country");
             let mut leaf = mk_str(MDB_EQUAL, want);
             leaf.col = col_idx(&table, country);
-            (*table).sarg_tree = Some(Box::new(leaf));
-            let n = count_rows(&mut *mdb, &mut *table);
-            (*table).sarg_tree = None;
+            table.sarg_tree = Some(Box::new(leaf));
+            let n = count_rows(&mut mdb, &mut table);
+            table.sarg_tree = None;
             mdb_close(mdb);
             n
         };
@@ -428,31 +434,33 @@ fn test_end_to_end_or_filter_is_union() {
         assert!(germany > 0 && france > 0);
 
         // OR tree fetched against its own table.
-        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed");
-        let _ = mdb_read_catalog(&mut *mdb, MDB_TABLE);
+        let mut mdb =
+            mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed");
+        let _ = mdb_read_catalog(&mut mdb, MDB_TABLE);
         let tname = CString::new("Customers").unwrap();
-        let mut table = mdb_read_table_by_name(&mut *mdb, tname.to_bytes(), MDB_TABLE)
-            .expect("table not found");
-        let _ = mdb_read_columns(&mut *mdb, &mut *table);
-        let ncols = (*table).num_cols as usize;
+        let mut table =
+            mdb_read_table_by_name(&mut mdb, tname.to_bytes(), MDB_TABLE).expect("table not found");
+        let _ = mdb_read_columns(&mut mdb, &mut table);
+        let ncols = table.num_cols as usize;
         let country = find_col(&table, "Country");
 
         let mut leaf_g = mk_str(MDB_EQUAL, "Germany");
         leaf_g.col = col_idx(&table, country);
         let mut leaf_f = mk_str(MDB_EQUAL, "France");
         leaf_f.col = col_idx(&table, country);
-        let mut or_node: MdbSargNode = MdbSargNode::default();
-        or_node.op = MDB_OR;
-        or_node.left = Some(Box::new(leaf_g));
-        or_node.right = Some(Box::new(leaf_f));
-        (*table).sarg_tree = Some(Box::new(or_node));
-        mdb_rewind_table(&mut *table);
+        let or_node = MdbSargNode {
+            op: MDB_OR,
+            left: Some(Box::new(leaf_g)),
+            right: Some(Box::new(leaf_f)),
+            ..Default::default()
+        };
+        table.sarg_tree = Some(Box::new(or_node));
+        mdb_rewind_table(&mut table);
 
         let mut ci = usize::MAX;
         for i in 0..ncols {
-            mdb_bind_column(&mut *table, (i + 1) as c_int, MDB_BIND_SIZE);
-            let col = mdb_column(&(*table).columns, i);
+            mdb_bind_column(&mut table, (i + 1) as c_int, MDB_BIND_SIZE);
+            let col = mdb_column(&table.columns, i);
             if (*col).name_str() == "Country" {
                 ci = i;
             }
@@ -460,8 +468,8 @@ fn test_end_to_end_or_filter_is_union() {
 
         let mut or_count = 0;
         let mut guard = 0;
-        while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
-            let c = cstr(mdb_col_bound_ptr(&*mdb_column(&(*table).columns, ci)));
+        while mdb_fetch_row(&mut mdb, &mut table) != 0 {
+            let c = cstr(mdb_col_bound_ptr(&*mdb_column(&table.columns, ci)));
             assert!(
                 c == "Germany" || c == "France",
                 "OR filter leaked country {c:?}"
@@ -479,7 +487,7 @@ fn test_end_to_end_or_filter_is_union() {
             "OR result must be the union of the two disjoint country sets"
         );
 
-        (*table).sarg_tree = None;
+        table.sarg_tree = None;
         mdb_close(mdb);
     }
 }
@@ -519,14 +527,18 @@ fn test_walk_tree_visits_all_nodes() {
         let leaf1 = mk_str(MDB_EQUAL, "a");
         let leaf2 = mk_str(MDB_EQUAL, "b");
         let leaf3 = mk_str(MDB_EQUAL, "c");
-        let mut or_node: MdbSargNode = MdbSargNode::default();
-        or_node.op = MDB_OR;
-        or_node.left = Some(Box::new(leaf2));
-        or_node.right = Some(Box::new(leaf3));
-        let mut and_node: MdbSargNode = MdbSargNode::default();
-        and_node.op = MDB_AND;
-        and_node.left = Some(Box::new(leaf1));
-        and_node.right = Some(Box::new(or_node));
+        let or_node = MdbSargNode {
+            op: MDB_OR,
+            left: Some(Box::new(leaf2)),
+            right: Some(Box::new(leaf3)),
+            ..Default::default()
+        };
+        let mut and_node = MdbSargNode {
+            op: MDB_AND,
+            left: Some(Box::new(leaf1)),
+            right: Some(Box::new(or_node)),
+            ..Default::default()
+        };
 
         let mut count: c_int = 0;
         mdb_sql_walk_tree(&mut and_node, &mut |_n| {
@@ -553,13 +565,13 @@ fn test_walk_tree_visits_all_nodes() {
 #[test]
 fn test_find_indexable_sargs_adds_to_indexed_column() {
     unsafe {
-        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed");
-        let _ = mdb_read_catalog(&mut *mdb, MDB_TABLE);
+        let mut mdb =
+            mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed");
+        let _ = mdb_read_catalog(&mut mdb, MDB_TABLE);
         let tname = CString::new("Customers").unwrap();
-        let mut table = mdb_read_table_by_name(&mut *mdb, tname.to_bytes(), MDB_TABLE)
-            .expect("table not found");
-        let _ = mdb_read_columns(&mut *mdb, &mut *table);
+        let mut table =
+            mdb_read_table_by_name(&mut mdb, tname.to_bytes(), MDB_TABLE).expect("table not found");
+        let _ = mdb_read_columns(&mut mdb, &mut table);
 
         // CustomerID is the primary key (indexed) column on Customers.
         let pk = find_col(&table, "CustomerID");
@@ -571,16 +583,16 @@ fn test_find_indexable_sargs_adds_to_indexed_column() {
         leaf.col = col_idx(&table, pk);
 
         // Walk the (single-node) tree with mdb_find_indexable_sargs as the visitor.
-        mdb_sql_walk_tree(&mut leaf, &mut |n| mdb_find_indexable_sargs(&mut *table, n));
+        mdb_sql_walk_tree(&mut leaf, &mut |n| mdb_find_indexable_sargs(&mut table, n));
         assert_eq!(
             (*pk).num_sargs,
             1,
             "indexable relational sarg should be added"
         );
         assert!(!(*pk).sargs.is_empty());
-        assert_eq!((&(*pk).sargs).len(), 1);
+        assert_eq!((*pk).sargs.len(), 1);
         let added = &(&(*pk).sargs)[0];
-        assert_eq!((*added).op, MDB_EQUAL, "added sarg op preserved");
+        assert_eq!(added.op, MDB_EQUAL, "added sarg op preserved");
 
         // A logical OR node returns 1 (not indexable) and adds nothing.
         let other = find_col(&table, "City");
@@ -589,11 +601,13 @@ fn test_find_indexable_sargs_adds_to_indexed_column() {
         leaf_l.col = col_idx(&table, other);
         let mut leaf_r = mk_str(MDB_EQUAL, "y");
         leaf_r.col = col_idx(&table, other);
-        let mut or_node: MdbSargNode = MdbSargNode::default();
-        or_node.op = MDB_OR;
-        or_node.left = Some(Box::new(leaf_l));
-        or_node.right = Some(Box::new(leaf_r));
-        let rc = mdb_find_indexable_sargs(&mut *table, &mut or_node);
+        let mut or_node = MdbSargNode {
+            op: MDB_OR,
+            left: Some(Box::new(leaf_l)),
+            right: Some(Box::new(leaf_r)),
+            ..Default::default()
+        };
+        let rc = mdb_find_indexable_sargs(&mut table, &mut or_node);
         assert_eq!(rc, 1, "OR node is not indexable (returns 1 to prune)");
         assert_eq!(
             (*other).num_sargs,
@@ -604,11 +618,10 @@ fn test_find_indexable_sargs_adds_to_indexed_column() {
         // Direct call on the relational leaf returns 0 (continue walking).
         let mut leaf2 = mk_str(MDB_GT, "B");
         leaf2.col = col_idx(&table, other);
-        let rc2 = mdb_find_indexable_sargs(&mut *table, &mut leaf2);
+        let rc2 = mdb_find_indexable_sargs(&mut table, &mut leaf2);
         assert_eq!(rc2, 0, "relational leaf returns 0");
         assert_eq!((*other).num_sargs, 1, "GT leaf registered on City");
 
         mdb_close(mdb);
     }
 }
-

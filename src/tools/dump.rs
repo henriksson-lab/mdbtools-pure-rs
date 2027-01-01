@@ -19,33 +19,10 @@ pub struct Args {
     page: Option<String>,
 }
 
-/// Lenient atoi-style: parse leading decimal digits (after optional sign).
-fn atoi_lenient(bytes: &[u8]) -> i64 {
-    let mut i = 0;
-    while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
-        i += 1;
-    }
-    let mut neg = false;
-    if i < bytes.len() && (bytes[i] == b'-' || bytes[i] == b'+') {
-        neg = bytes[i] == b'-';
-        i += 1;
-    }
-    let mut v: i64 = 0;
-    while i < bytes.len() && bytes[i].is_ascii_digit() {
-        v = v * 10 + (bytes[i] - b'0') as i64;
-        i += 1;
-    }
-    if neg {
-        -v
-    } else {
-        v
-    }
-}
-
 pub fn run(args: Args) -> i32 {
     let mut data: [u8; 17] = [0; 17];
     let mut length: usize;
-    let mut pg: i32 = 0;
+    let mut pg: u64 = 0;
     let mut jet4: i32 = 0;
     let mut pg_size: i32 = 2048;
 
@@ -55,40 +32,37 @@ pub fn run(args: Args) -> i32 {
     eprintln!();
 
     if let Some(arg2) = args.page.as_deref() {
-        let bytes = arg2.as_bytes();
-        if bytes.len() >= 2 && &bytes[..2] == b"0x" {
-            // Original mirrors C: prints "char %c\n" for each hex digit after 0x.
-            for &ch in &bytes[2..] {
-                pg *= 16;
-                println!("char {}", ch as char);
-                pg += if ch > b'9' {
-                    (ch - b'a' + 10) as i32
-                } else {
-                    (ch - b'0') as i32
-                };
+        let parsed = if let Some(hex) = arg2.strip_prefix("0x") {
+            for ch in hex.chars() {
+                outputln!("char {ch}");
             }
+            u32::from_str_radix(hex, 16)
         } else {
-            pg = atoi_lenient(arg2.as_bytes()) as i32;
-        }
+            arg2.parse::<u32>()
+        };
+        let Ok(value) = parsed else {
+            return 1;
+        };
+        pg = u64::from(value);
     }
-    println!("page num {}", pg);
+    outputln!("page num {}", pg);
 
     let mut in_ = match File::open(&args.filename) {
         Ok(f) => f,
         Err(_) => {
             eprintln!("Couldn't open file {}", args.filename);
-            std::process::exit(1);
+            return 1;
         }
     };
 
     if in_.seek(SeekFrom::Start(0x14)).is_err() {
         eprintln!("fread failed at position 0x14");
-        std::process::exit(1);
+        return 1;
     }
     match in_.read(&mut data[..1]) {
         Ok(0) | Err(_) => {
             eprintln!("fread failed at position 0x14");
-            std::process::exit(1);
+            return 1;
         }
         Ok(_) => {}
     }
@@ -96,7 +70,9 @@ pub fn run(args: Args) -> i32 {
         jet4 = 1;
         pg_size = 4096;
     }
-    let _ = in_.seek(SeekFrom::Start((pg as u64) * (pg_size as u64)));
+    if in_.seek(SeekFrom::Start(pg * pg_size as u64)).is_err() {
+        return 1;
+    }
     let mut i: u64 = 0;
     loop {
         // Read up to 16 bytes; C uses fread(.,1,16,..) which returns count.
@@ -105,7 +81,7 @@ pub fn run(args: Args) -> i32 {
             match in_.read(&mut data[total..16]) {
                 Ok(0) => break,
                 Ok(n) => total += n,
-                Err(_) => break,
+                Err(e) => return super::util::report_error(e),
             }
         }
         length = total;
@@ -114,19 +90,19 @@ pub fn run(args: Args) -> i32 {
         }
         // "%06lx" of i, then check last 3 hex chars for "000" / "800".
         let addr = format!("{:06x}", i);
-        let addr_tail = &addr[3..];
+        let addr_tail = &addr[addr.len() - 3..];
         if addr_tail == "000" || (jet4 == 0 && addr_tail == "800") {
-            println!("-- Page 0x{:04x} ({}) --", pg, pg);
+            outputln!("-- Page 0x{:04x} ({}) --", pg, pg);
             pg += 1;
         }
-        print!("{}  ", addr);
+        output!("{}  ", addr);
         i += length as u64;
 
         for &byte in &data[..length] {
-            print!("{:02x} ", byte);
+            output!("{:02x} ", byte);
         }
 
-        print!("  |");
+        output!("  |");
 
         for &byte in &data[..length] {
             let out = if (0x20..=0x7e).contains(&byte) {
@@ -134,9 +110,9 @@ pub fn run(args: Args) -> i32 {
             } else {
                 b'.'
             };
-            print!("{}", out as char);
+            output!("{}", out as char);
         }
-        println!("|");
+        outputln!("|");
     }
 
     0

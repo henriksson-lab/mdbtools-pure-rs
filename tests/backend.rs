@@ -64,7 +64,7 @@ unsafe fn open_table(
             let mut table = mdb_read_table(&mut *mdb, &mut *entry)
                 .unwrap_or_else(|| panic!("read_table failed for `{name}`"));
             assert!(
-                mdb_read_columns(&mut *mdb, &mut *table),
+                mdb_read_columns(&mut *mdb, &mut table),
                 "read_columns failed for `{name}`"
             );
             return table;
@@ -89,23 +89,23 @@ unsafe fn typestr(mdb: *mut MdbHandle, col: *mut MdbColumn) -> String {
 #[test]
 fn test_per_backend_type_mapping() {
     unsafe {
-        let mut mdb_box = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed");
+        let mut mdb_box =
+            mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed");
         let mdb: *mut MdbHandle = &mut *mdb_box;
         assert!(mdb_read_catalog(&mut *(mdb), MDB_TABLE));
         let catalog = &(*mdb).catalog;
 
         // Customers: CustomerID is TEXT in Northwind. Find a TEXT column.
         let customers = open_table(mdb, catalog, "Customers");
-        let cust_cols = &(*customers).columns;
-        let cust_n = (*customers).num_cols as usize;
+        let cust_cols = &customers.columns;
+        let cust_n = customers.num_cols as usize;
         let text_col =
             find_col_of_type(cust_cols, cust_n, MDB_TEXT).expect("no TEXT column in Customers");
 
         // Orders: OrderID is LONGINT, OrderDate is DATETIME, Freight is MONEY.
         let orders = open_table(mdb, catalog, "Orders");
-        let ord_cols = &(*orders).columns;
-        let ord_n = (*orders).num_cols as usize;
+        let ord_cols = &orders.columns;
+        let ord_n = orders.num_cols as usize;
         // A plain (non-autonumber) LONGINT, so postgres/mysql map it to the
         // ordinary integer type rather than the SERIAL/auto_increment type.
         let long_col = {
@@ -361,8 +361,8 @@ fn test_print_col_text_quoting() {
 #[test]
 fn test_normalise_and_replace() {
     unsafe {
-        let mut mdb_box = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed");
+        let mut mdb_box =
+            mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed");
         let mdb: *mut MdbHandle = &mut *mdb_box;
         let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
 

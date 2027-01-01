@@ -32,8 +32,6 @@ pub fn run(args: Args) -> i32 {
     // as the generated array's type name.
     let argv1_orig = args.file;
 
-    let mut input: Vec<u8> = vec![0; BUFFERSIZE];
-
     eprintln!("mdb-parsecsv is deprecated and will disappear in a future version of mdbtools.");
     eprintln!("Please drop us a line if you have any use of it.");
     eprintln!("See https://github.com/mdbtools/mdbtools/issues/197");
@@ -58,11 +56,14 @@ pub fn run(args: Args) -> i32 {
         None => return 1,
     };
 
+    if super::util::same_file(&txt_filename, &format!("{}.c", argv1_orig)) {
+        return 1;
+    }
     let cfile = match File::create(format!("{}.c", argv1_orig)) {
         Ok(f) => f,
-        Err(_) => return 1,
+        Err(e) => return super::util::report_error(e),
     };
-    let mut cfile = BufWriter::new(cfile);
+    let mut cfile = super::util::CheckedWriter::new(BufWriter::new(cfile));
 
     copy_header(&mut cfile);
     let _ = cfile.write_all(b"\n");
@@ -71,40 +72,20 @@ pub fn run(args: Args) -> i32 {
     let _ = cfile.write_all(b"#include \"mdbsupport.h\"\n");
     let _ = cfile.write_all(b"\n");
 
-    let _ = write!(
+    let _ = writeln!(
         cfile,
-        "const {} {}_array [] = {{\n",
+        "const {} {}_array [] = {{",
         argv1_typename, argv1_typename
     );
 
     // Read entire txt file into a byte buffer to make fgetc trivial.
     let mut all = Vec::new();
-    let _ = txtfile.read_to_end(&mut all);
-    drop(txtfile);
-
-    let mut pos: usize = 0;
-    let mut count: i32 = 0;
-    let mut c_eof = false;
-    while !c_eof {
-        let mut location: usize = 0;
-        for b in input.iter_mut() {
-            *b = 0;
-        }
-        loop {
-            if pos >= all.len() {
-                c_eof = true;
-                break;
-            }
-            let ch = all[pos];
-            pos += 1;
-            if ch == NL {
-                break;
-            }
-            input[location] = ch;
-            location += 1;
-        }
-        // input[location] = 0; (already zeroed above)
-        if location > 0 {
+    if txtfile.read_to_end(&mut all).is_err() {
+        return 1;
+    }
+    let mut count = 0usize;
+    for input in all.split(|b| matches!(*b, b'\r' | b'\n')) {
+        if !input.is_empty() {
             if count != 0 {
                 let _ = cfile.write_all(b",\n");
             }
@@ -112,7 +93,7 @@ pub fn run(args: Args) -> i32 {
             let _ = write!(cfile, "{{\t\t\t\t/* {:>6} */\n\t", count);
             let mut instring = false;
             let mut lastcomma = false;
-            for &ch in &input[..location] {
+            for &ch in input {
                 if instring {
                     if ch == b'\\' {
                         let _ = cfile.write_all(b"\\\\");
@@ -152,16 +133,6 @@ pub fn run(args: Args) -> i32 {
             let _ = cfile.write_all(b"\n}");
             count += 1;
         }
-        // C does an extra fgetc at the end of the outer loop; mirror that
-        // by consuming one byte (typically EOF or the next char of next line).
-        if pos >= all.len() {
-            c_eof = true;
-        } else {
-            // Consume one char (mirrors the second `c = fgetc(txtfile);`).
-            // The original code doesn't actually use that char; it only
-            // affects the loop condition (`while (c != -1)`).
-            pos += 1;
-        }
     }
 
     let _ = cfile.write_all(b"\n};\n");
@@ -171,9 +142,11 @@ pub fn run(args: Args) -> i32 {
         argv1_typename, count
     );
 
-    drop(cfile);
+    if cfile.status() != 0 {
+        return 1;
+    }
 
-    println!("count = {}", count);
+    outputln!("count = {}", count);
 
     0
 }

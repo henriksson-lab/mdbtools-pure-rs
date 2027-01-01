@@ -28,16 +28,18 @@ pub struct Args {
 pub fn run(args: Args) -> i32 {
     let mut db = match Db::open(&args.database) {
         Ok(db) => db,
-        Err(_) => return 1,
+        Err(e) => return super::util::report_error(e),
     };
 
     if let Some(mut table) = db.read_table(&args.table) {
         for values in table.rows() {
             for (idx, value) in values.into_iter().enumerate() {
-                println!("column {} is {}", idx + 1, value);
+                outputln!("column {} is {}", idx + 1, value);
             }
         }
+    } else {
+        return 1;
     }
 
-    0
+    i32::from(db.handle_mut().read_error.is_some())
 }

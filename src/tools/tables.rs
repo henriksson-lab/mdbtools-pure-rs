@@ -74,11 +74,7 @@ fn valid_types() -> String {
 fn get_obj_type(typename: &str) -> Option<i32> {
     let lower = typename.to_lowercase();
     // C loops over the whole table, so the *last* match wins; preserve that.
-    TYPES
-        .iter()
-        .filter(|t| t.name == lower)
-        .last()
-        .map(|t| t.value)
+    TYPES.iter().rfind(|t| t.name == lower).map(|t| t.value)
 }
 
 // `mdb-tables` uses `-S`, `-1`, `-d`, `-t`, `-T` (showtype) and a long-only
@@ -119,15 +115,15 @@ pub struct Args {
 
 pub fn run(args: Args) -> i32 {
     if args.version {
-        println!("{}", MDB_FULL_VERSION);
-        std::process::exit(args.file.is_some() as i32);
+        outputln!("{}", MDB_FULL_VERSION);
+        return args.file.is_some() as i32;
     }
 
     // C requires argc == 2 (program + file).
     let Some(file) = args.file else {
         eprint!("Wrong number of arguments.\n\n");
         eprintln!("Valid types are: {}", valid_types());
-        std::process::exit(1);
+        return 1;
     };
 
     // skip_sys defaults to 1; `-S` (REVERSE) clears it.
@@ -142,7 +138,7 @@ pub fn run(args: Args) -> i32 {
             None => {
                 eprintln!("Invalid type name.");
                 eprintln!("Valid types are: {}", valid_types());
-                std::process::exit(1);
+                return 1;
             }
         },
         None => MDB_TABLE,
@@ -155,13 +151,13 @@ pub fn run(args: Args) -> i32 {
         Ok(db) => db,
         Err(_) => {
             eprintln!("Couldn't open database.");
-            std::process::exit(1);
+            return 1;
         }
     };
 
     let Some(catalog) = db.read_catalog(MDB_ANY) else {
         eprintln!("File does not appear to be an Access database");
-        std::process::exit(1);
+        return 1;
     };
 
     for entry in &catalog {
@@ -175,17 +171,17 @@ pub fn run(args: Args) -> i32 {
         if show_type {
             // The old tool prints the delimiter with puts before each typed
             // entry, then the numeric type value and object name.
-            println!("{}", delimiter);
-            print!("{} ", entry.object_type());
+            outputln!("{}", delimiter);
+            output!("{} ", entry.object_type());
         }
         if line_break {
-            println!("{}", entry.name());
+            outputln!("{}", entry.name());
         } else {
-            print!("{}{}", entry.name(), delimiter);
+            output!("{}{}", entry.name(), delimiter);
         }
     }
     if !line_break {
-        println!();
+        outputln!();
     }
 
     0

@@ -32,6 +32,9 @@ fn mdb_read_props_list(mdb: &mut MdbHandle, kkd: &[u8]) -> Vec<Vec<u8>> {
     while pos < len {
         let record_len = mdb_get_int16(kkd, pos as i32) as usize;
         pos += 2;
+        if pos + record_len > len {
+            break;
+        }
         if mdb_get_option(MDB_DEBUG_PROPS as u64) != 0 {
             eprint!("{:02} ", i);
             i += 1;
@@ -70,11 +73,7 @@ pub fn mdb_alloc_props() -> *mut MdbProperties {
 
 /// Insert a (name, value) pair into a property hash. Values are stored with a
 /// trailing NUL because existing property consumers expose them as C strings.
-fn props_hash_insert_bytes(
-    hash: &mut HashMap<Vec<u8>, Vec<u8>>,
-    name: &[u8],
-    value: &[u8],
-) {
+fn props_hash_insert_bytes(hash: &mut HashMap<Vec<u8>, Vec<u8>>, name: &[u8], value: &[u8]) {
     let key = name.to_vec();
     let mut owned = Vec::with_capacity(value.len() + 1);
     owned.extend_from_slice(value);
@@ -94,6 +93,9 @@ fn mdb_read_props(mdb: &mut MdbHandle, names: &[Vec<u8>], kkd: &[u8]) -> MdbProp
     let name_len = mdb_get_int16(kkd, pos as i32) as usize;
     pos += 2;
     let mut props = MdbProperties::default();
+    if pos + name_len > len {
+        return props;
+    }
     if name_len != 0 {
         let mut buf = vec![0u8; 3 * name_len + 1];
         let src = &kkd[pos..pos + name_len];
@@ -112,6 +114,9 @@ fn mdb_read_props(mdb: &mut MdbHandle, names: &[Vec<u8>], kkd: &[u8]) -> MdbProp
 
     while pos < len {
         let record_len = mdb_get_int16(kkd, pos as i32) as usize;
+        if record_len < 8 || record_len > len - pos {
+            break;
+        }
         let mut dtype = kkd[pos + 3] as i32;
         let elem = mdb_get_int16(kkd, (pos + 4) as i32) as usize;
         if elem >= names.len() {
@@ -121,7 +126,7 @@ fn mdb_read_props(mdb: &mut MdbHandle, names: &[Vec<u8>], kkd: &[u8]) -> MdbProp
         let Ok(dsize) = usize::try_from(dsize_i32) else {
             break;
         };
-        if pos + 8 + dsize > len {
+        if 8 + dsize > record_len {
             break;
         }
         let raw_value = &kkd[pos + 8..pos + 8 + dsize];
@@ -167,14 +172,18 @@ fn mdb_read_props(mdb: &mut MdbHandle, names: &[Vec<u8>], kkd: &[u8]) -> MdbProp
 }
 
 /// void mdb_dump_props(MdbProperties *props, FILE *outfile, int show_name)
-pub fn mdb_dump_props(props: &MdbProperties, outfile: &mut dyn Write, show_name: bool) {
+pub fn mdb_dump_props(
+    props: &MdbProperties,
+    outfile: &mut dyn Write,
+    show_name: bool,
+) -> std::io::Result<()> {
     if show_name {
         let name_s: std::borrow::Cow<str> = if let Some(n) = &props.name {
             String::from_utf8_lossy(n)
         } else {
             std::borrow::Cow::Borrowed("(none)")
         };
-        let _ = writeln!(outfile, "name: {}", name_s);
+        writeln!(outfile, "name: {}", name_s)?;
     }
     for (k, v) in &props.hash {
         let key_s = String::from_utf8_lossy(k);
@@ -185,11 +194,12 @@ pub fn mdb_dump_props(props: &MdbProperties, outfile: &mut dyn Write, show_name:
             &v[..]
         };
         let val_s = String::from_utf8_lossy(vbytes);
-        let _ = writeln!(outfile, "\t{}: {}", key_s, val_s);
+        writeln!(outfile, "\t{}: {}", key_s, val_s)?;
     }
     if show_name {
-        let _ = writeln!(outfile);
+        writeln!(outfile)?;
     }
+    Ok(())
 }
 
 /// That function takes a raw KKD/MR2 binary buffer, typically read from LvProp
@@ -221,6 +231,9 @@ pub fn mdb_kkd_to_props(mdb: &mut MdbHandle, buffer: &[u8]) -> Vec<MdbProperties
     let mut pos: usize = 4;
     while pos < len {
         let record_len = mdb_get_int32(buffer, pos as i32) as usize;
+        if record_len < 6 || record_len > len - pos {
+            break;
+        }
         let record_type: u16 = mdb_get_int16(buffer, (pos + 4) as i32) as u16;
         mdb_debug!(
             MDB_DEBUG_PROPS,
@@ -234,11 +247,12 @@ pub fn mdb_kkd_to_props(mdb: &mut MdbHandle, buffer: &[u8]) -> Vec<MdbProperties
                 names.clear();
                 names = mdb_read_props_list(mdb, &buffer[pos + 6..pos + 6 + (record_len - 6)]);
             }
-            0x00 | 0x01 | 0x02 => {
+            0x00..=0x02 => {
                 if names.is_empty() {
                     eprintln!("sequence error!");
                 } else {
-                    let props = mdb_read_props(mdb, &names, &buffer[pos + 6..pos + 6 + (record_len - 6)]);
+                    let props =
+                        mdb_read_props(mdb, &names, &buffer[pos + 6..pos + 6 + (record_len - 6)]);
                     result.push(props);
                     //mdb_dump_props(props, stderr, 1);
                 }

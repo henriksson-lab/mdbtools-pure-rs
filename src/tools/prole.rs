@@ -10,7 +10,7 @@ use crate::libmdb::dump::*;
 use crate::libmdb::sargs::*;
 use crate::mdbtools::*;
 use crate::safe::Db;
-use crate::tools::util::{cstr_copy, RawBuffer};
+use crate::tools::util::RawBuffer;
 
 #[derive(clap::Args, Debug)]
 pub struct Args {
@@ -27,15 +27,15 @@ pub fn run(args: Args) -> i32 {
     let Some((table_name, column_name)) = args.table_column.split_once('.') else {
         // C: fprintf(stderr, "Usage: %s <file> <table.column> [sarg]\n", argv[0]);
         eprintln!("Usage: prole <file> <table.column> [sarg]");
-        std::process::exit(1);
+        return 1;
     };
 
     let mut db = match Db::open(&args.database) {
         Ok(db) => db,
-        Err(_) => return 1,
+        Err(e) => return super::util::report_error(e),
     };
     let Some(mut table) = db.read_table(table_name) else {
-        return 0;
+        return 1;
     };
 
     let (mdb, table_def) = table.handle_and_def();
@@ -49,12 +49,7 @@ pub fn run(args: Args) -> i32 {
 }
 
 /// void dump_ole(MdbTableDef *table, char *colname, char *sargname)
-fn dump_ole(
-    mdb: &mut MdbHandle,
-    table: &mut MdbTableDef,
-    colname: &[u8],
-    sargname: Option<&[u8]>,
-) {
+fn dump_ole(mdb: &mut MdbHandle, table: &mut MdbTableDef, colname: &[u8], sargname: Option<&[u8]>) {
     let mut ole_data = RawBuffer::new(200000);
     let mut sarg = MdbSarg::default();
 
@@ -87,7 +82,7 @@ fn dump_ole(
     let mut out = std::io::stdout().lock();
     // SAFETY: `mdb`/`table` are live; the bound `ole_data` buffer stays valid.
     while { mdb_fetch_row(mdb, table) } != 0 {
-        let len = ole_data.bound_len(table) as usize;
+        let len = (ole_data.bound_len(table).max(0) as usize).min(ole_data.as_bytes(table).len());
         mdb_buffer_dump(&mut out, &ole_data.as_bytes(table)[..len], 0, len);
         let _ = out.write_all(b"---\n");
     }

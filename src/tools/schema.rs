@@ -152,37 +152,37 @@ impl SchemaExportOptions {
 pub fn run(args: Args) -> i32 {
     {
         if args.version {
-            println!("{}", MDB_FULL_VERSION);
+            outputln!("{}", MDB_FULL_VERSION);
             let extra = args.file.is_some() || args.backend.is_some();
-            std::process::exit(extra as i32);
+            return extra as i32;
         }
 
         // C requires 2 <= argc <= 3 (program + file [+ backend]).
         let Some(file) = args.file.as_deref() else {
             eprint!("Wrong number of arguments.\n\n");
-            std::process::exit(1);
+            return 1;
         };
 
         let export_options = SchemaExportOptions::from_args(&args);
 
-        let mut db = match Db::open(&file) {
+        let mut db = match Db::open(file) {
             Ok(db) => db,
             Err(_) => {
                 eprintln!("Could not open file");
-                std::process::exit(1);
+                return 1;
             }
         };
         if let Some(backend) = args.backend.as_deref() {
             if mdb_set_default_backend(db.handle_mut(), backend.as_bytes()) == 0 {
                 eprintln!("Invalid backend type");
-                std::process::exit(1);
+                return 1;
             }
         }
 
         /* read the catalog */
         if db.read_catalog(MDB_TABLE).is_none() {
             eprintln!("File does not appear to be an Access database");
-            std::process::exit(1);
+            return 1;
         }
 
         // tabname / namespace as optional byte slices (or None).
@@ -190,14 +190,22 @@ pub fn run(args: Args) -> i32 {
         let namespace_bytes = args.namespace.as_deref().map(str::as_bytes);
 
         let success = {
-            let mut out = std::io::stdout().lock();
-            mdb_print_schema(
+            let mut out = crate::tools::util::CheckedWriter::new(std::io::stdout().lock());
+            let printed = mdb_print_schema(
                 db.handle_mut(),
                 &mut out,
                 tabname_bytes,
                 namespace_bytes,
                 export_options.bits(),
-            )
+            );
+            if std::io::Write::flush(&mut out).is_err() {
+                eprintln!("Failed to write schema");
+                return 1;
+            }
+            if db.handle_mut().read_error.is_some() {
+                return 1;
+            }
+            printed
         };
         if tabname_bytes.is_some() && success == 0 {
             let name = args.table.as_deref().unwrap_or("");

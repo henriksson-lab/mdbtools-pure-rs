@@ -27,11 +27,9 @@ unsafe fn catalog_table_names(mdb: *mut MdbHandle) -> Vec<String> {
         "mdb_read_catalog returned NULL"
     );
     let catalog = &(*mdb).catalog;
-    let len = (&(*mdb).catalog).len();
     let mut names = Vec::new();
-    for i in 0..len {
-        let entry = &catalog[i] as *const MdbCatalogEntry as *mut MdbCatalogEntry;
-        names.push((*entry).name_str().into_owned());
+    for entry in catalog {
+        names.push(entry.name_str().into_owned());
     }
     names
 }
@@ -223,13 +221,13 @@ fn test_open_buffer_reads_catalog() {
         // fmemopen keeps the pointer; keep `data` alive for the handle's lifetime.
         let mut data = data;
         let len = data.len();
-        let mut mdb = mdb_open_buffer(
-            &data,
-            MdbFileFlags::MDB_NOFLAGS,
-        )
-        .expect("mdb_open_buffer returned NULL");
-        assert!((*mdb).f.is_some());
-        assert_eq!((*mdb).f.as_ref().unwrap().borrow().jet_version, MDB_VER_JET3 as u32);
+        let mut mdb = mdb_open_buffer(&data, MdbFileFlags::MDB_NOFLAGS)
+            .expect("mdb_open_buffer returned NULL");
+        assert!(mdb.f.is_some());
+        assert_eq!(
+            mdb.f.as_ref().unwrap().borrow().jet_version,
+            MDB_VER_JET3 as u32
+        );
 
         let names = catalog_table_names(&mut *mdb);
         eprintln!("buffer-open catalog ({}): {:?}", names.len(), names);
@@ -251,34 +249,36 @@ fn test_open_buffer_reads_catalog() {
 #[test]
 fn test_clone_handle_independent_and_shared_state() {
     unsafe {
-        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed");
+        let mut mdb =
+            mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed");
         // populate the original's catalog so the clone copies entries.
         let names_orig = catalog_table_names(&mut *mdb);
         assert!(names_orig.iter().any(|n| n == "Customers"));
 
-        let refs_before = std::rc::Rc::strong_count((*mdb).f.as_ref().unwrap());
+        let refs_before = std::rc::Rc::strong_count(mdb.f.as_ref().unwrap());
 
-        let mut clone = mdb_clone_handle(&*(mdb));
+        let mut clone = mdb_clone_handle(&(mdb));
         assert_ne!(
-            &*clone as *const MdbHandle,
-            &*mdb as *const MdbHandle,
+            &*clone as *const MdbHandle, &*mdb as *const MdbHandle,
             "clone must be a distinct allocation"
         );
 
         // Cloneable state copied: same jet_version, same fmt pointer (shared
         // static), same file pointer (shared fd), bumped refcount.
-        assert_eq!((*clone).f.as_ref().unwrap().borrow().jet_version, (*mdb).f.as_ref().unwrap().borrow().jet_version);
+        assert_eq!(
+            clone.f.as_ref().unwrap().borrow().jet_version,
+            mdb.f.as_ref().unwrap().borrow().jet_version
+        );
         assert!(
-            std::ptr::eq((*clone).fmt, (*mdb).fmt),
+            std::ptr::eq(clone.fmt, mdb.fmt),
             "fmt should be the shared static"
         );
         assert!(
-            std::rc::Rc::ptr_eq((*clone).f.as_ref().unwrap(), (*mdb).f.as_ref().unwrap()),
+            std::rc::Rc::ptr_eq(clone.f.as_ref().unwrap(), mdb.f.as_ref().unwrap()),
             "clone shares the MdbFile"
         );
         assert_eq!(
-            std::rc::Rc::strong_count((*mdb).f.as_ref().unwrap()),
+            std::rc::Rc::strong_count(mdb.f.as_ref().unwrap()),
             refs_before + 1,
             "refcount bumped on clone"
         );
@@ -286,39 +286,37 @@ fn test_clone_handle_independent_and_shared_state() {
         // The clone got its own freshly-built catalog Vec with
         // the same entry names, and each entry now points back at the clone.
         assert_ne!(
-            (*clone).catalog.as_ptr(),
-            (*mdb).catalog.as_ptr(),
+            clone.catalog.as_ptr(),
+            mdb.catalog.as_ptr(),
             "clone has its own catalog array"
         );
-        assert_eq!((*clone).num_catalog, (*mdb).num_catalog);
-        let clone_cat = &(*clone).catalog;
+        assert_eq!(clone.num_catalog, mdb.num_catalog);
+        let clone_cat = &clone.catalog;
         let mut clone_names = Vec::new();
-        for i in 0..clone_cat.len() {
-            let entry = &clone_cat[i] as *const MdbCatalogEntry as *mut MdbCatalogEntry;
+        for entry in clone_cat {
             // (the `entry.mdb` back-pointer was removed; the handle is threaded
             // explicitly now, so there's nothing to assert about it here)
-            clone_names.push((*entry).name_str().into_owned());
+            clone_names.push(entry.name_str().into_owned());
         }
         assert!(clone_names.iter().any(|n| n == "Customers"));
 
         // Both handles independently usable: read pages into each, the page
         // buffers are independent storage.
-        assert!(mdb_read_pg(&mut *(mdb), 0) > 0);
-        assert!(mdb_read_pg(&mut *(clone), 0) > 0);
-        assert_eq!((*mdb).pg_buf[0], 0x00);
-        assert_eq!((*clone).pg_buf[0], 0x00);
+        assert!(mdb_read_pg(&mut (mdb), 0) > 0);
+        assert!(mdb_read_pg(&mut (clone), 0) > 0);
+        assert_eq!(mdb.pg_buf[0], 0x00);
+        assert_eq!(clone.pg_buf[0], 0x00);
         // Scribble on the clone's buffer; original must be unaffected.
-        (*clone).pg_buf[0] = 0xAB;
+        clone.pg_buf[0] = 0xAB;
         assert_eq!(
-            (*mdb).pg_buf[0],
-            0x00,
+            mdb.pg_buf[0], 0x00,
             "clone and original share no page buffer"
         );
 
         // Closing the clone must drop the shared refcount back, not free the fd.
         mdb_close(clone);
         assert_eq!(
-            std::rc::Rc::strong_count((*mdb).f.as_ref().unwrap()),
+            std::rc::Rc::strong_count(mdb.f.as_ref().unwrap()),
             refs_before,
             "refcount restored after closing clone"
         );
@@ -338,26 +336,26 @@ fn test_clone_handle_independent_and_shared_state() {
 #[test]
 fn test_swap_pgbuf_exchanges_buffers() {
     {
-        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed");
+        let mut mdb =
+            mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed");
 
         // Find two pages with different content. Page 0 (db header) differs from
         // most data/table pages; read page 0 into pg_buf and page 1 into alt.
-        assert!(mdb_read_pg(&mut *(mdb), 0) > 0, "read page 0");
-        assert!(mdb_read_alt_pg(&mut *(mdb), 1) > 0, "read page 1 into alt");
+        assert!(mdb_read_pg(&mut (mdb), 0) > 0, "read page 0");
+        assert!(mdb_read_alt_pg(&mut (mdb), 1) > 0, "read page 1 into alt");
 
         // Snapshot both buffers.
-        let pg_before: Vec<u8> = (*mdb).pg_buf.to_vec();
-        let alt_before: Vec<u8> = (*mdb).alt_pg_buf.to_vec();
+        let pg_before: Vec<u8> = mdb.pg_buf.to_vec();
+        let alt_before: Vec<u8> = mdb.alt_pg_buf.to_vec();
         assert_ne!(
             pg_before, alt_before,
             "pages 0 and 1 must differ for a meaningful swap"
         );
 
-        mdb_swap_pgbuf(&mut *mdb);
+        mdb_swap_pgbuf(&mut mdb);
 
-        let pg_after: Vec<u8> = (*mdb).pg_buf.to_vec();
-        let alt_after: Vec<u8> = (*mdb).alt_pg_buf.to_vec();
+        let pg_after: Vec<u8> = mdb.pg_buf.to_vec();
+        let alt_after: Vec<u8> = mdb.alt_pg_buf.to_vec();
 
         assert_eq!(
             pg_after, alt_before,

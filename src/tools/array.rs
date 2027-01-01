@@ -34,54 +34,56 @@ pub fn run(args: Args) -> i32 {
 
     let mut db = match Db::open(&args.database) {
         Ok(db) => db,
-        Err(_) => return 1,
+        Err(e) => return super::util::report_error(e),
     };
 
     if let Some(mut table) = db.read_table(&table_name) {
         let col_types: Vec<_> = (&table).into_iter().map(|col| col.col_type()).collect();
 
-        println!("/******************************************************************/");
-        println!("/* THIS IS AN AUTOMATICALLY GENERATED FILE.  DO NOT EDIT IT!!!!!! */");
-        println!("/******************************************************************/");
-        println!();
-        println!("#include <stdio.h>");
-        println!("#include \"types.h\"");
-        println!("#include \"dump.h\"");
-        println!();
-        println!("const {} {}_array [] = {{", table_name, table_name);
+        outputln!("/******************************************************************/");
+        outputln!("/* THIS IS AN AUTOMATICALLY GENERATED FILE.  DO NOT EDIT IT!!!!!! */");
+        outputln!("/******************************************************************/");
+        outputln!();
+        outputln!("#include <stdio.h>");
+        outputln!("#include \"types.h\"");
+        outputln!("#include \"dump.h\"");
+        outputln!();
+        outputln!("const {} {}_array [] = {{", table_name, table_name);
 
         let mut started = false;
         for row in table.rows() {
             if started {
-                println!(",");
+                outputln!(",");
             }
             started = true;
             // "{\t\t\t\t/* %6d */\n\t" — 6-char right-justified count.
-            println!("{{\t\t\t\t/* {:>6} */", count);
-            print!("\t");
+            outputln!("{{\t\t\t\t/* {:>6} */", count);
+            output!("\t");
             for (idx, col_type) in col_types.iter().copied().enumerate() {
-                print!("\t");
+                output!("\t");
                 let value = row.get(idx).map_or("", String::as_str);
                 if quote_text && (col_type == MDB_TEXT || col_type == MDB_MEMO) {
-                    print!("\"{}\"", value);
+                    output!("\"{}\"", value);
                 } else {
-                    print!("{}", value);
+                    output!("{}", value);
                 }
                 if idx != col_types.len() - 1 {
-                    println!("{}", delimiter);
+                    outputln!("{}", delimiter);
                 } else {
-                    println!();
+                    outputln!();
                 }
             }
-            print!("}}");
+            output!("}}");
             count += 1;
         }
-        println!();
-        println!("}};");
-        println!();
+        outputln!();
+        outputln!("}};");
+        outputln!();
+    } else {
+        return 1;
     }
 
-    println!("const int {}_array_length = {};", table_name, count);
+    outputln!("const int {}_array_length = {};", table_name, count);
 
-    0
+    i32::from(db.handle_mut().read_error.is_some())
 }

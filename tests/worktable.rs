@@ -36,8 +36,7 @@ unsafe fn cstr(p: *const c_char) -> String {
 
 unsafe fn open_handle() -> Box<MdbHandle> {
     let path = db_path_c();
-    let mdb = mdb_open(path.to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-        .expect("mdb_open failed");
+    let mdb = mdb_open(path.to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed");
     mdb
 }
 
@@ -50,22 +49,21 @@ fn test_create_temp_table_and_columns() {
         let mut mdb = open_handle();
 
         let name = CString::new("mytemp").unwrap();
-        let mut table = mdb_create_temp_table(&mut *mdb, name.to_bytes());
+        let mut table = mdb_create_temp_table(&mut mdb, name.to_bytes());
 
         // is_temp_table flag set, columns array allocated, no cols yet.
-        assert_eq!((*table).is_temp_table, 1, "is_temp_table not set");
+        assert_eq!(table.is_temp_table, 1, "is_temp_table not set");
         assert!(
-            (*table).columns.is_empty(),
+            table.columns.is_empty(),
             "fresh temp table should have no columns yet"
         );
         assert!(
-            (*table).temp_table_pages.is_empty(),
+            table.temp_table_pages.is_empty(),
             "fresh temp table should have no pages yet"
         );
-        assert_eq!((*table).num_cols, 0, "fresh temp table should have 0 cols");
+        assert_eq!(table.num_cols, 0, "fresh temp table should have 0 cols");
         assert_eq!(
-            (*table).num_var_cols,
-            0,
+            table.num_var_cols, 0,
             "fresh temp table should have 0 var cols"
         );
 
@@ -75,13 +73,7 @@ fn test_create_temp_table_and_columns() {
         // Column 0: variable TEXT "name" size 30, not fixed.
         let cname0 = CString::new("name").unwrap();
         let mut tcol0: MdbColumn = MdbColumn::default();
-        mdb_fill_temp_col(
-            &mut tcol0,
-            cname0.as_bytes(),
-            30,
-            MDB_TEXT,
-            false,
-        );
+        mdb_fill_temp_col(&mut tcol0, cname0.as_bytes(), 30, MDB_TEXT, false);
         // fill sets the name/type/size on the stack column.
         assert_eq!(tcol0.name_str(), "name");
         assert_eq!(tcol0.col_type, MDB_TEXT);
@@ -91,16 +83,12 @@ fn test_create_temp_table_and_columns() {
             "TEXT col_size should be the requested size"
         );
         assert_eq!(tcol0.is_fixed, 0);
-        mdb_temp_table_add_col(&mut *table, &mut tcol0);
+        mdb_temp_table_add_col(&mut table, &mut tcol0);
 
         // After adding one col: num_cols==1, num_var_cols==1 (col is variable),
         // and the stack col got col_num/var_col_num assigned.
-        assert_eq!((*table).num_cols, 1, "num_cols after first add");
-        assert_eq!(
-            (*table).num_var_cols,
-            1,
-            "num_var_cols after a variable col"
-        );
+        assert_eq!(table.num_cols, 1, "num_cols after first add");
+        assert_eq!(table.num_var_cols, 1, "num_var_cols after a variable col");
         assert_eq!(tcol0.col_num, 0, "first col_num should be 0");
         assert_eq!(tcol0.var_col_num, 0, "first var_col_num should be 0");
         // (col.table back-pointer removed — columns no longer alias their table)
@@ -114,24 +102,20 @@ fn test_create_temp_table_and_columns() {
         assert_eq!(tcol1.col_type, MDB_INT);
         assert_eq!(tcol1.col_size, 2, "INT col_size should be fixed size 2");
         assert_eq!(tcol1.is_fixed, 1);
-        mdb_temp_table_add_col(&mut *table, &mut tcol1);
+        mdb_temp_table_add_col(&mut table, &mut tcol1);
 
         // Fixed col does NOT bump num_var_cols.
-        assert_eq!((*table).num_cols, 2, "num_cols after second add");
-        assert_eq!(
-            (*table).num_var_cols,
-            1,
-            "num_var_cols unchanged by fixed col"
-        );
+        assert_eq!(table.num_cols, 2, "num_cols after second add");
+        assert_eq!(table.num_var_cols, 1, "num_var_cols unchanged by fixed col");
         assert_eq!(tcol1.col_num, 1, "second col_num should be 1");
 
         // Finalize: compute fixed_offset for the fixed columns.
-        mdb_temp_columns_end(&mut *table);
+        mdb_temp_columns_end(&mut table);
 
         // Inspect the *stored* copies (g_memdup'd into the columns array), which
         // is what the rest of the engine reads.
-        let stored0 = mdb_column(&(*table).columns, 0);
-        let stored1 = mdb_column(&(*table).columns, 1);
+        let stored0 = mdb_column(&table.columns, 0);
+        let stored1 = mdb_column(&table.columns, 1);
         assert!(!stored0.is_null() && !stored1.is_null());
 
         assert_eq!((*stored0).name_str(), "name");
@@ -167,26 +151,26 @@ fn test_temp_columns_end_fixed_offsets() {
     unsafe {
         let mut mdb = open_handle();
         let name = CString::new("fixedtemp").unwrap();
-        let mut table = mdb_create_temp_table(&mut *mdb, name.to_bytes());
+        let mut table = mdb_create_temp_table(&mut mdb, name.to_bytes());
 
         // col0: fixed INT (size 2), col1: fixed LONGINT (size 4).
         let a = CString::new("a").unwrap();
         let mut c0: MdbColumn = MdbColumn::default();
         mdb_fill_temp_col(&mut c0, a.as_bytes(), 0, MDB_INT, true);
-        mdb_temp_table_add_col(&mut *table, &mut c0);
+        mdb_temp_table_add_col(&mut table, &mut c0);
 
         let b = CString::new("b").unwrap();
         let mut c1: MdbColumn = MdbColumn::default();
         mdb_fill_temp_col(&mut c1, b.as_bytes(), 0, MDB_LONGINT, true);
-        mdb_temp_table_add_col(&mut *table, &mut c1);
+        mdb_temp_table_add_col(&mut table, &mut c1);
 
-        assert_eq!((*table).num_cols, 2);
-        assert_eq!((*table).num_var_cols, 0, "both fixed -> no var cols");
+        assert_eq!(table.num_cols, 2);
+        assert_eq!(table.num_var_cols, 0, "both fixed -> no var cols");
 
-        mdb_temp_columns_end(&mut *table);
+        mdb_temp_columns_end(&mut table);
 
-        let s0 = mdb_column(&(*table).columns, 0);
-        let s1 = mdb_column(&(*table).columns, 1);
+        let s0 = mdb_column(&table.columns, 0);
+        let s1 = mdb_column(&table.columns, 1);
         assert_eq!((*s0).col_size, 2);
         assert_eq!((*s1).col_size, 4);
         // start=0 for first fixed col, then start += 2 -> second offset == 2.
@@ -238,22 +222,22 @@ fn test_fill_temp_field() {
 fn test_sql_list_tables() {
     unsafe {
         let mut sql = mdb_sql_init();
-        let h = mdb_sql_open(&mut *sql, db_path_c().to_bytes())
+        let h = mdb_sql_open(&mut sql, db_path_c().to_bytes())
             .expect("mdb_sql_open failed")
             .as_ptr();
         assert!(!h.is_null(), "mdb_sql_open failed");
 
         let q = CString::new("list tables").unwrap();
-        let res = mdb_sql_run_query(&mut *sql, q.to_bytes());
+        let res = mdb_sql_run_query(&mut sql, q.to_bytes());
         assert!(
             res,
             "list tables failed: {}",
-            String::from_utf8_lossy(mdb_sql_last_error(&mut *sql)).into_owned()
+            String::from_utf8_lossy(mdb_sql_last_error(&mut sql)).into_owned()
         );
 
         // Single synthetic column named "Tables".
-        assert_eq!((*sql).num_columns, 1, "LIST TABLES should yield one column");
-        let col0 = &(&(*sql).columns)[0];
+        assert_eq!(sql.num_columns, 1, "LIST TABLES should yield one column");
+        let col0 = &(&sql.columns)[0];
         assert_eq!(
             (*col0).name_string(),
             "Tables",
@@ -261,10 +245,10 @@ fn test_sql_list_tables() {
         );
 
         let mut names = Vec::new();
-        let mdb = (*sql).mdb.as_deref_mut().expect("sql mdb handle") as *mut MdbHandle;
-        let cur_table = (*sql).cur_table.as_deref_mut().expect("cur_table") as *mut MdbTableDef;
+        let mdb = sql.mdb.as_deref_mut().expect("sql mdb handle") as *mut MdbHandle;
+        let cur_table = sql.cur_table.as_deref_mut().expect("cur_table") as *mut MdbTableDef;
         while mdb_fetch_row(&mut *mdb, &mut *cur_table) != 0 {
-            let buf = mdb_sql_bound_value(&*sql, 0);
+            let buf = mdb_sql_bound_value(&sql, 0);
             names.push(String::from_utf8_lossy(buf).into_owned());
             if names.len() >= 1000 {
                 break;
@@ -277,7 +261,7 @@ fn test_sql_list_tables() {
             "expected Customers in LIST TABLES output"
         );
 
-        mdb_sql_reset(&mut *sql);
+        mdb_sql_reset(&mut sql);
         mdb_sql_exit(sql);
     }
 }
@@ -288,36 +272,36 @@ fn test_sql_list_tables() {
 fn test_sql_describe_table() {
     unsafe {
         let mut sql = mdb_sql_init();
-        let h = mdb_sql_open(&mut *sql, db_path_c().to_bytes())
+        let h = mdb_sql_open(&mut sql, db_path_c().to_bytes())
             .expect("mdb_sql_open failed")
             .as_ptr();
         assert!(!h.is_null(), "mdb_sql_open failed");
 
         let q = CString::new("describe table Customers").unwrap();
-        let res = mdb_sql_run_query(&mut *sql, q.to_bytes());
+        let res = mdb_sql_run_query(&mut sql, q.to_bytes());
         assert!(
             res,
             "describe table failed: {}",
-            String::from_utf8_lossy(mdb_sql_last_error(&mut *sql)).into_owned()
+            String::from_utf8_lossy(mdb_sql_last_error(&mut sql)).into_owned()
         );
 
         // Three synthetic columns.
-        assert_eq!((*sql).num_columns, 3, "DESCRIBE should yield 3 columns");
+        assert_eq!(sql.num_columns, 3, "DESCRIBE should yield 3 columns");
         let mut colnames = Vec::new();
-        for j in 0..(*sql).num_columns {
-            let c = &(&(*sql).columns)[j as usize];
+        for j in 0..sql.num_columns {
+            let c = &(&sql.columns)[j as usize];
             colnames.push((*c).name_string());
         }
         eprintln!("DESCRIBE columns: {:?}", colnames);
         assert_eq!(colnames, vec!["Column Name", "Type", "Size"]);
 
         let mut rows = Vec::new();
-        let mdb = (*sql).mdb.as_deref_mut().expect("sql mdb handle") as *mut MdbHandle;
-        let cur_table = (*sql).cur_table.as_deref_mut().expect("cur_table") as *mut MdbTableDef;
+        let mdb = sql.mdb.as_deref_mut().expect("sql mdb handle") as *mut MdbHandle;
+        let cur_table = sql.cur_table.as_deref_mut().expect("cur_table") as *mut MdbTableDef;
         while mdb_fetch_row(&mut *mdb, &mut *cur_table) != 0 {
             let mut row = Vec::new();
-            for j in 0..(*sql).num_columns {
-                let buf = mdb_sql_bound_value(&*sql, j as usize);
+            for j in 0..sql.num_columns {
+                let buf = mdb_sql_bound_value(&sql, j as usize);
                 row.push(String::from_utf8_lossy(buf).into_owned());
             }
             rows.push(row);
@@ -335,7 +319,7 @@ fn test_sql_describe_table() {
             rows
         );
 
-        mdb_sql_reset(&mut *sql);
+        mdb_sql_reset(&mut sql);
         mdb_sql_exit(sql);
     }
 }

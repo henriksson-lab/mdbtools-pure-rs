@@ -312,16 +312,20 @@ pub struct _hdbc {
 pub struct _hstmt {
     pub sql: *mut MdbSQL,
     pub hdbc: *mut _hdbc,
-    pub query: [c_char; 4096],
+    pub query: Vec<u8>,
     pub lastError: [c_char; 256],
     pub sqlState: [c_char; 6],
-    pub ole_str: *mut c_char,
-    pub ole_len: usize,
+    pub ole_data: Vec<u8>,
     /// Owned list of column bindings (was a `*mut _sql_bind_info` C linked list).
     pub bind_columns: Vec<_sql_bind_info>,
     pub rows_affected: i32,
+    pub positioned: bool,
     pub icol: i32,
     pub pos: i32,
+    pub noscan: SQLULEN,
+    pub row_bind_type: SQLULEN,
+    pub metadata_id: SQLULEN,
+    pub params: Vec<Option<_sql_param_info>>,
 }
 
 /// struct _sql_bind_info
@@ -341,3 +345,121 @@ pub struct _sql_bind_info {
 
 // Note: `_mdb_odbc_ascii2unicode` is declared in mdbodbc.h but defined in
 // odbc.c; its stub lives in `crate::odbc::odbc`.
+
+// ODBC statement attributes, metadata, and parameter constants.
+pub const SQL_ATTR_CURSOR_TYPE: SQLINTEGER = 6;
+pub const SQL_ATTR_CONCURRENCY: SQLINTEGER = 7;
+pub const SQL_ATTR_CURSOR_SCROLLABLE: SQLINTEGER = -1;
+pub const SQL_ATTR_CURSOR_SENSITIVITY: SQLINTEGER = -2;
+pub const SQL_ATTR_ROW_ARRAY_SIZE: SQLINTEGER = 27;
+pub const SQL_ROWSET_SIZE: SQLINTEGER = 9;
+pub const SQL_ATTR_QUERY_TIMEOUT: SQLINTEGER = 0;
+pub const SQL_ATTR_MAX_ROWS: SQLINTEGER = 1;
+pub const SQL_ATTR_MAX_LENGTH: SQLINTEGER = 3;
+pub const SQL_ATTR_KEYSET_SIZE: SQLINTEGER = 8;
+pub const SQL_ATTR_RETRIEVE_DATA: SQLINTEGER = 11;
+pub const SQL_ATTR_NOSCAN: SQLINTEGER = 2;
+pub const SQL_ATTR_ROW_BIND_TYPE: SQLINTEGER = 5;
+pub const SQL_ATTR_METADATA_ID: SQLINTEGER = 10014;
+pub const SQL_ATTR_ASYNC_ENABLE: SQLINTEGER = 4;
+pub const SQL_ATTR_USE_BOOKMARKS: SQLINTEGER = 12;
+pub const SQL_ATTR_ROW_NUMBER: SQLINTEGER = 14;
+pub const SQL_ATTR_APP_ROW_DESC: SQLINTEGER = 10010;
+pub const SQL_ATTR_APP_PARAM_DESC: SQLINTEGER = 10011;
+pub const SQL_ATTR_IMP_ROW_DESC: SQLINTEGER = 10012;
+pub const SQL_ATTR_IMP_PARAM_DESC: SQLINTEGER = 10013;
+pub const SQL_ATTR_ROWS_FETCHED_PTR: SQLINTEGER = 26;
+pub const SQL_ATTR_ROW_STATUS_PTR: SQLINTEGER = 25;
+pub const SQL_CURSOR_FORWARD_ONLY: SQLULEN = 0;
+pub const SQL_CURSOR_STATIC: SQLULEN = 3;
+pub const SQL_CURSOR_DYNAMIC: SQLULEN = 2;
+pub const SQL_CURSOR_KEYSET_DRIVEN: SQLULEN = 1;
+pub const SQL_CONCUR_READ_ONLY: SQLULEN = 1;
+pub const SQL_CONCUR_LOCK: SQLULEN = 2;
+pub const SQL_NONSCROLLABLE: SQLULEN = 0;
+pub const SQL_SCROLLABLE: SQLULEN = 1;
+pub const SQL_UNSPECIFIED: SQLULEN = 0;
+pub const SQL_SENSITIVE: SQLULEN = 2;
+pub const SQL_INSENSITIVE: SQLULEN = 1;
+pub const SQL_RD_ON: SQLULEN = 1;
+pub const SQL_RD_OFF: SQLULEN = 0;
+pub const SQL_ASYNC_ENABLE_OFF: SQLULEN = 0;
+pub const SQL_ASYNC_ENABLE_ON: SQLULEN = 1;
+pub const SQL_UB_OFF: SQLULEN = 0;
+pub const SQL_UB_ON: SQLULEN = 1;
+pub const SQL_NOSCAN_ON: SQLULEN = 1;
+pub const SQL_NOSCAN_OFF: SQLULEN = 0;
+pub const SQL_BIND_BY_COLUMN: SQLULEN = 0;
+pub const SQL_COLUMN_PRECISION: SQLUSMALLINT = 4;
+pub const SQL_COLUMN_SCALE: SQLUSMALLINT = 5;
+pub const SQL_COLUMN_NULLABLE: SQLUSMALLINT = 7;
+pub const SQL_DESC_NULLABLE: SQLUSMALLINT = 1008;
+pub const SQL_DESC_PRECISION: SQLUSMALLINT = 1005;
+pub const SQL_DESC_SCALE: SQLUSMALLINT = 1006;
+pub const SQL_DESC_BASE_COLUMN_NAME: SQLUSMALLINT = 22;
+pub const SQL_DESC_BASE_TABLE_NAME: SQLUSMALLINT = 23;
+pub const SQL_DESC_TABLE_NAME: SQLUSMALLINT = 15;
+pub const SQL_COLUMN_TABLE_NAME: SQLUSMALLINT = 15;
+pub const SQL_API_SQLDESCRIBEPARAM: SQLUSMALLINT = 58;
+pub const SQL_API_SQLNUMPARAMS: SQLUSMALLINT = 63;
+pub const SQL_API_SQLPRIMARYKEYS: SQLUSMALLINT = 65;
+pub const SQL_API_SQLSETSTMTATTR: SQLUSMALLINT = 1020;
+pub const SQL_CURSOR_TYPE: SQLUSMALLINT = 6;
+pub const SQL_CONCURRENCY: SQLUSMALLINT = 7;
+pub const SQL_ROW_NUMBER: SQLUSMALLINT = 14;
+pub const SQL_BIND_TYPE: SQLUSMALLINT = 5;
+pub const SQL_QUERY_TIMEOUT: SQLUSMALLINT = 0;
+pub const SQL_MAX_ROWS: SQLUSMALLINT = 1;
+pub const SQL_MAX_LENGTH: SQLUSMALLINT = 3;
+pub const SQL_NOSCAN: SQLUSMALLINT = 2;
+pub const SQL_KEYSET_SIZE: SQLUSMALLINT = 8;
+pub const SQL_RETRIEVE_DATA: SQLUSMALLINT = 11;
+pub const SQL_USE_BOOKMARKS: SQLUSMALLINT = 12;
+pub const SQL_PARAM_INPUT: SQLSMALLINT = 1;
+pub const SQL_PARAM_INPUT_OUTPUT: SQLSMALLINT = 2;
+pub const SQL_PARAM_OUTPUT: SQLSMALLINT = 4;
+pub const SQL_WCHAR: SQLSMALLINT = -8;
+pub const SQL_WVARCHAR: SQLSMALLINT = -9;
+pub const SQL_WLONGVARCHAR: SQLSMALLINT = -10;
+pub const SQL_DATE: SQLSMALLINT = 9;
+pub const SQL_TIME: SQLSMALLINT = 10;
+pub const SQL_TIMESTAMP: SQLSMALLINT = 11;
+pub const SQL_C_DATE: SQLSMALLINT = 9;
+pub const SQL_C_TIME: SQLSMALLINT = 10;
+pub const SQL_C_TIMESTAMP: SQLSMALLINT = 11;
+pub const SQL_C_TYPE_DATE: SQLSMALLINT = 91;
+pub const SQL_C_TYPE_TIME: SQLSMALLINT = 92;
+pub const SQL_C_TYPE_TIMESTAMP: SQLSMALLINT = 93;
+pub const SQL_DATA_AT_EXEC: SQLLEN = -2;
+pub const SQL_LEN_DATA_AT_EXEC_OFFSET: SQLLEN = -100;
+pub const SQL_SETPARAM_VALUE_MAX: SQLLEN = -1;
+
+pub const SQL_MAX_NUMERIC_LEN: usize = 16;
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
+pub struct SQL_NUMERIC_STRUCT {
+    pub precision: SQLCHAR,
+    pub scale: SQLSCHAR,
+    pub sign: SQLCHAR,
+    pub val: [SQLCHAR; SQL_MAX_NUMERIC_LEN],
+}
+
+/// Binding buffers remain owned by the application until reset or rebound.
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct _sql_param_info {
+    pub c_type: SQLSMALLINT,
+    pub sql_type: SQLSMALLINT,
+    pub column_size: SQLULEN,
+    pub value: SQLPOINTER,
+    pub buffer_length: SQLLEN,
+    pub len_ind: *mut SQLLEN,
+}
+pub const SQL_DESC_LABEL: SQLUSMALLINT = SQL_COLUMN_LABEL;
+pub const SQL_DESC_DISPLAY_SIZE: SQLUSMALLINT = SQL_COLUMN_DISPLAY_SIZE;
+pub const SQL_DESC_TYPE_NAME: SQLUSMALLINT = SQL_COLUMN_TYPE_NAME;
+pub const SQL_DESC_CONCISE_TYPE: SQLUSMALLINT = SQL_COLUMN_TYPE;
+pub type SQLBIGINT = i64;
+pub type SQLUBIGINT = u64;
+pub type SQLDOUBLE = f64;
+pub type SQLREAL = f32;

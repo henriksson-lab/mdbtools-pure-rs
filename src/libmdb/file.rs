@@ -79,7 +79,7 @@ fn bytes_to_pathbuf(bytes: &[u8]) -> std::path::PathBuf {
 }
 
 /// Find a database file and return its path as owned bytes.
-fn mdb_find_file(file_name: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn mdb_find_file(file_name: &[u8]) -> Option<Vec<u8>> {
     if file_name.is_empty() {
         return None;
     }
@@ -117,7 +117,7 @@ fn mdb_find_file(file_name: &[u8]) -> Option<Vec<u8>> {
 fn mdb_handle_from_stream(
     stream: MdbStream,
     flags: MdbFileFlags,
-) -> Option<Box<MdbHandle>> {
+) -> std::io::Result<Box<MdbHandle>> {
     // The handle is owned as a `Box` end-to-end: the body uses safe references,
     // the error paths hand it to `mdb_close` (which now consumes the `Box`), and
     // success returns it directly.
@@ -149,14 +149,24 @@ fn mdb_handle_from_stream(
         lang_id: 0,
     })));
 
+    use std::io::{Error, ErrorKind};
     if mdb_read_pg(&mut mdb, 0) == 0 {
-        // fprintf(stderr,"Couldn't read first page.\n");
-        mdb_close(mdb);
-        return None;
+        return Err(Error::new(
+            ErrorKind::UnexpectedEof,
+            "incomplete database header",
+        ));
+    }
+    if mdb.pg_buf[..4] == [1, 0, 0, 0] {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            "Access 1.x/2.0 databases are unsupported. Convert with Access 97 or later.",
+        ));
     }
     if mdb.pg_buf[0] != 0 {
-        mdb_close(mdb);
-        return None;
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            "invalid database header",
+        ));
     }
     let jet_version = mdb_get_byte(&mdb.pg_buf, 0x14) as u32;
     match jet_version as i32 {
@@ -168,12 +178,18 @@ fn mdb_handle_from_stream(
             mdb.fmt = &MdbJet4Constants;
         }
         _ => {
-            eprintln!("Unknown Jet version: {:x}", jet_version);
-            mdb_close(mdb);
-            return None;
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                format!("Unknown Jet version: {jet_version:x}"),
+            ));
         }
     }
-
+    if mdb.fmt.pg_size > 2048 && mdb_read_pg(&mut mdb, 0) == 0 {
+        return Err(Error::new(
+            ErrorKind::UnexpectedEof,
+            "incomplete database header",
+        ));
+    }
     let tmp_key: [u8; 4] = [0xC7, 0xDA, 0x39, 0x6B];
     let n = if jet_version == MDB_VER_JET3 as u32 {
         126
@@ -190,6 +206,12 @@ fn mdb_handle_from_stream(
     };
     let code_page = mdb_get_int16(&mdb.pg_buf, 0x3c) as u16;
     let db_key = mdb_get_int32(&mdb.pg_buf, 0x3e) as u32;
+    if db_key != 0 && !matches!(jet_version as i32, MDB_VER_JET3 | MDB_VER_JET4) {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            "Encrypted Access 2007 and later databases are unsupported.",
+        ));
+    }
     let mut db_passwd = [0u8; 14];
     if jet_version == MDB_VER_JET3 as u32 {
         /* JET4 needs additional masking with the DB creation date, currently unsupported */
@@ -208,7 +230,7 @@ fn mdb_handle_from_stream(
 
     mdb_iconv_init(&mut mdb);
 
-    Some(mdb)
+    Ok(mdb)
 }
 
 /// MdbHandle *mdb_open_buffer(void *buffer, size_t len, MdbFileFlags flags)
@@ -217,38 +239,41 @@ fn mdb_handle_from_stream(
 /// we copy `buffer` into a `Box<[u8]>` and wrap it in a `Cursor`. Callers are
 /// expected to treat the buffer as read-only after this call (matches the
 /// existing `mdb_open_buffer` test usage).
-pub fn mdb_open_buffer(
-    buffer: &[u8],
-    flags: MdbFileFlags,
-) -> Option<Box<MdbHandle>> {
+pub fn mdb_open_buffer(buffer: &[u8], flags: MdbFileFlags) -> Option<Box<MdbHandle>> {
     let owned: Box<[u8]> = buffer.to_vec().into_boxed_slice();
-    mdb_handle_from_stream(MdbStream::Mem(std::io::Cursor::new(owned)), flags)
+    mdb_handle_from_stream(MdbStream::Mem(std::io::Cursor::new(owned)), flags).ok()
 }
 
 /// Open an MDB file from disk.
 pub fn mdb_open(filename: &[u8], flags: MdbFileFlags) -> Option<Box<MdbHandle>> {
-    let Some(filepath) = mdb_find_file(filename) else {
-        eprintln!("File not found");
-        return None;
-    };
+    try_open(filename, flags)
+        .inspect_err(|error| eprintln!("{error}"))
+        .ok()
+}
+
+/// Open a database while preserving the operating system or format error.
+pub fn try_open(filename: &[u8], flags: MdbFileFlags) -> std::io::Result<Box<MdbHandle>> {
+    let filepath = mdb_find_file(filename).unwrap_or_else(|| filename.to_vec());
     // Open via `OsStr` so non-UTF-8 paths work on unix.
     let path = bytes_to_pathbuf(&filepath);
 
     let writable = (flags as i32) & (MdbFileFlags::MDB_WRITABLE as i32) != 0;
     let open_res = if writable {
-        std::fs::OpenOptions::new().read(true).write(true).open(&path)
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
     } else {
         std::fs::File::open(&path)
     };
 
-    let file = match open_res {
-        Ok(f) => f,
-        Err(_) => {
-            eprintln!("Couldn't open file {}", path.display());
-            return None;
-        }
-    };
-
+    let file = open_res?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "expected a database file",
+        ));
+    }
     mdb_handle_from_stream(MdbStream::File(file), flags)
 }
 
@@ -314,14 +339,14 @@ pub fn mdb_clone_handle(mdb: &MdbHandle) -> Box<MdbHandle> {
 pub fn mdb_read_pg(mdb: &mut MdbHandle, pg: u64) -> isize {
     // Fast-path early-out reads. Can't hold a &mut across the
     // `_mdb_read_pg(mdb, ...)` call because it also takes the raw pointer.
-    if pg != 0 && (*mdb).cur_pg as u64 == pg {
-        return (*(*mdb).fmt).pg_size;
+    if pg != 0 && mdb.cur_pg as u64 == pg {
+        return mdb.fmt.pg_size;
     }
 
     let len = _mdb_read_pg(mdb, false, pg);
     //fprintf(stderr, "read page %ld type %02x\n", pg, mdb->pg_buf[0]);
     let mdb: &mut MdbHandle = &mut *mdb;
-    mdb.cur_pg = pg as u32;
+    mdb.cur_pg = if len > 0 { pg as u32 } else { 0 };
     /* kan - reset the cur_pos on a new page read */
     mdb.cur_pos = 0; /* kan */
     len
@@ -337,14 +362,27 @@ fn _mdb_read_pg(mdb: &mut MdbHandle, alt: bool, pg: u64) -> isize {
     // `fmt` is a `&'static` (copied out) and `fb` borrows a *cloned* `Rc` (not
     // `mdb`), so the stream borrow is independent of `mdb`'s field borrows —
     // leaving us free to take a `&mut` to the destination page buffer below.
-    let pg_size_isize = (*mdb.fmt).pg_size;
+    let len = read_page_bytes(mdb, alt, pg);
+    if len == 0 {
+        mdb.read_error = Some(format!("failed to read page {pg}"));
+    }
+    len
+}
+
+fn read_page_bytes(mdb: &mut MdbHandle, alt: bool, pg: u64) -> isize {
+    let pg_size_isize = mdb.fmt.pg_size;
     let pg_size = pg_size_isize as u64;
-    let offset: u64 = pg * pg_size;
+    if pg_size == 0 || pg_size > MDB_PGSIZE as u64 || pg > u32::MAX as u64 {
+        return 0;
+    }
+    let offset = pg * pg_size;
     let Some(f_rc) = mdb.f.clone() else {
         return 0;
     };
-    let db_key = f_rc.borrow().db_key;
-    let mut fb = f_rc.borrow_mut();
+    let Ok(mut fb) = f_rc.try_borrow_mut() else {
+        return 0;
+    };
+    let db_key = fb.db_key;
     let stream: &mut MdbStream = &mut fb.stream;
 
     let end_pos = match stream.seek(SeekFrom::End(0)) {
@@ -354,13 +392,13 @@ fn _mdb_read_pg(mdb: &mut MdbHandle, alt: bool, pg: u64) -> isize {
             return 0;
         }
     };
-    if end_pos < offset {
+    if end_pos < offset + pg_size {
         eprintln!("offset {} is beyond EOF", offset);
         return 0;
     }
     if let Some(s) = &mut mdb.stats {
         if s.collect != 0 {
-            s.pg_reads += 1;
+            s.pg_reads = s.pg_reads.saturating_add(1);
         }
     }
 
@@ -374,27 +412,13 @@ fn _mdb_read_pg(mdb: &mut MdbHandle, alt: bool, pg: u64) -> isize {
     } else {
         &mut mdb.pg_buf[..]
     };
-    // `fread` returns the number of bytes actually read (short read at EOF is
-    // NOT an error in C; same here). Loop to fill as much as possible.
-    let mut total: usize = 0;
-    while total < buf_slice.len() {
-        match stream.read(&mut buf_slice[total..]) {
-            Ok(0) => break, // EOF
-            Ok(n) => total += n,
-            Err(e) => {
-                eprintln!("read: {}", e);
-                return 0;
-            }
-        }
+    if stream
+        .read_exact(&mut buf_slice[..pg_size as usize])
+        .is_err()
+    {
+        return 0;
     }
-    // Zero-pad any tail beyond the short read, matching the C version.
-    for b in &mut buf_slice[total..] {
-        *b = 0;
-    }
-    /*
-     * unencrypt the page if necessary.
-     * it might make sense to cache the unencrypted data blocks?
-     */
+    buf_slice[pg_size as usize..].fill(0);
     if pg != 0 && db_key != 0 {
         let tmp_key_i: u32 = db_key ^ (pg as u32);
         let tmp_key: [u8; 4] = [
@@ -412,109 +436,102 @@ fn _mdb_read_pg(mdb: &mut MdbHandle, alt: bool, pg: u64) -> isize {
 /// void mdb_swap_pgbuf(MdbHandle *mdb)
 pub fn mdb_swap_pgbuf(mdb: &mut MdbHandle) {
     std::mem::swap(&mut mdb.pg_buf, &mut mdb.alt_pg_buf);
+    mdb.cur_pg = 0;
 }
 
 /// unsigned char mdb_get_byte(void *buf, int offset)
 pub fn mdb_get_byte(buf: &[u8], offset: i32) -> u8 {
-    buf[offset as usize]
+    buf.get(offset as usize).copied().unwrap_or_default()
 }
 
 /// unsigned char mdb_pg_get_byte(MdbHandle *mdb, int offset)
 pub fn mdb_pg_get_byte(mdb: &mut MdbHandle, offset: i32) -> u8 {
-    if offset < 0 || (offset + 1) as isize > (*mdb.fmt).pg_size {
+    if offset < 0 || offset as isize > mdb.fmt.pg_size - 1 {
         return u8::MAX;
     }
-    mdb.cur_pos += 1;
+    mdb.cur_pos = mdb.cur_pos.saturating_add(1);
     mdb.pg_buf[offset as usize]
 }
 
 /// int mdb_get_int16(void *buf, int offset)
 pub fn mdb_get_int16(buf: &[u8], offset: i32) -> i32 {
-    let o = offset as usize;
-    ((buf[o] as u32) + ((buf[o + 1] as u32) << 8)) as i32
+    buf.get(offset as usize..)
+        .and_then(|b| b.first_chunk())
+        .map(|b| i32::from(u16::from_le_bytes(*b)))
+        .unwrap_or_default()
 }
 
 /// int mdb_pg_get_int16(MdbHandle *mdb, int offset)
 pub fn mdb_pg_get_int16(mdb: &mut MdbHandle, offset: i32) -> i32 {
-    if offset < 0 || (offset + 2) as isize > (*mdb.fmt).pg_size {
+    if offset < 0 || offset as isize > mdb.fmt.pg_size - 2 {
         return -1;
     }
-    mdb.cur_pos += 2;
+    mdb.cur_pos = mdb.cur_pos.saturating_add(2);
     mdb_get_int16(&mdb.pg_buf, offset)
 }
 
 /// long mdb_get_int32_msb(void *buf, int offset)
 pub fn mdb_get_int32_msb(buf: &[u8], offset: i32) -> i64 {
-    let o = offset as usize;
-    (((buf[o] as u32) << 24)
-        + ((buf[o + 1] as u32) << 16)
-        + ((buf[o + 2] as u32) << 8)
-        + (buf[o + 3] as u32)) as i64
+    buf.get(offset as usize..)
+        .and_then(|b| b.first_chunk())
+        .map(|b| i64::from(u32::from_be_bytes(*b)))
+        .unwrap_or_default()
 }
 
 /// long mdb_get_int32(void *buf, int offset)
 pub fn mdb_get_int32(buf: &[u8], offset: i32) -> i64 {
-    let o = offset as usize;
-    ((buf[o] as u32)
-        + ((buf[o + 1] as u32) << 8)
-        + ((buf[o + 2] as u32) << 16)
-        + ((buf[o + 3] as u32) << 24)) as i64
+    buf.get(offset as usize..)
+        .and_then(|b| b.first_chunk())
+        .map(|b| i64::from(u32::from_le_bytes(*b)))
+        .unwrap_or_default()
 }
 
 /// long mdb_pg_get_int32(MdbHandle *mdb, int offset)
 pub fn mdb_pg_get_int32(mdb: &mut MdbHandle, offset: i32) -> i64 {
-    if offset < 0 || (offset + 4) as isize > (*mdb.fmt).pg_size {
+    if offset < 0 || offset as isize > mdb.fmt.pg_size - 4 {
         return -1;
     }
-    mdb.cur_pos += 4;
+    mdb.cur_pos = mdb.cur_pos.saturating_add(4);
     mdb_get_int32(&mdb.pg_buf, offset)
 }
 
 /// float mdb_get_single(void *buf, int offset)
 pub fn mdb_get_single(buf: &[u8], offset: i32) -> f32 {
-    let o = offset as usize;
-    let g: u32 = (buf[o] as u32)
-        + ((buf[o + 1] as u32) << 8)
-        + ((buf[o + 2] as u32) << 16)
-        + ((buf[o + 3] as u32) << 24);
-    f32::from_bits(g)
+    buf.get(offset as usize..)
+        .and_then(|b| b.first_chunk())
+        .map(|b| f32::from_le_bytes(*b))
+        .unwrap_or_default()
 }
 
 /// float mdb_pg_get_single(MdbHandle *mdb, int offset)
 pub fn mdb_pg_get_single(mdb: &mut MdbHandle, offset: i32) -> f32 {
-    if offset < 0 || (offset + 4) as isize > (*mdb.fmt).pg_size {
+    if offset < 0 || offset as isize > mdb.fmt.pg_size - 4 {
         return -1.0;
     }
-    mdb.cur_pos += 4;
+    mdb.cur_pos = mdb.cur_pos.saturating_add(4);
     mdb_get_single(&mdb.pg_buf, offset)
 }
 
 /// double mdb_get_double(void *buf, int offset)
 pub fn mdb_get_double(buf: &[u8], offset: i32) -> f64 {
-    let o = offset as usize;
-    let g: u64 = (buf[o] as u64)
-        + ((buf[o + 1] as u64) << 8)
-        + ((buf[o + 2] as u64) << 16)
-        + ((buf[o + 3] as u64) << 24)
-        + ((buf[o + 4] as u64) << 32)
-        + ((buf[o + 5] as u64) << 40)
-        + ((buf[o + 6] as u64) << 48)
-        + ((buf[o + 7] as u64) << 56);
-    f64::from_bits(g)
+    buf.get(offset as usize..)
+        .and_then(|b| b.first_chunk())
+        .map(|b| f64::from_le_bytes(*b))
+        .unwrap_or_default()
 }
 
 /// double mdb_pg_get_double(MdbHandle *mdb, int offset)
 pub fn mdb_pg_get_double(mdb: &mut MdbHandle, offset: i32) -> f64 {
-    if offset < 0 || (offset + 8) as isize > (*mdb.fmt).pg_size {
+    if offset < 0 || offset as isize > mdb.fmt.pg_size - 8 {
         return -1.0;
     }
-    mdb.cur_pos += 8;
+    mdb.cur_pos = mdb.cur_pos.saturating_add(8);
     mdb_get_double(&mdb.pg_buf, offset)
 }
 
 /// int mdb_set_pos(MdbHandle *mdb, int pos)
 pub fn mdb_set_pos(mdb: &mut MdbHandle, pos: i32) -> i32 {
-    if pos < 0 || pos as isize >= (*mdb.fmt).pg_size {
+    if pos < 0 || pos as isize >= mdb.fmt.pg_size {
         return 0;
     }
 
@@ -525,4 +542,17 @@ pub fn mdb_set_pos(mdb: &mut MdbHandle, pos: i32) -> i32 {
 /// int mdb_get_pos(MdbHandle *mdb)
 pub fn mdb_get_pos(mdb: &MdbHandle) -> i32 {
     mdb.cur_pos as i32
+}
+
+pub(crate) fn page_exists(mdb: &MdbHandle, page: u32) -> std::io::Result<bool> {
+    let file = mdb
+        .f
+        .as_ref()
+        .ok_or_else(|| std::io::Error::other("no open database"))?;
+    let mut f = file
+        .try_borrow_mut()
+        .map_err(|_| std::io::Error::other("database is busy"))?;
+    let end = f.stream.seek(SeekFrom::End(0))?;
+    // A partial final page must reach the normal short-read error path.
+    Ok(u64::from(page) * (mdb.fmt.pg_size as u64) < end)
 }

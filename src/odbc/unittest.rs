@@ -107,6 +107,9 @@ unsafe fn print_diag(label: &str, henv_: HENV, hdbc_: HDBC, hstmt_: SQLHSTMT) {
 }
 
 /// int main(int argc, char **argv);  (renamed from `main` for library build)
+///
+/// # Safety
+/// Run exclusively, with no concurrent use of the test program globals.
 pub unsafe fn unittest_main(_argc: i32, _argv: *mut *mut c_char) -> i32 {
     let mut i: i32;
 
@@ -236,6 +239,7 @@ pub unsafe fn unittest_main(_argc: i32, _argv: *mut *mut c_char) -> i32 {
                 length as i32,
             );
         }
+        SQLFreeStmt(hstmt, SQL_UNBIND);
         if retcode != SQL_NO_DATA_FOUND {
             printStatementError(hstmt, "problem with SQLFetch");
             return 1;

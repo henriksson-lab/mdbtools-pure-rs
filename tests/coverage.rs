@@ -8,9 +8,7 @@ use mdbtools::libmdb::fakeglib::*;
 use mdbtools::mdbtools::*;
 
 use mdbtools::libmdb::catalog::{mdb_catalog_entry, mdb_read_catalog};
-use mdbtools::libmdb::data::{
-    mdb_bind_column, mdb_col_bound_ptr, mdb_fetch_row, mdb_rewind_table,
-};
+use mdbtools::libmdb::data::{mdb_bind_column, mdb_col_bound_ptr, mdb_fetch_row, mdb_rewind_table};
 use mdbtools::libmdb::file::{mdb_close, mdb_open};
 use mdbtools::libmdb::index::mdb_read_indices;
 use mdbtools::libmdb::table::{
@@ -35,7 +33,11 @@ unsafe fn cstr(p: *const c_char) -> String {
 }
 
 /// Fetch the whole table into Vec<Vec<String>> using a fresh bind.
-unsafe fn read_all_rows(mdb: *mut MdbHandle, table: *mut MdbTableDef, cap: usize) -> Vec<Vec<String>> {
+unsafe fn read_all_rows(
+    mdb: *mut MdbHandle,
+    table: *mut MdbTableDef,
+    cap: usize,
+) -> Vec<Vec<String>> {
     let ncols = (*table).num_cols as usize;
     mdb_rewind_table(&mut *table);
     for i in 0..ncols {
@@ -68,7 +70,7 @@ fn test_all_user_tables_parse() {
 
         let mut user_tables = 0;
         for i in 0..catalog.len() {
-            let entry = mdb_catalog_entry(catalog, i as usize);
+            let entry = mdb_catalog_entry(catalog, i);
             if mdb_is_system_table(&*entry) != 0 {
                 continue;
             }
@@ -76,16 +78,16 @@ fn test_all_user_tables_parse() {
             let mut table = mdb_read_table(&mut *mdb, &mut *(entry))
                 .unwrap_or_else(|| panic!("read_table failed for `{name}`"));
             assert!(
-                mdb_read_columns(&mut *mdb, &mut *table),
+                mdb_read_columns(&mut *mdb, &mut table),
                 "read_columns failed for `{name}`"
             );
-            let ncols = (*table).num_cols;
+            let ncols = table.num_cols;
             assert!(ncols > 0, "table `{name}` has no columns");
 
             let rows = read_all_rows(&mut *mdb, &mut *table, 5);
             eprintln!(
                 "table `{name}`: {ncols} cols, {} declared rows, fetched {} (capped at 5)",
-                (*table).num_rows,
+                table.num_rows,
                 rows.len()
             );
             user_tables += 1;
@@ -104,27 +106,26 @@ fn test_read_indices() {
     {
         let mut mdb = mdb_open(path_c("nwind.mdb").to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed");
-        let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
+        let _ = mdb_read_catalog(&mut (mdb), MDB_TABLE);
 
         let tname = CString::new("Customers").unwrap();
-        let mut table = mdb_read_table_by_name(&mut *(mdb), tname.to_bytes(), MDB_TABLE)
+        let mut table = mdb_read_table_by_name(&mut (mdb), tname.to_bytes(), MDB_TABLE)
             .expect("table not found");
-        let _ = mdb_read_columns(&mut *mdb, &mut *table);
+        let _ = mdb_read_columns(&mut mdb, &mut table);
 
-        mdb_read_indices(&mut *mdb, &mut *table);
+        mdb_read_indices(&mut mdb, &mut table);
         eprintln!(
             "Customers: num_idxs={}, num_real_idxs={}",
-            (*table).num_idxs,
-            (*table).num_real_idxs
+            table.num_idxs, table.num_real_idxs
         );
-        assert!(!(*table).indices.is_empty(), "indices array not populated");
+        assert!(!table.indices.is_empty(), "indices array not populated");
         assert_eq!(
-            (&(*table).indices).len() as u32,
-            (*table).num_idxs,
+            table.indices.len() as u32,
+            table.num_idxs,
             "indices array length disagrees with num_idxs"
         );
         // A table with a CustomerID primary key must have at least one index.
-        assert!((*table).num_idxs >= 1, "expected at least one index");
+        assert!(table.num_idxs >= 1, "expected at least one index");
         mdb_close(mdb);
     }
 }
@@ -136,16 +137,16 @@ fn test_datatype_conversion() {
     unsafe {
         let mut mdb = mdb_open(path_c("nwind.mdb").to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed");
-        let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
+        let _ = mdb_read_catalog(&mut (mdb), MDB_TABLE);
 
         let tname = CString::new("Orders").unwrap();
-        let mut table = mdb_read_table_by_name(&mut *(mdb), tname.to_bytes(), MDB_TABLE)
+        let mut table = mdb_read_table_by_name(&mut (mdb), tname.to_bytes(), MDB_TABLE)
             .expect("table not found");
-        let _ = mdb_read_columns(&mut *mdb, &mut *table);
-        let cols = &(*table).columns;
+        let _ = mdb_read_columns(&mut mdb, &mut table);
+        let cols = &table.columns;
 
         // map column name -> (index, type)
-        let ncols = (*table).num_cols as usize;
+        let ncols = table.num_cols as usize;
         let mut colmeta = Vec::new();
         for i in 0..ncols {
             let c = mdb_column(cols, i);
@@ -154,7 +155,7 @@ fn test_datatype_conversion() {
         eprintln!("Orders columns: {:?}", colmeta);
 
         let rows = read_all_rows(&mut *mdb, &mut *table, 3);
-        assert!(rows.len() > 0, "Orders returned no rows");
+        assert!(!rows.is_empty(), "Orders returned no rows");
         eprintln!("Orders row 0: {:?}", rows[0]);
 
         // Find a datetime column and confirm its value is non-empty for row 0.
@@ -192,15 +193,15 @@ fn test_accdb_format() {
 
         let mut found_user = false;
         for i in 0..catalog.len() {
-            let entry = mdb_catalog_entry(catalog, i as usize);
+            let entry = mdb_catalog_entry(catalog, i);
             if mdb_is_system_table(&*entry) != 0 {
                 continue;
             }
             let name = (*entry).name_str().into_owned();
             let mut table = mdb_read_table(&mut *mdb, &mut *(entry))
                 .unwrap_or_else(|| panic!("read_table failed for accdb `{name}`"));
-            assert!(mdb_read_columns(&mut *mdb, &mut *table));
-            eprintln!("accdb table `{name}`: {} cols", (*table).num_cols);
+            assert!(mdb_read_columns(&mut *mdb, &mut table));
+            eprintln!("accdb table `{name}`: {} cols", table.num_cols);
             let _ = read_all_rows(&mut *mdb, &mut *table, 3);
             found_user = true;
         }

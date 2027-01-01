@@ -15,11 +15,8 @@
 //!               └── Row<'a>  (borrows &MdbTableDef; tied to next fetch)
 //! ```
 //!
-//! The remaining `unsafe` is confined to owner boundaries: `Box::from_raw` /
-//! `Box::into_raw` paired with the two `unsafe fn`s `mdb_close` and
-//! `mdb_free_tabledef`.
-//!
-//! There is also a small [`Sql`] wrapper over the SQL engine (`MdbSQL`).
+//! [`crate::safe::Sql`] wraps the SQL engine. Use the fallible `try_*` methods
+//! when a failed read must be distinguished from an absent result.
 
 use std::ffi::CString;
 use std::io;
@@ -102,7 +99,6 @@ impl RowRecord {
             values: self.values.iter(),
         }
     }
-
 }
 
 /// Iterator over values in an owned [`RowRecord`].
@@ -228,15 +224,21 @@ impl Db {
         })?;
         let cpath = CString::new(s)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL byte"))?;
-        let mdb = mdb_open(cpath.to_bytes(), flags)
-            .ok_or_else(|| io::Error::other(format!("mdb_open failed for `{}`", p.display())))?;
+        let mdb = crate::libmdb::file::try_open(cpath.to_bytes(), flags)
+            .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", p.display())))?;
         Ok(Db { mdb: Some(mdb) })
     }
 
     /// Wrap an already-opened owned handle (e.g. from `mdb_clone_handle`). On
     /// drop, `mdb_close` will be called.
-    pub fn from_box(mdb: Box<MdbHandle>) -> Self {
-        Db { mdb: Some(mdb) }
+    pub fn from_box(mdb: Box<MdbHandle>) -> io::Result<Self> {
+        if mdb.f.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "handle has no open database",
+            ));
+        }
+        Ok(Db { mdb: Some(mdb) })
     }
 
     #[inline]
@@ -253,11 +255,25 @@ impl Db {
     ///
     /// `MDB_VER_JET3 = 0`, `MDB_VER_JET4 = 1`, etc.
     pub fn jet_version(&self) -> u32 {
-        self.handle().f.as_ref().unwrap().borrow().jet_version
+        self.try_jet_version().unwrap_or(u32::MAX)
+    }
+
+    /// Return the format version or an error for an unavailable handle.
+    pub fn try_jet_version(&self) -> io::Result<u32> {
+        let f = self
+            .handle()
+            .f
+            .as_ref()
+            .ok_or_else(|| io::Error::other("database closed"))?;
+        let file = f
+            .try_borrow()
+            .map_err(|_| io::Error::other("database is busy"))?;
+        Ok(file.jet_version)
     }
 
     /// Read `page` into the database handle's page buffer and return it.
     pub fn read_page(&mut self, page: u64) -> io::Result<&[u8]> {
+        self.handle_box_mut().read_error = None;
         let rc = mdb_read_pg(self.handle_box_mut(), page);
         if rc == 0 {
             Err(io::Error::new(
@@ -280,19 +296,28 @@ impl Db {
     /// The returned `Catalog` borrows from `self`; you can iterate its
     /// entries, look up by name, etc.
     pub fn read_catalog(&mut self, obj_type: i32) -> Option<Catalog<'_>> {
-        if !mdb_read_catalog(self.handle_box_mut(), obj_type) {
-            return None;
+        self.try_read_catalog(obj_type).ok()
+    }
+
+    /// Read the catalog and retain diagnostics for unreadable pages.
+    pub fn try_read_catalog(&mut self, obj_type: i32) -> io::Result<Catalog<'_>> {
+        self.handle_box_mut().read_error = None;
+        if !mdb_read_catalog(self.handle_box_mut(), obj_type) || self.handle().read_error.is_some()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                self.handle()
+                    .read_error
+                    .clone()
+                    .unwrap_or_else(|| "invalid database catalog".into()),
+            ));
         }
-        Some(Catalog {
-            mdb: self.handle(),
-        })
+        Ok(Catalog { mdb: self.handle() })
     }
 
     /// Read catalog objects into owned Rust metadata.
     pub fn catalog_objects(&mut self, obj_type: i32) -> io::Result<Vec<CatalogObject>> {
-        let catalog = self
-            .read_catalog(obj_type)
-            .ok_or_else(|| io::Error::other("mdb_read_catalog returned NULL"))?;
+        let catalog = self.try_read_catalog(obj_type)?;
         Ok((&catalog).into_iter().map(|entry| entry.info()).collect())
     }
 
@@ -320,16 +345,31 @@ impl Db {
         let cname = CString::new(name).map_err(|_| {
             io::Error::new(io::ErrorKind::InvalidInput, "table name contains NUL byte")
         })?;
-        let mut tabledef = mdb_read_table_by_name(self.handle_box_mut(), cname.to_bytes(), MDB_TABLE)
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::NotFound, format!("table `{name}` not found"))
-            })?;
-        if !mdb_read_columns(self.handle_box_mut(), &mut tabledef) {
+        self.handle_box_mut().read_error = None;
+        let mut tabledef =
+            mdb_read_table_by_name(self.handle_box_mut(), cname.to_bytes(), MDB_TABLE).ok_or_else(
+                || {
+                    if let Some(msg) = self.handle().read_error.as_ref() {
+                        io::Error::new(io::ErrorKind::InvalidData, msg.clone())
+                    } else {
+                        io::Error::new(io::ErrorKind::NotFound, format!("table `{name}` not found"))
+                    }
+                },
+            )?;
+        if !mdb_read_columns(self.handle_box_mut(), &mut tabledef)
+            || self.handle().read_error.is_some()
+        {
             // free the partial table so we don't leak
             mdb_free_tabledef(tabledef);
-            return Err(io::Error::other(format!(
-                "failed to read columns for table `{name}`"
-            )));
+            let detail = self
+                .handle()
+                .read_error
+                .as_deref()
+                .unwrap_or("invalid column definitions");
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("failed to read columns for table `{name}`: {detail}"),
+            ));
         }
         Ok(Table {
             tabledef: Some(tabledef),
@@ -354,7 +394,7 @@ impl Db {
 
     /// Read a whole table into owned Rust metadata and row values.
     pub fn try_table_data(&mut self, name: &str) -> io::Result<TableData> {
-        Ok(self.try_read_table(name)?.read_all())
+        self.try_read_table(name)?.try_read_all()
     }
 
     /// Read metadata for all user tables.
@@ -408,9 +448,7 @@ pub struct Catalog<'a> {
 
 impl std::fmt::Debug for Catalog<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Catalog")
-            .field("len", &self.len())
-            .finish()
+        f.debug_struct("Catalog").field("len", &self.len()).finish()
     }
 }
 
@@ -440,7 +478,7 @@ impl<'a> Catalog<'a> {
             return None;
         }
         Some(CatalogEntry {
-            entry: mdb_catalog_entry_ref(&self.mdb.catalog, idx),
+            entry: mdb_catalog_entry_ref(&self.mdb.catalog, idx)?,
         })
     }
 
@@ -493,7 +531,7 @@ impl<'a> Iterator for CatalogIter<'a> {
 
     fn next(&mut self) -> Option<Self::Item> {
         if self.idx < self.len {
-            let entry = mdb_catalog_entry_ref(&self.mdb.catalog, self.idx);
+            let entry = mdb_catalog_entry_ref(&self.mdb.catalog, self.idx)?;
             self.idx += 1;
             return Some(CatalogEntry { entry });
         }
@@ -545,7 +583,7 @@ impl<'a> CatalogEntry<'a> {
 
     /// Page number (or, for non-table objects, the location of the object).
     pub fn page(&self) -> u64 {
-        self.entry().table_pg as u64
+        self.entry().table_pg
     }
 
     /// True if this is a system table (e.g. `MSysObjects`).
@@ -616,13 +654,13 @@ impl<'a> Table<'a> {
 
     /// Number of columns.
     pub fn num_cols(&self) -> u32 {
-        self.table().num_cols as u32
+        self.table().num_cols
     }
 
     /// Declared row count (note: this is the count stored in the table
     /// metadata, not the count of rows you'd see by iterating).
     pub fn num_rows(&self) -> u32 {
-        self.table().num_rows as u32
+        self.table().num_rows
     }
 
     /// Iterator over the table's columns.
@@ -657,18 +695,32 @@ impl<'a> Table<'a> {
         TableData { info, rows }
     }
 
+    /// Collect all rows, propagating database errors instead of returning a partial snapshot.
+    pub fn try_read_all(&mut self) -> io::Result<TableData> {
+        let info = self.info();
+        let mut scan = self.rows();
+        let mut rows = Vec::new();
+        while let Some(row) = scan.try_next_row()? {
+            rows.push(row.to_record());
+        }
+        Ok(TableData { info, rows })
+    }
+
     /// Start a row scan. The returned `Rows` borrows from `self` mutably;
     /// only one row scan can be active at a time.
     ///
-    /// Each call binds one `MDB_BIND_SIZE` (16 KiB) buffer per column. Memo /
-    /// OLE columns are read into the same buffer up to `MDB_BIND_SIZE` bytes
-    /// (the same behaviour you get from the C `mdb-export` tool).
+    /// Each call binds one `MDB_BIND_SIZE` (16 KiB) buffer per column. Memo
+    /// text is limited by that buffer. Read OLE objects with [`Row::try_ole`].
     pub fn rows(&mut self) -> Rows<'_> {
+        self.mdb.read_error = None;
         let ncols = self.num_cols() as usize;
         {
-            let def = self.table_mut();
+            let def = self.tabledef.as_deref_mut().unwrap();
             for i in 0..ncols {
-                mdb_bind_column(def, (i + 1) as i32, MDB_BIND_SIZE);
+                if mdb_bind_column(def, (i + 1) as i32, MDB_BIND_SIZE) < 0 {
+                    self.mdb.read_error = Some(format!("cannot bind column {}", i + 1));
+                    break;
+                }
             }
             mdb_rewind_table(def);
         }
@@ -742,7 +794,7 @@ impl<'a> Iterator for ColumnsIter<'a> {
 
     fn next(&mut self) -> Option<Self::Item> {
         if self.idx < self.len {
-            let col = mdb_column_ref(&self.table.columns, self.idx);
+            let col = mdb_column_ref(&self.table.columns, self.idx)?;
             self.idx += 1;
             return Some(Column { col });
         }
@@ -776,13 +828,13 @@ impl<'a> Column<'a> {
         self.col
     }
 
-    /// Column name as a lossy UTF-8 `&str`. For the exact codepage bytes use
+    /// Column name as a lossy UTF-8 `&str`. For the formatted bytes use
     /// [`name_bytes`](Self::name_bytes).
     pub fn name(&self) -> &str {
         self.column().name().to_str().unwrap_or("")
     }
 
-    /// Column name as raw codepage `&[u8]` (no charset conversion).
+    /// Column name as formatted `&[u8]`.
     pub fn name_bytes(&self) -> &[u8] {
         self.column().name().to_bytes()
     }
@@ -855,19 +907,38 @@ impl<'a> Rows<'a> {
     /// drop / finish using it before calling `next_row` again (Rust enforces
     /// this).
     pub fn next_row(&mut self) -> Option<Row<'_>> {
+        self.try_next_row().ok().flatten()
+    }
+
+    /// Fetch one row, distinguishing end of input from a failed read.
+    pub fn try_next_row(&mut self) -> io::Result<Option<Row<'_>>> {
         if self.exhausted {
-            return None;
+            return Ok(None);
         }
-        let rc = mdb_fetch_row(self.mdb, self.def);
-        if rc == 0 {
+        let rc = if self.mdb.read_error.is_some() {
+            0
+        } else {
+            // The safe API owns MDB_BIND_SIZE buffers. A caller may have
+            // configured smaller bindings for separate low-level operations.
+            let previous = std::mem::replace(&mut self.mdb.bind_size, MDB_BIND_SIZE);
+            let result = mdb_fetch_row(self.mdb, self.def);
+            self.mdb.bind_size = previous;
+            result
+        };
+        if let Some(error) = self.mdb.read_error.as_deref() {
+            self.exhausted = true;
+            return Err(io::Error::new(io::ErrorKind::InvalidData, error.to_owned()));
+        }
+        Ok(if rc == 0 {
             self.exhausted = true;
             None
         } else {
             Some(Row {
+                mdb: self.mdb,
                 def: self.def,
                 ncols: self.ncols,
             })
-        }
+        })
     }
 
     /// Convenience: collect the next row's columns as owned `String`s (lossy
@@ -877,7 +948,7 @@ impl<'a> Rows<'a> {
     }
 
     /// Convenience: collect the next row's columns as owned raw byte values
-    /// (codepage-faithful, no charset conversion). Returns `None` at
+    /// (as formatted by the binding). Returns `None` at
     /// end-of-table.
     pub fn next_byte_values(&mut self) -> Option<Vec<Vec<u8>>> {
         self.next_row().map(|row| row.to_byte_values())
@@ -902,6 +973,7 @@ impl FusedIterator for Rows<'_> {}
 /// A view of the most recently fetched row. Lifetime borrows the `Rows`
 /// iterator, so the view is invalidated by the next fetch.
 pub struct Row<'a> {
+    mdb: &'a mut MdbHandle,
     def: &'a MdbTableDef,
     ncols: usize,
 }
@@ -923,19 +995,45 @@ impl<'a> Row<'a> {
         self.ncols == 0
     }
 
-    /// Byte-faithful value of column `idx`, or `None` if `idx` is out of range.
-    ///
-    /// Each column owns a NUL-terminated buffer that the `mdb_*` C API formats
-    /// the value into per the column type. This returns those raw bytes
-    /// (sliced to the bound length, trimmed at the first NUL) **without any
-    /// charset conversion** — the bytes are in the database's codepage. Use this
-    /// when you need the exact bytes; use [`get`](Self::get) for a lossy UTF-8
-    /// `&str` view convenient for display.
+    /// Read the complete binary OLE object, or return None for a NULL field.
+    /// The column must have type MDB_OLE. This preserves the row binding so
+    /// that callers can read the same object again.
+    pub fn try_ole(&mut self, idx: usize) -> io::Result<Option<Vec<u8>>> {
+        let col = self
+            .def
+            .columns
+            .get(idx)
+            .filter(|c| c.col_type == crate::MDB_OLE)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "expected an OLE column"))?;
+        if col.cur_value_is_null != 0 {
+            return Ok(None);
+        }
+        let mut scratch = MdbColumn {
+            col_type: col.col_type,
+            cur_value_start: col.cur_value_start,
+            cur_value_len: col.cur_value_len,
+            cur_value_is_null: 0,
+            bound: true,
+            bound_value: col.bound_value.clone(),
+            ..Default::default()
+        };
+        let previous = std::mem::replace(&mut self.mdb.bind_size, MDB_BIND_SIZE);
+        let bytes = crate::libmdb::data::mdb_ole_read_full(self.mdb, &mut scratch);
+        self.mdb.bind_size = previous;
+        if let Some(msg) = self.mdb.read_error.take() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, msg));
+        }
+        Ok(Some(bytes))
+    }
+
+    /// Formatted binding bytes up to the first NUL. Text has already been
+    /// decoded. For OLE this is a descriptor prefix. Use [`Row::try_ole`]
+    /// to retrieve the object itself.
     pub fn get_bytes(&self, idx: usize) -> Option<&[u8]> {
         if idx >= self.ncols {
             return None;
         }
-        let col = mdb_column_ref(&self.def.columns, idx);
+        let col = mdb_column_ref(&self.def.columns, idx)?;
         let len = mdb_col_bound_len(col) as usize;
         let buf = mdb_col_bound_value(col);
         // Some columns NUL-terminate within `len`; trim to the first NUL.
@@ -958,7 +1056,7 @@ impl<'a> Row<'a> {
         RowIter { row: self, idx: 0 }
     }
 
-    /// Iterate column values as raw codepage `&[u8]` (no charset conversion).
+    /// Iterate column values as formatted `&[u8]`.
     pub fn iter_bytes(&self) -> RowBytesIter<'_> {
         RowBytesIter { row: self, idx: 0 }
     }
@@ -968,7 +1066,7 @@ impl<'a> Row<'a> {
         self.iter().map(str::to_owned).collect()
     }
 
-    /// Copy this borrowed row into owned raw byte values (codepage-faithful).
+    /// Copy this borrowed row into owned raw byte values (as formatted by the binding).
     pub fn to_byte_values(&self) -> Vec<Vec<u8>> {
         self.iter_bytes().map(<[u8]>::to_vec).collect()
     }
@@ -1015,7 +1113,7 @@ impl<'a> Iterator for RowIter<'a> {
 impl ExactSizeIterator for RowIter<'_> {}
 impl FusedIterator for RowIter<'_> {}
 
-/// Iterator over raw codepage `&[u8]` column values in a [`Row`] (no charset
+/// Iterator over formatted `&[u8]` column values in a [`Row`] (no charset
 /// conversion). The byte-faithful counterpart of [`RowIter`].
 #[derive(Debug)]
 pub struct RowBytesIter<'a> {
@@ -1085,15 +1183,17 @@ impl Sql {
         let cpath = CString::new(s)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL byte"))?;
         let mut boxed = mdb_sql_init();
-        let h = mdb_sql_open(&mut boxed, cpath.to_bytes());
-        if h.is_none() {
-            // `mdb_sql_exit` frees the state; surrender ownership to it.
-            mdb_sql_exit(boxed);
-            return Err(io::Error::other(format!(
-                "mdb_sql_open failed for `{}`",
-                p.display()
-            )));
-        }
+        let open = |path: &[u8]| crate::libmdb::file::try_open(path, MdbFileFlags::MDB_NOFLAGS);
+        let path = cpath.to_bytes();
+        let db = open(path)
+            .or_else(|e| {
+                if e.kind() != io::ErrorKind::NotFound || path.ends_with(b".mdb") {
+                    return Err(e);
+                }
+                open(&[path, b".mdb"].concat())
+            })
+            .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", p.display())))?;
+        boxed.mdb = Some(db);
         Ok(Sql { sql: Some(boxed) })
     }
 
@@ -1118,15 +1218,22 @@ impl Sql {
         let q = CString::new(sql_text).map_err(|_| {
             io::Error::new(io::ErrorKind::InvalidInput, "SQL text contains NUL byte")
         })?;
+        if let Some(db) = self.sql_box_mut().mdb.as_deref_mut() {
+            db.read_error = None;
+        }
         let ok = mdb_sql_run_query(self.sql_box_mut(), q.to_bytes());
         if !ok {
-            return Err(io::Error::other("mdb_sql_run_query failed"));
+            let detail = crate::sql::mdbsql::mdb_sql_last_error(self.sql_box_mut());
+            let message = String::from_utf8_lossy(detail);
+            return Err(io::Error::other(format!("SQL query failed: {message}")));
         }
-        // After a successful query, sql.cur_table is the result-set table
-        // and sql.columns + sql.bound_values describe the bound output
-        // buffers.
-        if self.sql().cur_table.is_none() {
-            return Err(io::Error::other("query did not produce a result table"));
+        if let Some(msg) = self
+            .sql()
+            .mdb
+            .as_deref()
+            .and_then(|db| db.read_error.as_ref())
+        {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, msg.clone()));
         }
         Ok(SqlRows {
             sql: self.sql_box_mut(),
@@ -1178,14 +1285,14 @@ impl<'a> SqlRows<'a> {
     }
 
     /// Name of column `idx` as a lossy UTF-8 `&str`, or `None` if out of range.
-    /// For the exact codepage bytes use [`column_name_bytes`](Self::column_name_bytes).
+    /// For the formatted bytes use [`column_name_bytes`](Self::column_name_bytes).
     pub fn column_name(&self, idx: usize) -> Option<&str> {
         // Preserves the original semantics: `None` when out of range OR when the
         // name is not valid UTF-8.
         std::str::from_utf8(self.column_name_bytes(idx)?).ok()
     }
 
-    /// Name of column `idx` as raw codepage `&[u8]` (no charset conversion), or
+    /// Name of column `idx` as formatted `&[u8]`, or
     /// `None` if out of range.
     pub fn column_name_bytes(&self, idx: usize) -> Option<&[u8]> {
         let s = self.sql();
@@ -1206,20 +1313,34 @@ impl<'a> SqlRows<'a> {
 
     /// Fetch the next row of the result set, or `None` at the end.
     pub fn next_row(&mut self) -> Option<SqlRow<'_>> {
+        self.try_next_row().ok().flatten()
+    }
+
+    /// Fetch one row, distinguishing end of input from a failed read.
+    pub fn try_next_row(&mut self) -> io::Result<Option<SqlRow<'_>>> {
         if self.exhausted {
-            return None;
+            return Ok(None);
         }
         // `mdb_sql_fetch_cur_row` fetches against the SQL state's own current
         // table, taking disjoint `&mut` borrows of `sql.mdb` and
         // `sql.cur_table` internally — no interior aliasing needed here. It
         // returns 0 when there is no current table (treated as end-of-rows).
         let rc = mdb_sql_fetch_cur_row(self.sql);
-        if rc == 0 {
+        if let Some(error) = self
+            .sql
+            .mdb
+            .as_deref()
+            .and_then(|db| db.read_error.as_deref())
+        {
+            self.exhausted = true;
+            return Err(io::Error::new(io::ErrorKind::InvalidData, error.to_owned()));
+        }
+        Ok(if rc == 0 {
             self.exhausted = true;
             None
         } else {
             Some(SqlRow { sql: self.sql })
-        }
+        })
     }
 
     /// Convenience: collect the next SQL result row as owned `String`s (lossy
@@ -1229,7 +1350,7 @@ impl<'a> SqlRows<'a> {
     }
 
     /// Convenience: collect the next SQL result row as owned raw byte values
-    /// (codepage-faithful, no charset conversion).
+    /// (as formatted by the binding).
     pub fn next_byte_values(&mut self) -> Option<Vec<Vec<u8>>> {
         self.next_row().map(|row| row.to_byte_values())
     }
@@ -1295,9 +1416,7 @@ pub struct SqlRow<'a> {
 
 impl std::fmt::Debug for SqlRow<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SqlRow")
-            .field("len", &self.len())
-            .finish()
+        f.debug_struct("SqlRow").field("len", &self.len()).finish()
     }
 }
 
@@ -1317,11 +1436,9 @@ impl<'a> SqlRow<'a> {
         self.len() == 0
     }
 
-    /// Byte-faithful value of column `idx`: the bound column's NUL-terminated
-    /// value bytes **without charset conversion** (database codepage). `&[]` for
-    /// a column that is in range but not bound to a value; `None` if `idx` is
-    /// out of range. Use this for exact bytes; [`get`](Self::get) is the lossy
-    /// UTF-8 view.
+    /// Formatted binding bytes up to the first NUL. Text has already been
+    /// decoded. For OLE this is a descriptor prefix. To retrieve a binary
+    /// object, read the table directly with [`Row::try_ole`].
     pub fn get_bytes(&self, idx: usize) -> Option<&[u8]> {
         let s = self.sql();
         if idx >= s.num_columns as usize {
@@ -1334,7 +1451,7 @@ impl<'a> SqlRow<'a> {
 
     /// Get column `idx` as a lossy UTF-8 `&str`. The SQL engine binds each
     /// column to a `cur_table` column; we read its value bytes on demand. For
-    /// the exact codepage bytes use [`get_bytes`](Self::get_bytes).
+    /// the formatted bytes use [`get_bytes`](Self::get_bytes).
     pub fn get(&self, idx: usize) -> Option<&str> {
         self.get_bytes(idx).map(cstr_to_str)
     }
@@ -1344,7 +1461,7 @@ impl<'a> SqlRow<'a> {
         SqlRowIter { row: self, idx: 0 }
     }
 
-    /// Iterate column values as raw codepage `&[u8]` (no charset conversion).
+    /// Iterate column values as formatted `&[u8]`.
     pub fn iter_bytes(&self) -> SqlRowBytesIter<'_> {
         SqlRowBytesIter { row: self, idx: 0 }
     }
@@ -1355,7 +1472,7 @@ impl<'a> SqlRow<'a> {
     }
 
     /// Copy this borrowed SQL result row into owned raw byte values
-    /// (codepage-faithful, no charset conversion).
+    /// (as formatted by the binding).
     pub fn to_byte_values(&self) -> Vec<Vec<u8>> {
         self.iter_bytes().map(<[u8]>::to_vec).collect()
     }
@@ -1402,7 +1519,7 @@ impl<'a> Iterator for SqlRowIter<'a> {
 impl ExactSizeIterator for SqlRowIter<'_> {}
 impl FusedIterator for SqlRowIter<'_> {}
 
-/// Iterator over raw codepage `&[u8]` column values in a [`SqlRow`] (no charset
+/// Iterator over formatted `&[u8]` column values in a [`SqlRow`] (no charset
 /// conversion). The byte-faithful counterpart of [`SqlRowIter`].
 #[derive(Debug)]
 pub struct SqlRowBytesIter<'a> {

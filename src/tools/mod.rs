@@ -8,6 +8,32 @@
 //! The unified binary (`src/bin/mdbtools.rs`) wires each module into a clap
 //! subcommand and dispatches to its `run`.
 
+// The frontends are callable from other Rust code. A closed pipe must
+// report a command failure instead of unwinding through the caller.
+macro_rules! output {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        if write!(std::io::stdout().lock(),$($arg)*).is_err(){return 1;}
+    }};
+}
+macro_rules! outputln {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        if writeln!(std::io::stdout().lock(),$($arg)*).is_err(){return 1;}
+    }};
+}
+macro_rules! eprintln {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _=writeln!(std::io::stderr().lock(),$($arg)*);
+    }};
+}
+macro_rules! eprint {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _=write!(std::io::stderr().lock(),$($arg)*);
+    }};
+}
 mod util;
 
 // mdb-* user tools

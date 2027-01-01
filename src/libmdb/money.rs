@@ -15,6 +15,13 @@ pub const MAX_NUMERIC_PRECISION: usize = 40;
 ///
 /// Returns: the allocated string that has received the value.
 pub fn mdb_money_to_string(mdb: &MdbHandle, start: i32) -> Vec<u8> {
+    money_from_bytes(&mdb.pg_buf, start)
+}
+
+pub(crate) fn money_from_bytes(buf: &[u8], start: i32) -> Vec<u8> {
+    if start < 0 || start as usize + 8 > buf.len() {
+        return Vec::new();
+    }
     let num_bytes: usize = 8;
     let scale = 4;
     let mut neg = false;
@@ -24,7 +31,7 @@ pub fn mdb_money_to_string(mdb: &MdbHandle, start: i32) -> Vec<u8> {
     let mut product: [u8; MAX_MONEY_PRECISION] = [0; MAX_MONEY_PRECISION];
     let mut bytes: [u8; 8] = [0; 8];
 
-    let src = &mdb.pg_buf[start as usize..start as usize + num_bytes];
+    let src = &buf[start as usize..start as usize + num_bytes];
     bytes[..num_bytes].copy_from_slice(src);
 
     /* Perform two's complement for negative numbers */
@@ -41,9 +48,9 @@ pub fn mdb_money_to_string(mdb: &MdbHandle, start: i32) -> Vec<u8> {
         }
     }
 
-    for i in 0..num_bytes {
+    for byte in bytes {
         /* product += multiplier * current byte */
-        multiply_byte(&mut product, bytes[i] as i32, &multiplier);
+        multiply_byte(&mut product, byte as i32, &multiplier);
 
         /* multiplier = multiplier * 256 */
         temp = multiplier;
@@ -54,12 +61,10 @@ pub fn mdb_money_to_string(mdb: &MdbHandle, start: i32) -> Vec<u8> {
 }
 
 /// char *mdb_numeric_to_string(MdbHandle *mdb, int start, int scale, int prec)
-pub fn mdb_numeric_to_string(
-    mdb: &MdbHandle,
-    start: i32,
-    _scale: i32,
-    prec: i32,
-) -> Vec<u8> {
+pub fn mdb_numeric_to_string(mdb: &MdbHandle, start: i32, _scale: i32, prec: i32) -> Vec<u8> {
+    if start as usize > mdb.pg_buf.len() - 17 {
+        return Vec::new();
+    }
     let num_bytes: usize = 16;
     let mut neg = false;
     let mut multiplier: [u8; MAX_NUMERIC_PRECISION] = [0; MAX_NUMERIC_PRECISION];

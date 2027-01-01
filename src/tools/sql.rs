@@ -6,6 +6,8 @@
 use std::fs::File;
 use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
 
+use super::util::CheckedWriter;
+use crate::libmdb::data::{mdb_set_date_fmt, mdb_set_shortdate_fmt};
 use crate::libmdb::fakeglib::*;
 use crate::libmdb::stats::*;
 use crate::mdbtools::*;
@@ -14,20 +16,22 @@ use crate::sql::mdbsql::*;
 /// MDB_FULL_VERSION "@PACKAGE@ v@VERSION@"
 const MDB_FULL_VERSION: &str = "mdbtools v1.0.1";
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 struct SqlOutputOptions {
     headers: bool,
     footers: bool,
     pretty_print: bool,
     showplan: bool,
     noexec: bool,
+    short_date: Option<String>,
+    date_time: Option<String>,
 }
 
 /// `mdb-sql [options] [<file>]`
 ///
 /// Original GOption flags (mdb-sql.c):
-///   -d/--delim <char>, -P/--no-pretty-print, -H/--no-header,
-///   -F/--no-footer, -i/--input <file>, -o/--output <file>, --version
+///   -d/--delim `<char>`, -P/--no-pretty-print, -H/--no-header,
+///   -F/--no-footer, -i/--input `<file>`, -o/--output `<file>`, --version
 #[derive(clap::Args, Debug)]
 #[command(
     about = "Run SQL",
@@ -55,6 +59,13 @@ pub struct Args {
     /// Read SQL from specified file
     #[arg(short = 'i', long = "input", value_name = "file")]
     input: Option<String>,
+
+    /// Short date format.
+    #[arg(short = 'D', long = "date-format")]
+    short_date: Option<String>,
+    /// Date and time format.
+    #[arg(short = 'T', long = "datetime-format")]
+    date_time: Option<String>,
 
     /// Write result to specified file
     #[arg(short = 'o', long = "output", value_name = "file")]
@@ -121,41 +132,40 @@ impl StatementBuffer {
 
 /// char *readline(char *prompt) — write prompt to stdout, read one line from
 /// stdin via a BufRead reader; strip trailing newline. Returns None at EOF.
-fn readline<R: BufRead>(stdin_in: &mut R, prompt: &str) -> Option<Vec<u8>> {
-    print!("{}", prompt);
-    let _ = std::io::stdout().flush();
-    let mut buf: Vec<u8> = Vec::new();
-    match stdin_in.read_until(b'\n', &mut buf) {
-        Ok(0) => None,
-        Ok(_) => {
-            // Strip trailing '\n'. (The original walked back from the end
-            // looking for '\n' specifically.)
-            if let Some(&last) = buf.last() {
-                if last == b'\n' {
-                    buf.pop();
-                }
-            }
-            Some(buf)
-        }
-        Err(_) => None,
+fn readline<R: BufRead>(stdin_in: &mut R, prompt: &str) -> std::io::Result<Option<Vec<u8>>> {
+    write!(std::io::stdout(), "{}", prompt)?;
+    std::io::stdout().flush()?;
+    let mut buf = Vec::new();
+    if stdin_in.read_until(b'\n', &mut buf)? == 0 {
+        return Ok(None);
     }
+    if buf.last() == Some(&b'\n') {
+        buf.pop();
+    }
+    if buf.last() == Some(&b'\r') {
+        buf.pop();
+    }
+    Ok(Some(buf))
 }
 
 /// void do_set_cmd(MdbSQL *sql, char *s)
-fn do_set_cmd(sql: &mut MdbSQL, s: &[u8], options: &mut SqlOutputOptions) {
+fn do_set_cmd(sql: &mut MdbSQL, s: &[u8], options: &mut SqlOutputOptions) -> bool {
     let mut parts = s.split(|b| matches!(*b, b' ' | b'\t' | b'\n'));
     let Some(level1) = parts.find(|p| !p.is_empty()) else {
-        println!("Usage: set [stats|showplan|noexec] [on|off]");
-        return;
+        let _ = writeln!(
+            std::io::stdout(),
+            "Usage: set [stats|showplan|noexec] [on|off]"
+        );
+        return false;
     };
     if level1 == b"stats" {
         let Some(level2) = parts.find(|p| !p.is_empty()) else {
-            println!("Usage: set stats [on|off]");
-            return;
+            let _ = writeln!(std::io::stdout(), "Usage: set stats [on|off]");
+            return false;
         };
         let Some(sql_mdb) = sql.mdb.as_deref_mut() else {
-            println!("No database connected");
-            return;
+            let _ = writeln!(std::io::stdout(), "No database connected");
+            return false;
         };
         if level2 == b"on" {
             mdb_stats_on(sql_mdb);
@@ -166,13 +176,14 @@ fn do_set_cmd(sql: &mut MdbSQL, s: &[u8], options: &mut SqlOutputOptions) {
             mdb_dump_stats(sql_mdb, &mut lock);
         } else {
             let l2 = String::from_utf8_lossy(level2);
-            println!("Unknown stats option {}", l2);
-            println!("Usage: set stats [on|off]");
+            let _ = writeln!(std::io::stdout(), "Unknown stats option {}", l2);
+            let _ = writeln!(std::io::stdout(), "Usage: set stats [on|off]");
+            return false;
         }
     } else if level1 == b"showplan" {
         let Some(level2) = parts.find(|p| !p.is_empty()) else {
-            println!("Usage: set showplan [on|off]");
-            return;
+            let _ = writeln!(std::io::stdout(), "Usage: set showplan [on|off]");
+            return false;
         };
         if level2 == b"on" {
             options.showplan = true;
@@ -180,13 +191,14 @@ fn do_set_cmd(sql: &mut MdbSQL, s: &[u8], options: &mut SqlOutputOptions) {
             options.showplan = false;
         } else {
             let l2 = String::from_utf8_lossy(level2);
-            println!("Unknown showplan option {}", l2);
-            println!("Usage: set showplan [on|off]");
+            let _ = writeln!(std::io::stdout(), "Unknown showplan option {}", l2);
+            let _ = writeln!(std::io::stdout(), "Usage: set showplan [on|off]");
+            return false;
         }
     } else if level1 == b"noexec" {
         let Some(level2) = parts.find(|p| !p.is_empty()) else {
-            println!("Usage: set noexec [on|off]");
-            return;
+            let _ = writeln!(std::io::stdout(), "Usage: set noexec [on|off]");
+            return false;
         };
         if level2 == b"on" {
             options.noexec = true;
@@ -194,42 +206,71 @@ fn do_set_cmd(sql: &mut MdbSQL, s: &[u8], options: &mut SqlOutputOptions) {
             options.noexec = false;
         } else {
             let l2 = String::from_utf8_lossy(level2);
-            println!("Unknown noexec option {}", l2);
-            println!("Usage: set noexec [on|off]");
+            let _ = writeln!(std::io::stdout(), "Unknown noexec option {}", l2);
+            let _ = writeln!(std::io::stdout(), "Usage: set noexec [on|off]");
+            return false;
         }
     } else {
         let l1 = String::from_utf8_lossy(level1);
-        println!("Unknown set command {}", l1);
-        println!("Usage: set [stats|showplan|noexec] [on|off]");
+        let _ = writeln!(std::io::stdout(), "Unknown set command {}", l1);
+        let _ = writeln!(
+            std::io::stdout(),
+            "Usage: set [stats|showplan|noexec] [on|off]"
+        );
+        return false;
+    }
+    true
+}
+
+fn set_date_formats(sql: &mut MdbSQL, opts: &SqlOutputOptions) {
+    if let Some(db) = sql.mdb.as_deref_mut() {
+        if let Some(date) = &opts.short_date {
+            mdb_set_shortdate_fmt(db, date.as_bytes());
+        }
+        if let Some(time) = &opts.date_time {
+            mdb_set_date_fmt(db, time.as_bytes());
+        }
     }
 }
 
-/// void run_query(FILE *out, MdbSQL *sql, char *mybuf, char *delimiter)
 fn run_query(
     out: &mut dyn Write,
     sql: &mut MdbSQL,
     mybuf: &[u8],
     delimiter: Option<&[u8]>,
     options: &SqlOutputOptions,
-) {
-    mdb_sql_run_query(sql, mybuf);
-    if mdb_sql_has_error(sql) == 0 {
+) -> bool {
+    if mybuf.trim_ascii().is_empty() {
+        return true;
+    }
+    if !mdb_sql_run_query(sql, mybuf) || mdb_sql_has_error(sql) != 0 {
+        return false;
+    }
+    set_date_formats(sql, options);
+    if let Some(table) = sql.cur_table.as_deref() {
         if options.showplan {
-            let Some(table_ref) = sql.cur_table.as_deref() else {
-                return;
-            };
-            if let Some(node) = table_ref.sarg_tree.as_deref() {
+            if let Some(node) = table.sarg_tree.as_deref() {
                 mdb_sql_dump_node(node, 0);
             }
-            let name = table_ref.name_str();
-            if table_ref.strategy == MdbStrategy::MDB_TABLE_SCAN {
-                println!("Table scanning {}", name);
+            let name = table.name_str();
+            if let Some(index) = table
+                .scan_idx
+                .and_then(|i| table.indices.get(i))
+                .filter(|_| table.strategy != MdbStrategy::MDB_TABLE_SCAN)
+            {
+                let _ = writeln!(
+                    std::io::stdout(),
+                    "Index scanning {} using {}",
+                    name,
+                    index.name_str()
+                );
             } else {
-                let idx_name = table_ref.indices[table_ref.scan_idx.unwrap()].name_str();
-                println!("Index scanning {} using {}", name, idx_name);
+                let _ = writeln!(std::io::stdout(), "Table scanning {name}");
+            }
+            if table.strategy == MdbStrategy::MDB_ROWLIST_SCAN {
+                let _ = writeln!(std::io::stdout(), "Sorting {} rows", table.row_list.len());
             }
         }
-        /* If noexec != on, dump results */
         if !options.noexec {
             if options.pretty_print {
                 dump_results_pp(out, sql, options);
@@ -237,8 +278,11 @@ fn run_query(
                 dump_results(out, sql, delimiter, options);
             }
         }
-        mdb_sql_reset(sql);
     }
+    let ok =
+        mdb_sql_has_error(sql) == 0 && sql.mdb.as_ref().is_none_or(|db| db.read_error.is_none());
+    mdb_sql_reset(sql);
+    ok
 }
 
 fn print_value_bytes(out: &mut dyn Write, v: &[u8], sz: i32, first: i32) {
@@ -272,10 +316,9 @@ fn print_rows_retrieved(out: &mut dyn Write, row_count: u64) {
     } else {
         let _ = writeln!(out, "{} Rows retrieved", row_count);
     }
-    let _ = out.flush();
 }
 
-fn sql_bound_values<'a>(sql: &'a MdbSQL) -> impl Iterator<Item = &'a [u8]> {
+fn sql_bound_values(sql: &MdbSQL) -> impl Iterator<Item = &[u8]> {
     (0..sql.bound_values.len()).map(move |i| mdb_sql_bound_value(sql, i))
 }
 
@@ -300,7 +343,6 @@ fn dump_results(
             let _ = out.write_all(sqlcol.name_bytes());
         }
         let _ = out.write_all(b"\n");
-        let _ = out.flush();
     }
     while mdb_sql_fetch_cur_row(sql) != 0 {
         for (idx, v) in sql_bound_values(sql).enumerate() {
@@ -310,7 +352,6 @@ fn dump_results(
             let _ = out.write_all(v);
         }
         let _ = out.write_all(b"\n");
-        let _ = out.flush();
     }
     if options.footers {
         print_rows_retrieved(out, sql.row_count as u64);
@@ -335,7 +376,7 @@ fn dump_results_pp(out: &mut dyn Write, sql: &mut MdbSQL, options: &SqlOutputOpt
             print_break(out, sqlcol_ref.disp_size, (j == 0) as i32);
         }
         let _ = out.write_all(b"\n");
-        let _ = out.flush();
+
         for j in 0..num_columns {
             let sqlcol_ref: &MdbSQLColumn = &sql.columns[j];
             print_value_bytes(
@@ -346,7 +387,6 @@ fn dump_results_pp(out: &mut dyn Write, sql: &mut MdbSQL, options: &SqlOutputOpt
             );
         }
         let _ = out.write_all(b"\n");
-        let _ = out.flush();
     }
 
     for j in 0..num_columns {
@@ -354,7 +394,6 @@ fn dump_results_pp(out: &mut dyn Write, sql: &mut MdbSQL, options: &SqlOutputOpt
         print_break(out, sqlcol_ref.disp_size, (j == 0) as i32);
     }
     let _ = out.write_all(b"\n");
-    let _ = out.flush();
 
     /* print each row */
     while mdb_sql_fetch_cur_row(sql) != 0 {
@@ -363,7 +402,6 @@ fn dump_results_pp(out: &mut dyn Write, sql: &mut MdbSQL, options: &SqlOutputOpt
             print_value_bytes(out, value, disp_size, (j == 0) as i32);
         }
         let _ = out.write_all(b"\n");
-        let _ = out.flush();
     }
 
     /* footer */
@@ -372,81 +410,13 @@ fn dump_results_pp(out: &mut dyn Write, sql: &mut MdbSQL, options: &SqlOutputOpt
         print_break(out, sqlcol_ref.disp_size, (j == 0) as i32);
     }
     let _ = out.write_all(b"\n");
-    let _ = out.flush();
+
     if options.footers {
         print_rows_retrieved(out, sql.row_count as u64);
     }
 }
 
-/// Generic line reader. EOF returns None.
-trait LineSource {
-    fn read_line(&mut self, max: usize) -> Option<Vec<u8>>;
-}
-
-struct FileLines(BufReader<File>);
-impl LineSource for FileLines {
-    fn read_line(&mut self, max: usize) -> Option<Vec<u8>> {
-        read_fgets_line(&mut self.0, max)
-    }
-}
-
-struct StdinLines<R: BufRead>(R);
-impl<R: BufRead> LineSource for StdinLines<R> {
-    fn read_line(&mut self, max: usize) -> Option<Vec<u8>> {
-        read_fgets_line(&mut self.0, max)
-    }
-}
-
-/// fgets emulation: read up to `max-1` bytes or up to '\n' (inclusive). EOF
-/// with no bytes -> None.
-fn read_fgets_line<R: BufRead>(r: &mut R, max: usize) -> Option<Vec<u8>> {
-    let mut buf: Vec<u8> = Vec::new();
-    let cap = max - 1;
-    while buf.len() < cap {
-        let chunk = match r.fill_buf() {
-            Ok(b) if b.is_empty() => break,
-            Ok(b) => b,
-            Err(_) => break,
-        };
-        let take = cap - buf.len();
-        if let Some(nl_rel) = chunk.iter().take(take).position(|&b| b == b'\n') {
-            buf.extend_from_slice(&chunk[..=nl_rel]);
-            r.consume(nl_rel + 1);
-            return Some(buf);
-        } else {
-            let n = chunk.len().min(take);
-            buf.extend_from_slice(&chunk[..n]);
-            r.consume(n);
-        }
-    }
-    if buf.is_empty() {
-        None
-    } else {
-        Some(buf)
-    }
-}
-
-/// `out` either writes to a file or to stdout. We hold both options separately
-/// because `StdoutLock` and `BufWriter<File>` have different types.
-enum OutputSink {
-    Stdout(std::io::Stdout),
-    File(std::io::BufWriter<File>),
-}
-impl OutputSink {
-    fn as_writer(&mut self) -> &mut dyn Write {
-        match self {
-            OutputSink::Stdout(s) => {
-                // For each call we acquire a fresh lock to write. Returning a
-                // Stdout reference yields a `&mut dyn Write` that internally
-                // takes the lock per write call — matches the line-flushed
-                // semantics of the original (fflush after each write).
-                s
-            }
-            OutputSink::File(f) => f,
-        }
-    }
-}
-
+use super::util::same_file;
 pub fn run(args: Args) -> i32 {
     {
         let mut options = SqlOutputOptions {
@@ -455,11 +425,13 @@ pub fn run(args: Args) -> i32 {
             pretty_print: !args.no_pretty_print,
             showplan: false,
             noexec: false,
+            short_date: args.short_date,
+            date_time: args.date_time,
         };
 
-        let mut line: i32 = 0;
+        let mut line: usize = 0;
         // Input source: None = interactive (use readline). Some = file/stdin lines.
-        let mut in_lines: Option<Box<dyn LineSource>> = None;
+        let mut in_lines: Option<Box<dyn BufRead>> = None;
         let mut in_from_colon_r: i32 = 0;
 
         // -d delimiter
@@ -473,7 +445,7 @@ pub fn run(args: Args) -> i32 {
             if argc > 1 {
                 eprintln!("Usage:\n  mdbtools sql [OPTION...] <file> - Run SQL");
             }
-            println!("{}", MDB_FULL_VERSION);
+            outputln!("{}", MDB_FULL_VERSION);
             return (argc > 1) as i32;
         }
 
@@ -491,18 +463,18 @@ pub fn run(args: Args) -> i32 {
         //   - Otherwise interactive readline against stdin (with prompt).
         let stdin = std::io::stdin();
         let stdin_is_tty = stdin.is_terminal();
-        // The stdin lock must outlive any borrows of it via Box<dyn LineSource>.
+        // The stdin lock must outlive any borrows of it via Box<dyn BufRead>.
         // We'll create the BufReader on demand below.
         if !stdin_is_tty {
             // Piped stdin -> non-interactive.
-            in_lines = Some(Box::new(StdinLines(BufReader::new(std::io::stdin()))));
+            in_lines = Some(Box::new(BufReader::new(std::io::stdin())));
         }
         if let Some(fname) = args.input.as_deref() {
             if fname == "stdin" {
-                in_lines = Some(Box::new(StdinLines(BufReader::new(std::io::stdin()))));
+                in_lines = Some(Box::new(BufReader::new(std::io::stdin())));
             } else {
                 match File::open(fname) {
-                    Ok(f) => in_lines = Some(Box::new(FileLines(BufReader::new(f)))),
+                    Ok(f) => in_lines = Some(Box::new(BufReader::new(f))),
                     Err(_) => {
                         eprintln!("Unable to open file {}", fname);
                         return 1;
@@ -511,27 +483,41 @@ pub fn run(args: Args) -> i32 {
             }
         }
 
-        // Output sink: -o FILE or stdout.
-        let mut out_sink: OutputSink = match args.output.as_deref() {
-            Some(fname) => match File::create(fname) {
-                Ok(f) => OutputSink::File(std::io::BufWriter::new(f)),
-                Err(_) => {
-                    eprintln!("Unable to open file {}", fname);
+        let mut sql = mdb_sql_init();
+        if let Some(file) = &args.file {
+            if mdb_sql_open(&mut sql, file.as_bytes()).is_none() {
+                return 1;
+            }
+            set_date_formats(&mut sql, &options);
+        }
+        let output: Box<dyn Write> = if let Some(path) = &args.output {
+            if args
+                .input
+                .as_ref()
+                .is_some_and(|p| p != "stdin" && same_file(p, path))
+                || args.file.as_ref().is_some_and(|p| {
+                    [p.as_str(), &format!("{p}.mdb")].iter().any(|name| {
+                        crate::libmdb::file::mdb_find_file(name.as_bytes()).is_some_and(
+                            |resolved| same_file(&String::from_utf8_lossy(&resolved), path),
+                        )
+                    })
+                })
+            {
+                eprintln!("Output would overwrite an input: {path}");
+                return 1;
+            }
+            match File::create(path) {
+                Ok(f) => Box::new(std::io::BufWriter::new(f)),
+                Err(err) => {
+                    eprintln!("Unable to open file {path}: {err}");
                     return 1;
                 }
-            },
-            None => OutputSink::Stdout(std::io::stdout()),
+            }
+        } else {
+            Box::new(std::io::stdout())
         };
-
-        // Original calls setlocale; the engine itself does not depend on it now.
-        // initialize the SQL engine. `mdb_sql_init` hands back a raw box pointer;
-        // reclaim it as an owned Box so the rest of `run` is safe.
-        // SAFETY: `mdb_sql_init` returns a freshly `Box::into_raw`-ed handle.
-        let mut sql: Box<MdbSQL> = mdb_sql_init();
-        if argc == 2 {
-            mdb_sql_open(&mut sql, args.file.as_ref().unwrap().as_bytes());
-        }
-
+        let mut out_sink = CheckedWriter::new(output);
+        let mut success = true;
         /* give the buffer an initial size */
         let bufsz = 4096;
         let mut mybuf = StatementBuffer::new(bufsz);
@@ -546,15 +532,20 @@ pub fn run(args: Args) -> i32 {
             s_buf.clear();
 
             if let Some(ref mut src) = in_lines {
-                match src.read_line(bufsz) {
-                    Some(mut bytes) => {
-                        // Strip trailing '\n' as the C code did.
-                        if bytes.last() == Some(&b'\n') {
-                            bytes.pop();
-                        }
-                        s_buf = bytes;
+                match src.read_until(b'\n', &mut s_buf) {
+                    Err(err) => {
+                        eprintln!("SQL input error: {err}");
+                        return 1;
                     }
-                    None => {
+                    Ok(n) if n != 0 => {
+                        if s_buf.last() == Some(&b'\n') {
+                            s_buf.pop();
+                        }
+                        if s_buf.last() == Some(&b'\r') {
+                            s_buf.pop();
+                        }
+                    }
+                    Ok(_) => {
                         // EOF.
                         // Backwards compatibility with older MDBTools
                         // Files read from the command line had an
@@ -576,10 +567,12 @@ pub fn run(args: Args) -> i32 {
                 // Interactive readline.
                 let prompt = format!("{} => ", line);
                 match readline(&mut interactive_stdin, &prompt) {
-                    Some(bytes) => {
-                        s_buf = bytes;
+                    Ok(Some(bytes)) => s_buf = bytes,
+                    Ok(None) => break,
+                    Err(err) => {
+                        eprintln!("SQL console error: {err}");
+                        return 1;
                     }
-                    None => break,
                 }
             }
 
@@ -589,17 +582,14 @@ pub fn run(args: Args) -> i32 {
 
             if line == 1 && (s_buf == b"set" || s_buf.starts_with(b"set ")) {
                 let args = s_buf.get(3..).unwrap_or_default();
-                do_set_cmd(&mut sql, args, &mut options);
+                success &= do_set_cmd(&mut sql, args, &mut options);
                 line = 0;
             } else if s_buf == b"go" {
                 line = 0;
-                run_query(
-                    out_sink.as_writer(),
-                    &mut sql,
-                    mybuf.bytes(),
-                    delimiter,
-                    &options,
-                );
+                success &= run_query(&mut out_sink, &mut sql, mybuf.bytes(), delimiter, &options);
+                if out_sink.status() != 0 {
+                    return 1;
+                }
                 mybuf.clear();
             } else if s_buf == b"reset" {
                 line = 0;
@@ -607,16 +597,18 @@ pub fn run(args: Args) -> i32 {
             } else if s_buf.starts_with(b":r") {
                 if in_lines.is_some() {
                     eprintln!("Can not handle nested opens");
+                    success = false;
                 } else {
                     let fname = s_buf[2..].trim_ascii_start();
                     let fname_str = String::from_utf8_lossy(fname).into_owned();
                     match File::open(&fname_str) {
                         Ok(f) => {
-                            in_lines = Some(Box::new(FileLines(BufReader::new(f))));
+                            in_lines = Some(Box::new(BufReader::new(f)));
                             in_from_colon_r = 1;
                         }
                         Err(_) => {
                             eprintln!("Unable to open file {}", fname_str);
+                            success = false;
                             mybuf.clear();
                         }
                     }
@@ -627,13 +619,11 @@ pub fn run(args: Args) -> i32 {
                 if let Some(off) = find_sql_terminator(mybuf.bytes()) {
                     mybuf.terminate_at(off);
                     line = 0;
-                    run_query(
-                        out_sink.as_writer(),
-                        &mut sql,
-                        mybuf.bytes(),
-                        delimiter,
-                        &options,
-                    );
+                    success &=
+                        run_query(&mut out_sink, &mut sql, mybuf.bytes(), delimiter, &options);
+                    if out_sink.status() != 0 {
+                        return 1;
+                    }
                     mybuf.clear();
                 }
             }
@@ -643,15 +633,6 @@ pub fn run(args: Args) -> i32 {
 
         // Drop the in_lines source if any (closes the underlying file).
         drop(in_lines);
-        // Flush output sink.
-        if let OutputSink::File(ref mut f) = out_sink {
-            let _ = f.flush();
-        }
-
-        // Silence unused (interactive_stdin always touched; may be unread if
-        // input was piped and never returned to interactive mode).
-        let _ = &mut interactive_stdin;
-
-        0
+        out_sink.status().max(i32::from(!success))
     }
 }

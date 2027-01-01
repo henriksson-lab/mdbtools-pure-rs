@@ -41,7 +41,7 @@ pub fn run(args: Args) -> i32 {
 
     let db = match Db::open(&args.database) {
         Ok(db) => db,
-        Err(_) => return 1,
+        Err(e) => return super::util::report_error(e),
     };
     let mut db = db;
     if db.read_page(1).is_err() {
@@ -49,7 +49,9 @@ pub fn run(args: Args) -> i32 {
     }
     let mdb = db.handle_mut();
 
-    mdb_find_row(mdb, 0, &mut row_start, &mut map_sz);
+    if mdb_find_row(mdb, 0, &mut row_start, &mut map_sz) != 0 || map_sz == 0 {
+        return 1;
+    }
     // Copy the usage map out of the page buffer: `mdb_map_find_next` reads into
     // `alt_pg_buf` (never the live `pg_buf` the map points into), but copying
     // lets us hold the handle mutably without aliasing the page buffer.
@@ -59,7 +61,7 @@ pub fn run(args: Args) -> i32 {
      * trim the end of a type 0 map
      */
     if map_buf[0] == 0 {
-        while map_buf[map_sz] == 0xff {
+        while map_sz > 0 && map_buf[map_sz] == 0xff {
             map_sz -= 1;
         }
     }
@@ -70,15 +72,15 @@ pub fn run(args: Args) -> i32 {
             break;
         }
         // C: printf("%6lu ", pgnum) -> right-justified decimal, min width 6.
-        print!("{:>6} ", pgnum);
+        output!("{:>6} ", pgnum);
         if coln == 10 {
-            println!();
+            outputln!();
             coln = 0;
         }
         coln += 1;
     }
     if coln != 1 {
-        println!();
+        outputln!();
     }
 
     0

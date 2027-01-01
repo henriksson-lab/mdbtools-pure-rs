@@ -1,20 +1,18 @@
 //! Translation of `src/odbc/getproperties.c`.
 
 use crate::odbc::mdbodbc::*;
-use std::ffi::CString;
-
-// NOTE: `ODBCINSTGetProperties` is an exported ODBC driver entry point. The
-// unixODBC installer (libodbcinst) calls it, takes ownership of the linked-list
-// node and help string it produces, and later releases them with libc `free()`.
-// To keep the crate pure-Rust we allocate them through the global Rust
-// allocator (`Box`/`CString`), which on every supported Unix platform forwards
-// to the same `malloc`/`free` the installer uses — the same handoff convention
-// the rest of the crate relies on for its `Box::into_raw` C-API objects.
 
 /// int ODBCINSTGetProperties(HODBCINSTPROPERTY hLastProperty);
+///
+/// # Safety
+/// Supply a writable list tail. Reclaim the help text with CString::from_raw and the node with Box::from_raw.
 pub unsafe fn ODBCINSTGetProperties(mut hLastProperty: HODBCINSTPROPERTY) -> i32 {
+    if hLastProperty.is_null() {
+        return 0;
+    }
     // Zeroed node handed to the caller (mirrors the original calloc + memset).
-    let node: *mut ODBCINSTPROPERTY = Box::into_raw(Box::new(std::mem::zeroed::<ODBCINSTPROPERTY>()));
+    let node: *mut ODBCINSTPROPERTY =
+        Box::into_raw(Box::new(std::mem::zeroed::<ODBCINSTPROPERTY>()));
     (*hLastProperty).pNext = node;
     hLastProperty = node;
     (*hLastProperty).nPromptType = ODBCINST_PROMPTTYPE_FILENAME;
@@ -33,11 +31,10 @@ pub unsafe fn ODBCINSTGetProperties(mut hLastProperty: HODBCINSTPROPERTY) -> i32
     );
 
     // strdup(...) — owned C string handed to the caller, which frees it.
-    (*hLastProperty).pszHelp = CString::new(
-        &b"Filename and Path of MDB file to connect to.\nUse the full path to the database file."[..],
-    )
-    .unwrap()
-    .into_raw();
+    (*hLastProperty).pszHelp =
+        c"Filename and Path of MDB file to connect to.\nUse the full path to the database file."
+            .to_owned()
+            .into_raw();
 
     1
 }

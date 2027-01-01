@@ -18,7 +18,7 @@
 //!     flag only takes effect if the backend supports it:
 //!       - postgres: DROPTABLE|NOTNULL|NOTEMPTY|COMMENTS|INDEXES|RELATIONS|DEFVALUES|BULK
 //!       - mysql:    DROPTABLE|NOTNULL|NOTEMPTY|INDEXES|RELATIONS|DEFVALUES|BULK  (no COMMENTS proper)
-//!       - sqlite:   DROPTABLE|DEFVALUES|BULK|INDEXES|NOTNULL                    (no RELATIONS, no COMMENTS)
+//!       - sqlite:   DROPTABLE|DEFVALUES|BULK|INDEXES|NOTNULL|RELATIONS          (no COMMENTS)
 //!       - access:   DROPTABLE|NOTNULL|DEFVALUES                                 (no INDEXES/RELATIONS/COMMENTS)
 //!   * Only postgres uses `mdbi_register_backend2` with the
 //!     "CREATE TABLE IF NOT EXISTS %s" template; every other backend uses the
@@ -28,8 +28,7 @@
 //!     places PRIMARY KEY inline in the table body; the tests assert the real
 //!     (C-matching) behaviour.
 //!   * postgres lower-cases identifiers in CREATE/COLUMN/INDEX contexts via the
-//!     `to_lower_case` normaliser, but FK relation ALTER statements preserve the
-//!     original object names ("Orders", "Customers", ...).
+//!     `to_lower_case` normaliser, including foreign-key declarations.
 
 use std::process::Command;
 
@@ -200,35 +199,35 @@ fn relations_flag_postgres() {
 
     // Northwind: Orders references Customers / Employees / Shippers.
     assert!(
-        def.contains("ALTER TABLE \"Orders\" ADD CONSTRAINT")
-            && def.contains("FOREIGN KEY (\"customerid\") REFERENCES \"Customers\""),
+        def.contains("ALTER TABLE \"orders\" ADD CONSTRAINT")
+            && def.contains("FOREIGN KEY (\"customerid\") REFERENCES \"customers\""),
         "missing Orders -> Customers FK"
     );
     assert!(
-        def.contains("REFERENCES \"Employees\""),
+        def.contains("REFERENCES \"employees\""),
         "missing Orders -> Employees FK"
     );
     assert!(
-        def.contains("REFERENCES \"Shippers\""),
+        def.contains("REFERENCES \"shippers\""),
         "missing Orders -> Shippers FK"
     );
     // Order Details references Orders and Products.
     assert!(
-        def.contains("ALTER TABLE \"Order Details\" ADD CONSTRAINT")
-            && def.contains("REFERENCES \"Orders\""),
+        def.contains("ALTER TABLE \"order details\" ADD CONSTRAINT")
+            && def.contains("REFERENCES \"orders\""),
         "missing Order Details -> Orders FK"
     );
     assert!(
-        def.contains("REFERENCES \"Products\""),
+        def.contains("REFERENCES \"products\""),
         "missing Order Details -> Products FK"
     );
     // Products references Categories and Suppliers.
     assert!(
-        def.contains("REFERENCES \"Categories\""),
+        def.contains("REFERENCES \"categories\""),
         "missing Products -> Categories FK"
     );
     assert!(
-        def.contains("REFERENCES \"Suppliers\""),
+        def.contains("REFERENCES \"suppliers\""),
         "missing Products -> Suppliers FK"
     );
 
@@ -414,17 +413,17 @@ fn sqlite_dialect() {
         out.contains(", PRIMARY KEY (`OrderID`, `ProductID`)"),
         "sqlite should place composite PK inline in CREATE TABLE"
     );
-    // sqlite capabilities exclude RELATIONS and COMMENTS, so neither appears,
-    // even though both are in MDB_SHEXP_DEFAULT (masked off by capabilities).
-    assert_eq!(
-        count(&out, "FOREIGN KEY"),
-        0,
-        "sqlite does not support relations"
-    );
+    assert_eq!(count(&out, "FOREIGN KEY"), 7);
+    assert!(out.contains(
+        "FOREIGN KEY (`CustomerID`) REFERENCES `Customers` (`CustomerID`) ON UPDATE CASCADE"
+    ));
     assert!(
-        !out.contains("-- CREATE Relationships ..."),
-        "sqlite should not emit the relations section (capability masked)"
+        out.contains("FOREIGN KEY (`OrderID`) REFERENCES `Orders` (`OrderID`) ON DELETE CASCADE")
     );
+    assert!(!out.contains("-- CREATE Relationships ..."));
+    let (without, _, rc) = run(&["--no-relations", MDB, "sqlite"]);
+    assert_eq!(rc, 0);
+    assert!(!without.contains("FOREIGN KEY"));
     assert_eq!(
         count(&out, "COMMENT ON"),
         0,

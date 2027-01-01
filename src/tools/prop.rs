@@ -46,7 +46,7 @@ pub fn run(args: Args) -> i32 {
             if argc > 1 {
                 eprint!("{}", HELP_TEXT);
             }
-            println!("{}", MDB_FULL_VERSION);
+            outputln!("{}", MDB_FULL_VERSION);
             return (argc > 1) as i32;
         }
         if argc != 3 && argc != 4 {
@@ -56,15 +56,10 @@ pub fn run(args: Args) -> i32 {
         }
 
         let object_name: &[u8] = args.args[1].as_bytes();
-        let prop_col_name = if argc < 4 {
-            std::ffi::CString::new("LvProp").unwrap()
-        } else {
-            std::ffi::CString::new(args.args[2].as_str()).unwrap()
-        };
-
+        let prop_col_name = args.args.get(2).map_or("LvProp", String::as_str);
         let mut db = match Db::open(&args.args[0]) {
             Ok(db) => db,
-            Err(_) => return 1,
+            Err(e) => return super::util::report_error(e),
         };
 
         let Some(mut table_owner) = db.read_table("MSysObjects") else {
@@ -77,20 +72,20 @@ pub fn run(args: Args) -> i32 {
         let mut name = RawBuffer::new(bind_size);
         let mut prop = RawBuffer::new(bind_size);
         name.bind_by_cstr(table, c"Name", None);
-        let col_num: i32 = prop.bind_by_cstr(table, prop_col_name.as_c_str(), None);
+        let col_num: i32 = prop.bind_by_bytes(table, prop_col_name.as_bytes(), None);
         if col_num < 1 {
             // "Column %s not found in MSysObjects!\n"
-            let s = prop_col_name.to_string_lossy();
-            println!("Column {} not found in MSysObjects!", s);
+            let s = prop_col_name;
+            outputln!("Column {} not found in MSysObjects!", s);
             return 1;
         }
         let Some(prop_col_idx) = table
             .columns
             .iter()
-            .position(|col| col.name() == prop_col_name.as_c_str())
+            .position(|col| col.name().to_bytes() == prop_col_name.as_bytes())
         else {
-            let s = prop_col_name.to_string_lossy();
-            println!("Column {} not found in MSysObjects!", s);
+            let s = prop_col_name;
+            outputln!("Column {} not found in MSysObjects!", s);
             return 1;
         };
 
@@ -105,16 +100,22 @@ pub fn run(args: Args) -> i32 {
         if found != 0 {
             let kkd = mdb_ole_read_full(mdb, &mut table.columns[prop_col_idx]);
             let size = kkd.len();
+            if mdb.read_error.is_some() {
+                return 1;
+            }
             if size != 0 {
-                dump_kkd(mdb, &kkd, size);
+                if let Err(err) = dump_kkd(mdb, &kkd, size) {
+                    eprintln!("Cannot write properties: {err}");
+                    return 1;
+                }
             } else {
-                println!("No properties.");
+                outputln!("No properties.");
             }
         }
 
         if found == 0 {
-            let s = prop_col_name.to_string_lossy();
-            println!("Object {} not found in database file!", s);
+            let s = String::from_utf8_lossy(object_name);
+            outputln!("Object {} not found in database file!", s);
         }
 
         (found == 0) as i32
@@ -122,14 +123,15 @@ pub fn run(args: Args) -> i32 {
 }
 
 /// void dump_kkd(MdbHandle *mdb, void *kkd, size_t len)
-fn dump_kkd(mdb: &mut MdbHandle, kkd: &[u8], len: usize) {
+fn dump_kkd(mdb: &mut MdbHandle, kkd: &[u8], len: usize) -> std::io::Result<()> {
     let aprops = mdb_kkd_to_props(mdb, &kkd[..len.min(kkd.len())]);
     if aprops.is_empty() {
-        return;
+        return Ok(());
     }
     let stdout = std::io::stdout();
     let mut lock = stdout.lock();
     for props in &aprops {
-        mdb_dump_props(props, &mut lock, true);
+        mdb_dump_props(props, &mut lock, true)?;
     }
+    std::io::Write::flush(&mut lock)
 }

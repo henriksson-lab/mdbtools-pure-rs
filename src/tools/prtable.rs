@@ -23,33 +23,38 @@ pub fn run(args: Args) -> i32 {
         Some(t) => t,
         None => {
             eprintln!("Usage: prtable <file> <table>");
-            std::process::exit(1);
+            return 1;
         }
     };
 
     let mut db = match Db::open(&args.database) {
         Ok(db) => db,
-        Err(_) => return 1,
+        Err(e) => return super::util::report_error(e),
     };
 
-    let mdb = db.as_raw();
-    let Some(catalog) = db.read_catalog(MDB_TABLE) else {
+    if db.read_catalog(MDB_TABLE).is_none() {
+        return 1;
+    }
+    let mdb = db.handle_mut();
+    let Some(i) = mdb
+        .catalog
+        .iter()
+        .position(|e| e.object_type == MDB_TABLE && e.name_bytes() == table.as_bytes())
+    else {
+        eprintln!("No table named {table} found.");
         return 1;
     };
-
-    let mut found = 0;
-    let mut out = std::io::stdout().lock();
-    for entry in &catalog {
-        if entry.object_type() == MDB_TABLE && entry.name() == table {
-            unsafe { mdb_table_dump(&mut *mdb, &mut *entry.as_raw(), &mut out) };
-            found += 1;
-        }
+    let mut entry = std::mem::take(&mut mdb.catalog[i]);
+    let mut out = super::util::CheckedWriter::new(std::io::stdout().lock());
+    let result = mdb_table_dump(mdb, &mut entry, &mut out);
+    mdb.catalog[i] = entry;
+    if let Err(err) = result {
+        eprintln!("Cannot dump table: {err}");
+        return 1;
     }
-    drop(out);
-
-    if found == 0 {
-        // C: fprintf(stderr, "No table named %s found.\n", c_table);
-        eprintln!("No table named {table} found.");
+    if let Err(e) = result {
+        eprintln!("{e}");
+        return 1;
     }
-    0
+    out.status().max(i32::from(mdb.read_error.is_some()))
 }

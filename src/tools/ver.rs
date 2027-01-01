@@ -28,32 +28,32 @@ pub fn run(args: Args) -> i32 {
     // present alongside `--version`). With clap that maps to whether a
     // `file` positional was supplied.
     if args.version {
-        println!("{}", MDB_FULL_VERSION);
-        std::process::exit(args.file.is_some() as i32);
+        outputln!("{}", MDB_FULL_VERSION);
+        return args.file.is_some() as i32;
     }
 
     let Some(file) = args.file else {
         eprint!("Wrong number of arguments.\n\n");
-        std::process::exit(1);
+        return 1;
     };
 
     let db = match Db::open(&file) {
         Ok(db) => db,
         Err(_) => {
             eprintln!("Error: unable to open file {}", file);
-            std::process::exit(1);
+            return 1;
         }
     };
 
     match db.jet_version() as i32 {
-        MDB_VER_JET3 => println!("JET3"),
-        MDB_VER_JET4 => println!("JET4"),
-        MDB_VER_ACCDB_2007 => println!("ACE12"),
-        MDB_VER_ACCDB_2010 => println!("ACE14"),
-        MDB_VER_ACCDB_2013 => println!("ACE15"),
-        MDB_VER_ACCDB_2016 => println!("ACE16"),
-        MDB_VER_ACCDB_2019 => println!("ACE17"),
-        _ => println!("unknown database version"),
+        MDB_VER_JET3 => outputln!("JET3"),
+        MDB_VER_JET4 => outputln!("JET4"),
+        MDB_VER_ACCDB_2007 => outputln!("ACE12"),
+        MDB_VER_ACCDB_2010 => outputln!("ACE14"),
+        MDB_VER_ACCDB_2013 => outputln!("ACE15"),
+        MDB_VER_ACCDB_2016 => outputln!("ACE16"),
+        MDB_VER_ACCDB_2019 => outputln!("ACE17"),
+        _ => outputln!("unknown database version"),
     }
 
     0

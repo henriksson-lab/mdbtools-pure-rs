@@ -1,4 +1,3 @@
-use crate::libmdb::catalog::{mdb_catalog_entry, mdb_catalog_entry_ref};
 use crate::libmdb::data::*;
 use crate::libmdb::fakeglib::*;
 use crate::libmdb::iconv::*;
@@ -78,20 +77,41 @@ fn g_ascii_str_eq_ignore_case(s1: &[u8], s2: &[u8]) -> bool {
     s1.eq_ignore_ascii_case(s2)
 }
 
-/// `strncmp` over the first `n` bytes of two byte strings, with
-/// early-exit on NUL (matching the libc semantics).
-fn cstr_eq_n(a: &[u8], b: &[u8], n: usize) -> bool {
-    for i in 0..n {
-        let ca = a.get(i).copied().unwrap_or(0);
-        let cb = b.get(i).copied().unwrap_or(0);
-        if ca != cb {
-            return false;
-        }
-        if ca == 0 {
-            return true;
+/// Keep the first error from legacy formatters that return no I/O status.
+pub(crate) struct CheckedWriter<W> {
+    inner: W,
+    error: Option<std::io::Error>,
+}
+impl<W: Write> CheckedWriter<W> {
+    pub(crate) fn new(inner: W) -> Self {
+        Self { inner, error: None }
+    }
+    pub(crate) fn status(&mut self) -> i32 {
+        if let Err(err) = self.flush() {
+            let _ = writeln!(std::io::stderr(), "Output error: {err}");
+            1
+        } else {
+            0
         }
     }
-    true
+}
+impl<W: Write> Write for CheckedWriter<W> {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if self.error.is_none() {
+            self.error = self.inner.write_all(data).err();
+        }
+        // Let callers finish their operations and report the error on flush.
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        if self.error.is_none() {
+            self.error = self.inner.flush().err();
+        }
+        match &self.error {
+            Some(err) => Err(std::io::Error::new(err.kind(), err.to_string())),
+            None => Ok(()),
+        }
+    }
 }
 
 /// static const MdbBackendType mdb_access_types[]
@@ -916,8 +936,11 @@ fn to_lower_case(s: &[u8]) -> Vec<u8> {
 
 /// Apply the active backend's case-normalisation to `s`, returning the result.
 pub fn mdb_normalise_and_replace(mdb: &mut MdbHandle, s: Vec<u8>) -> Vec<u8> {
-    let normalise_case = mdb.default_backend().unwrap().normalise_case.unwrap();
-    normalise_case(&s)
+    if let Some(normalise) = mdb.default_backend().and_then(|b| b.normalise_case) {
+        normalise(&s)
+    } else {
+        s
+    }
 }
 
 /// Quote `value`, wrapping it in `quote_char` and doubling any embedded
@@ -946,14 +969,14 @@ fn quote_generic(value: &[u8], quote_char: u8, escape_char: u8) -> Vec<u8> {
 /// `quote_schema_name` impl: `[schema_name]` (bracket-merged).
 fn quote_schema_name_bracket_merge(schema: Option<&[u8]>, name: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
-    out.push(b'[');
-    if let Some(s) = schema {
-        out.extend_from_slice(s);
+    if let Some(schema) = schema {
+        out.extend_from_slice(schema);
         out.push(b'_');
     }
     out.extend_from_slice(name);
-    out.push(b']');
-    out
+    let mut quoted = quote_generic(&out, b']', b']');
+    quoted[0] = b'[';
+    quoted
 }
 
 /// `quote_schema_name` impl: `"schema"."name"` (double-quoted).
@@ -992,17 +1015,18 @@ fn quote_with_squotes(value: &[u8]) -> Vec<u8> {
 /// Returns `None` (was a NULL `*const MdbBackendType`) when the column has no
 /// backend type. The borrow is tied to `mdb`, into whose backend tables the
 /// result points.
-pub fn mdb_get_colbacktype<'a>(
-    mdb: &'a MdbHandle,
-    col: &MdbColumn,
-) -> Option<&'a MdbBackendType> {
-    let c = &*col;
+pub fn mdb_get_colbacktype<'a>(mdb: &'a MdbHandle, col: &MdbColumn) -> Option<&'a MdbBackendType> {
+    let c = col;
     let backend = mdb.default_backend()?;
-    let col_type = c.col_type;
-    if col_type > MDB_NUMERIC {
+    let col_type = if c.col_type == MDB_COMPLEX {
+        MDB_LONGINT
+    } else {
+        c.col_type
+    };
+    if !(0..=MDB_NUMERIC).contains(&col_type) {
         return None;
     }
-    if col_type == MDB_LONGINT && c.is_long_auto != 0 {
+    if c.col_type == MDB_LONGINT && c.is_long_auto != 0 {
         if let Some(t) = backend.type_autonum {
             return Some(t);
         }
@@ -1014,8 +1038,8 @@ pub fn mdb_get_colbacktype<'a>(
             }
         }
     }
-    let entry = &backend.types_table[col_type as usize];
-    if entry.name.is_none() {
+    let entry = backend.types_table.get(col_type as usize)?;
+    if entry.name?.is_empty() {
         return None;
     }
     Some(entry)
@@ -1031,7 +1055,7 @@ pub fn mdb_get_colbacktype_string(mdb: &MdbHandle, col: &MdbColumn) -> Vec<u8> {
         Some(t) => t,
         None => {
             // sprintf-equivalent of "Unknown_%04x".
-            let v = (*col).col_type as u16;
+            let v = col.col_type as u16;
             let hex = b"0123456789abcdef";
             let mut out = b"Unknown_".to_vec();
             out.push(hex[((v >> 12) & 0xf) as usize]);
@@ -1050,9 +1074,8 @@ pub fn mdb_colbacktype_takes_length(mdb: &MdbHandle, col: &MdbColumn) -> i32 {
         Some(t) => t,
         None => return 0,
     };
-    (type_.needs_precision != 0
-        || type_.needs_char_length != 0
-        || type_.needs_byte_length != 0) as i32
+    (type_.needs_precision != 0 || type_.needs_char_length != 0 || type_.needs_byte_length != 0)
+        as i32
 }
 
 /// static int mdb_colbacktype_takes_length_in_characters(const MdbColumn *col)
@@ -1202,7 +1225,8 @@ pub fn mdb_init_backends(mdb: &mut MdbHandle) {
             | MDB_SHEXP_DEFVALUES
             | MDB_SHEXP_BULK_INSERT
             | MDB_SHEXP_INDEXES
-            | MDB_SHEXP_CST_NOTNULL) as u32,
+            | MDB_SHEXP_CST_NOTNULL
+            | MDB_SHEXP_RELATIONS) as u32,
         &mdb_sqlite_types,
         None,
         None,
@@ -1222,6 +1246,10 @@ pub fn mdb_init_backends(mdb: &mut MdbHandle) {
 }
 
 /// MdbBackend *mdbi_register_backend2(...)
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep the upstream public signature"
+)]
 pub fn mdbi_register_backend2(
     mdb: &mut MdbHandle,
     backend_name: &[u8],
@@ -1264,17 +1292,20 @@ pub fn mdbi_register_backend2(
         create_table_statement,
         normalise_case,
     });
-    (*mdb).backends.insert(backend_name.to_vec(), backend);
+    mdb.backends.insert(backend_name.to_vec(), backend);
     // Return a raw alias into the owned `Box` (stable heap address); the
     // `default_backend` field still holds such a raw pointer (Phase 3 target).
-    (*mdb)
-        .backends
+    mdb.backends
         .get(backend_name)
         .map(|b| b.as_ref() as *const MdbBackend as *mut MdbBackend)
         .unwrap_or(std::ptr::null_mut())
 }
 
 /// void mdb_register_backend(...)
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep the upstream public signature"
+)]
 pub fn mdb_register_backend(
     mdb: &mut MdbHandle,
     backend_name: &[u8],
@@ -1323,7 +1354,7 @@ pub fn mdb_register_backend(
 pub fn mdb_remove_backends(mdb: &mut MdbHandle) {
     // Owned `Box<MdbBackend>` values drop with the map; `default_backend()`
     // then resolves to None.
-    (*mdb).backends.clear();
+    mdb.backends.clear();
 }
 
 /// int mdb_set_default_backend(MdbHandle *mdb, const char *backend_name)
@@ -1333,7 +1364,7 @@ pub fn mdb_set_default_backend(mdb: &mut MdbHandle, backend_name: &[u8]) -> i32 
     }
     // Snapshot the (Copy) format fields from the registered backend up front so
     // we don't need to keep the `mdb.backends` borrow alive while mutating `mdb`.
-    let fmts: Option<(Option<&'static [u8]>, Option<&'static [u8]>)> = mdb
+    let fmts = mdb
         .backends
         .get(backend_name)
         .map(|b| (b.date_fmt, b.shortdate_fmt));
@@ -1356,11 +1387,7 @@ pub fn mdb_set_default_backend(mdb: &mut MdbHandle, backend_name: &[u8]) -> i32 
 }
 
 /// static char *mdb_get_index_name(int backend, MdbTableDef *table, MdbIndex *idx)
-fn mdb_get_index_name(
-    backend: i32,
-    table: &MdbTableDef,
-    idx: &MdbIndex,
-) -> Vec<u8> {
+fn mdb_get_index_name(backend: i32, table: &MdbTableDef, idx: &MdbIndex) -> Vec<u8> {
     let idx_ref = idx;
 
     match backend {
@@ -1378,10 +1405,25 @@ fn mdb_get_index_name(
             if idx_ref.index_type == 1 {
                 [t.name().to_bytes(), b"_pkey"].concat()
             } else {
-                [t.name().to_bytes(), b"_", idx_ref.name().to_bytes(), b"_idx"].concat()
+                [
+                    t.name().to_bytes(),
+                    b"_",
+                    idx_ref.name().to_bytes(),
+                    b"_idx",
+                ]
+                .concat()
             }
         }
     }
+}
+
+fn index_column<'a>(
+    table: &'a MdbTableDef,
+    index: &MdbIndex,
+    position: usize,
+) -> Option<&'a MdbColumn> {
+    let number = usize::try_from(*index.key_col_num.get(position)?).ok()?;
+    table.columns.get(number.checked_sub(1)?).map(Box::as_ref)
 }
 
 /// static void mdb_print_pk_if_sqlite(FILE *outfile, MdbTableDef *table)
@@ -1391,21 +1433,25 @@ fn mdb_print_pk_if_sqlite(mdb: &mut MdbHandle, outfile: &mut dyn Write, table: &
         return;
     }
 
-    if table.indices.is_empty() {
-        mdb_read_indices(&mut *mdb, &mut *table);
+    if table.indices.is_empty() && !mdb_read_indices(mdb, table) {
+        return;
     }
 
     let t = &*table;
-    let quote_schema_name = mdb.default_backend().unwrap().quote_schema_name.unwrap();
-    for i in 0..t.num_idxs {
-        let idx_ref = mdb_index_ref(&t.indices, i as usize);
-        if idx_ref.index_type == 1 {
+    let Some(quote_schema_name) = mdb.default_backend().and_then(|b| b.quote_schema_name) else {
+        return;
+    };
+    for idx_ref in &t.indices {
+        if idx_ref.index_type == 1 && idx_ref.num_keys != 0 {
             let _ = write!(outfile, "\t, PRIMARY KEY (");
             for j in 0..idx_ref.num_keys {
                 if j != 0 {
                     let _ = write!(outfile, ", ");
                 }
-                let col = mdb_column_ref(&t.columns, (idx_ref.key_col_num[j as usize] - 1) as usize);
+                let Some(col) = index_column(t, idx_ref, j as usize) else {
+                    mdb.read_error = Some("Invalid index column".into());
+                    return;
+                };
                 let quoted_name = mdb_normalise_and_replace(
                     &mut *mdb,
                     quote_schema_name(None, col.name().to_bytes()),
@@ -1428,40 +1474,42 @@ fn mdb_print_indexes(
     table: &mut MdbTableDef,
     dbnamespace: Option<&[u8]>,
 ) {
-    let backend: i32;
     let backend_name_bytes: &[u8] = &mdb.backend_name;
-    if backend_name_bytes == b"postgres" {
-        backend = MDB_BACKEND_POSTGRES;
+    let backend: i32 = if backend_name_bytes == b"postgres" {
+        MDB_BACKEND_POSTGRES
     } else if backend_name_bytes == b"mysql" {
-        backend = MDB_BACKEND_MYSQL;
+        MDB_BACKEND_MYSQL
     } else if backend_name_bytes == b"oracle" {
-        backend = MDB_BACKEND_ORACLE;
+        MDB_BACKEND_ORACLE
     } else if backend_name_bytes == b"sqlite" {
-        backend = MDB_BACKEND_SQLITE;
+        MDB_BACKEND_SQLITE
     } else {
         let bn = String::from_utf8_lossy(backend_name_bytes);
         let _ = write!(outfile, "-- Indexes are not implemented for {}\n\n", bn);
         return;
-    }
+    };
 
     /* read indexes */
-    if table.indices.is_empty() {
-        mdb_read_indices(&mut *mdb, &mut *table);
+    if table.indices.is_empty() && !mdb_read_indices(mdb, table) {
+        return;
     }
 
     let _ = writeln!(outfile, "-- CREATE INDEXES ...");
 
-    let be = mdb.default_backend().unwrap();
-    let quote_schema_name = be.quote_schema_name.unwrap();
-    let normalise_case = be.normalise_case.unwrap();
+    let Some(be) = mdb.default_backend() else {
+        return;
+    };
+    let Some(quote_schema_name) = be.quote_schema_name else {
+        return;
+    };
+    let normalise_case = be.normalise_case.unwrap_or(passthrough_unchanged);
     let ns: Option<&[u8]> = dbnamespace;
     // Read-only view of the table; the `&mut`-taking calls below only borrow
     // `mdb` (a separate parameter), so a plain shared borrow borrow-checks.
     let t = &*table;
     let quoted_table_name = normalise_case(&quote_schema_name(ns, t.name().to_bytes()));
 
-    for i in 0..t.num_idxs {
-        let idx_ref = mdb_index_ref(&t.indices, i as usize);
+    for idx_ref in &t.indices {
         if idx_ref.index_type == 2 {
             continue;
         }
@@ -1534,9 +1582,14 @@ fn mdb_print_indexes(
             if j != 0 {
                 let _ = write!(outfile, ", ");
             }
-            let col = mdb_column_ref(&t.columns, (idx_ref.key_col_num[j as usize] - 1) as usize);
-            let quoted_name =
-                mdb_normalise_and_replace(&mut *mdb, quote_schema_name(None, col.name().to_bytes()));
+            let Some(col) = index_column(t, idx_ref, j as usize) else {
+                mdb.read_error = Some("Invalid index column".into());
+                return;
+            };
+            let quoted_name = mdb_normalise_and_replace(
+                &mut *mdb,
+                quote_schema_name(None, col.name().to_bytes()),
+            );
             let _ = outfile.write_all(&quoted_name);
             if idx_ref.index_type != 1 && idx_ref.key_col_order[j as usize] != 0 {
                 /* no DESC for primary keys */
@@ -1554,7 +1607,7 @@ fn mdb_print_indexes(
 /// `c_str_bytes(mdb_col_bound_ptr(...))` path, which yielded an empty slice for
 /// both an absent column and an unbound one (`mdb_col_bound_ptr` returns null
 /// unless `col.bound`).
-fn rel_colbytes<'t>(rt: &'t MdbTableDef, rel_cols: &[Option<usize>; 5], i: usize) -> &'t [u8] {
+fn rel_colbytes<'t>(rt: &'t MdbTableDef, rel_cols: &[Option<usize>], i: usize) -> &'t [u8] {
     match rel_cols[i] {
         Some(idx) if rt.columns[idx].bound => {
             let buf = &rt.columns[idx].bound_value;
@@ -1565,6 +1618,122 @@ fn rel_colbytes<'t>(rt: &'t MdbTableDef, rel_cols: &[Option<usize>; 5], i: usize
     }
 }
 
+fn system_table(mdb: &MdbHandle, name: &[u8]) -> bool {
+    mdb.catalog.iter().any(|e| {
+        e.object_type == MDB_TABLE && e.name_bytes() == name && mdb_is_system_table(e) != 0
+    })
+}
+
+#[derive(Debug)]
+struct SqliteKey {
+    relationship: Vec<u8>,
+    column: Vec<u8>,
+    parent: Vec<u8>,
+    parent_column: Vec<u8>,
+    ordinal: i32,
+    flags: i32,
+}
+
+fn print_sqlite_keys(mdb: &mut MdbHandle, out: &mut dyn Write, name: &[u8]) {
+    let Some(idx) = mdb
+        .catalog
+        .iter()
+        .position(|e| e.object_type == MDB_TABLE && e.name_bytes() == b"MSysRelationships")
+    else {
+        return;
+    };
+    let mut entry = std::mem::take(&mut mdb.catalog[idx]);
+    let rels = mdb_read_table(mdb, &mut entry);
+    mdb.catalog[idx] = entry;
+    let Some(mut rels) = rels else {
+        return;
+    };
+    if rels.num_rows == 0 || !mdb_read_columns(mdb, &mut rels) {
+        return;
+    }
+    let names: [&[u8]; 7] = [
+        b"szRelationship",
+        b"szObject",
+        b"szColumn",
+        b"szReferencedObject",
+        b"szReferencedColumn",
+        b"icolumn",
+        b"grbit",
+    ];
+    let cols = names.map(|n| {
+        usize::try_from(mdb_bind_column_by_name(&mut rels, n, mdb.bind_size))
+            .ok()
+            .and_then(|i| i.checked_sub(1))
+    });
+    if cols.iter().any(Option::is_none) {
+        return;
+    }
+    mdb_rewind_table(&mut rels);
+    let mut keys = Vec::new();
+    while mdb_fetch_row(mdb, &mut rels) != 0 {
+        let field = |i| rel_colbytes(&rels, &cols, i);
+        let number = |i| {
+            String::from_utf8_lossy(field(i))
+                .parse::<i32>()
+                .unwrap_or_default()
+        };
+        let flags = number(6);
+        if field(1) != name || system_table(mdb, field(3)) || flags & 2 != 0 {
+            continue;
+        }
+        keys.push(SqliteKey {
+            relationship: field(0).to_vec(),
+            column: field(2).to_vec(),
+            parent: field(3).to_vec(),
+            parent_column: field(4).to_vec(),
+            ordinal: number(5),
+            flags,
+        });
+    }
+    write_sqlite_keys(mdb, out, &mut keys);
+}
+
+fn write_sqlite_keys(mdb: &mut MdbHandle, out: &mut dyn Write, keys: &mut [SqliteKey]) {
+    let Some(quote) = mdb.default_backend().and_then(|b| b.quote_schema_name) else {
+        return;
+    };
+    keys.sort_by(|a, b| {
+        a.relationship
+            .cmp(&b.relationship)
+            .then(a.ordinal.cmp(&b.ordinal))
+    });
+    for group in keys.chunk_by(|a, b| a.relationship == b.relationship) {
+        let first = &group[0];
+        let _ = out.write_all(b"\t, FOREIGN KEY (");
+        for parent in [false, true] {
+            if parent {
+                let _ = out.write_all(b") REFERENCES ");
+                let _ = out.write_all(&mdb_normalise_and_replace(mdb, quote(None, &first.parent)));
+                let _ = out.write_all(b" (");
+            }
+            for (i, key) in group.iter().enumerate() {
+                if i != 0 {
+                    let _ = out.write_all(b", ");
+                }
+                let column = if parent {
+                    &key.parent_column
+                } else {
+                    &key.column
+                };
+                let _ = out.write_all(&mdb_normalise_and_replace(mdb, quote(None, column)));
+            }
+        }
+        let _ = out.write_all(b")");
+        if first.flags & 0x100 != 0 {
+            let _ = out.write_all(b" ON UPDATE CASCADE");
+        }
+        if first.flags & 0x1000 != 0 {
+            let _ = out.write_all(b" ON DELETE CASCADE");
+        }
+        let _ = out.write_all(b"\n");
+    }
+}
+
 /// static char *mdb_get_relationships(MdbHandle *mdb, const c_char *dbnamespace, const char* tablename)
 fn mdb_get_relationships(
     mdb: &mut MdbHandle,
@@ -1572,7 +1741,7 @@ fn mdb_get_relationships(
     tablename: Option<&[u8]>,
 ) -> Option<Vec<u8>> {
     let mut backend: i32 = 0;
-    let grbit: i64;
+
     {
         let backend_name_bytes: &[u8] = &mdb.backend_name;
         if backend_name_bytes == b"oracle" {
@@ -1627,27 +1796,30 @@ fn mdb_get_relationships(
     // borrows two disjoint allocations (the table def lives inside `mdb`). It is
     // handed back at the end on the success path; the end-of-iteration paths
     // leave `mdb.relationships_table == None`.
-    let mut rt = mdb.relationships_table.take().unwrap();
-
-    if rt.cur_row >= rt.num_rows {
-        /* past the last row */
-        return None;
-    }
+    let mut rt = mdb.relationships_table.take()?;
 
     loop {
         if mdb_fetch_row(mdb, &mut rt) == 0 {
             return None;
         }
-        if tablename.map_or(true, |t| rel_colbytes(&rt, &rel_cols, 1) == t) {
+        if tablename.map_or_else(
+            || {
+                !system_table(mdb, rel_colbytes(&rt, &rel_cols, 1))
+                    && !system_table(mdb, rel_colbytes(&rt, &rel_cols, 3))
+            },
+            |t| rel_colbytes(&rt, &rel_cols, 1) == t,
+        ) {
             break;
         }
     }
 
-    let quote_schema_name = mdb.default_backend().unwrap().quote_schema_name.unwrap();
+    let quote_schema_name = mdb.default_backend()?.quote_schema_name?;
     let ns: Option<&[u8]> = dbnamespace;
-    let quoted_table_1: Vec<u8> = quote_schema_name(ns, rel_colbytes(&rt, &rel_cols, 1));
-    let quoted_table_2: Vec<u8> = quote_schema_name(ns, rel_colbytes(&rt, &rel_cols, 3));
-    grbit = {
+    let quoted_table_1: Vec<u8> =
+        mdb_normalise_and_replace(mdb, quote_schema_name(ns, rel_colbytes(&rt, &rel_cols, 1)));
+    let quoted_table_2: Vec<u8> =
+        mdb_normalise_and_replace(mdb, quote_schema_name(ns, rel_colbytes(&rt, &rel_cols, 3)));
+    let grbit: i64 = {
         // Lenient atoi-like parse (matches libc::atoi semantics on garbage):
         // skip leading whitespace, optional sign, then base-10 digits.
         let b = rel_colbytes(&rt, &rel_cols, 4);
@@ -1686,8 +1858,14 @@ fn mdb_get_relationships(
                  */
                 (
                     mdb_normalise_and_replace(mdb, quote_schema_name(None, &constraint_name)),
-                    mdb_normalise_and_replace(mdb, quote_schema_name(None, rel_colbytes(&rt, &rel_cols, 0))),
-                    mdb_normalise_and_replace(mdb, quote_schema_name(None, rel_colbytes(&rt, &rel_cols, 2))),
+                    mdb_normalise_and_replace(
+                        mdb,
+                        quote_schema_name(None, rel_colbytes(&rt, &rel_cols, 0)),
+                    ),
+                    mdb_normalise_and_replace(
+                        mdb,
+                        quote_schema_name(None, rel_colbytes(&rt, &rel_cols, 2)),
+                    ),
                 )
             }
             _ => {
@@ -1809,15 +1987,19 @@ fn generate_table_schema(
     entry: &mut MdbCatalogEntry,
     dbnamespace: Option<&[u8]>,
     export_options: u32,
-) {
+) -> bool {
     // Copy the entry name out up front so no borrow of `entry` survives across
     // the later `mdb_read_table(&mut *mdb, entry)` (&mut) call.
     let entry_name: Vec<u8> = entry.name_bytes().to_vec();
     let mut quoted_name: Vec<u8>;
     // Copy the (Copy) backend fields we need into locals up front, releasing
     // the `&MdbBackend` borrow so the `&mut *mdb` helpers below can run.
-    let backend = mdb.default_backend().unwrap();
-    let quote_schema_name = backend.quote_schema_name.unwrap();
+    let Some(backend) = mdb.default_backend() else {
+        return false;
+    };
+    let Some(quote_schema_name) = backend.quote_schema_name else {
+        return false;
+    };
     let drop_statement = backend.drop_statement;
     let create_table_statement = backend.create_table_statement;
     let per_column_comment_statement = backend.per_column_comment_statement;
@@ -1829,10 +2011,28 @@ fn generate_table_schema(
     let table_comment_statement = backend.table_comment_statement;
     let ns: Option<&[u8]> = dbnamespace;
 
-    let quoted_table_name: Vec<u8> = mdb_normalise_and_replace(
-        &mut *mdb,
-        quote_schema_name(ns, &entry_name),
-    );
+    let Some(table) = mdb_read_table(&mut *mdb, entry) else {
+        eprintln!(
+            "Error: Table {} does not exist",
+            String::from_utf8_lossy(&entry_name)
+        );
+        return false;
+    };
+    // `table` is the owned `Box` from `mdb_read_table`; dropped at the end
+    // (equivalent to `mdb_free_tabledef`, which only `.clear()`s its Vecs).
+    let mut table = table;
+
+    /* get the columns */
+    if !mdb_read_columns(mdb, &mut table) {
+        eprintln!(
+            "Error: Unable to read the columns of table {}",
+            String::from_utf8_lossy(&entry_name)
+        );
+        return false;
+    }
+
+    let quoted_table_name: Vec<u8> =
+        mdb_normalise_and_replace(&mut *mdb, quote_schema_name(ns, &entry_name));
 
     /* drop the table if it exists */
     if export_options & MDB_SHEXP_DROPTABLE as u32 != 0 {
@@ -1841,28 +2041,15 @@ fn generate_table_schema(
 
     /* create the table */
     write_cprintf_args(outfile, create_table_statement, &[&quoted_table_name]);
-    let _ = write!(outfile, " (\n");
-
-    let Some(table) = mdb_read_table(&mut *mdb, entry) else {
-        eprintln!("Error: Table {} does not exist", String::from_utf8_lossy(&entry_name));
-        return;
-    };
-    // `table` is the owned `Box` from `mdb_read_table`; dropped at the end
-    // (equivalent to `mdb_free_tabledef`, which only `.clear()`s its Vecs).
-    let mut table = table;
-
-    /* get the columns */
-    mdb_read_columns(&mut *mdb, &mut table);
+    let _ = writeln!(outfile, " (");
 
     let num_cols = table.num_cols;
     /* loop over the columns, dumping the names and types */
     for i in 0..num_cols {
         let c: &MdbColumn = &table.columns[i as usize];
 
-        quoted_name = mdb_normalise_and_replace(
-            &mut *mdb,
-            quote_schema_name(None, c.name().to_bytes()),
-        );
+        quoted_name =
+            mdb_normalise_and_replace(&mut *mdb, quote_schema_name(None, c.name().to_bytes()));
         let qn = String::from_utf8_lossy(&quoted_name);
         let tp = mdb_get_colbacktype_string(&*mdb, c);
         let tp_s = String::from_utf8_lossy(&tp);
@@ -1874,15 +2061,16 @@ fn generate_table_schema(
                 let _ = write!(outfile, " (255)");
             } else if c.col_scale != 0 {
                 let _ = write!(outfile, " ({}, {})", c.col_scale, c.col_prec);
-            } else if is_jet3(&*mdb) == 0 && mdb_colbacktype_takes_length_in_characters(&*mdb, c) != 0 {
+            } else if is_jet3(&*mdb) == 0
+                && mdb_colbacktype_takes_length_in_characters(&*mdb, c) != 0
+            {
                 let _ = write!(outfile, " ({})", c.col_size / 2);
             } else {
                 let _ = write!(outfile, " ({})", c.col_size);
             }
         }
 
-        if per_column_comment_statement.is_some()
-            && export_options & MDB_SHEXP_COMMENTS as u32 != 0
+        if per_column_comment_statement.is_some() && export_options & MDB_SHEXP_COMMENTS as u32 != 0
         {
             if let Some(pv) = mdb_col_get_prop(c, b"Description") {
                 let comment = quote_with_squotes(&pv);
@@ -1909,7 +2097,9 @@ fn generate_table_schema(
             if let Some(defval) = mdb_col_get_prop(c, b"DefaultValue") {
                 let _ = write!(outfile, " DEFAULT ");
                 /* ugly hack to detect the type */
-                if defval.len() >= 2 && defval.first() == Some(&b'"') && defval.last() == Some(&b'"')
+                if defval.len() >= 2
+                    && defval.first() == Some(&b'"')
+                    && defval.last() == Some(&b'"')
                 {
                     /* this is a string: strip the surrounding quotes, re-quote */
                     let escaped = quote_with_squotes(&defval[1..defval.len() - 1]);
@@ -1938,9 +2128,9 @@ fn generate_table_schema(
             }
         }
         if i < num_cols - 1 {
-            let _ = write!(outfile, ", \n");
+            let _ = writeln!(outfile, ", ");
         } else {
-            let _ = write!(outfile, "\n");
+            let _ = writeln!(outfile);
         }
     } /* for */
 
@@ -1949,17 +2139,18 @@ fn generate_table_schema(
         mdb_print_pk_if_sqlite(&mut *mdb, outfile, &mut table);
     }
 
+    if export_options & MDB_SHEXP_RELATIONS as u32 != 0 && mdb.backend_name == b"sqlite" {
+        print_sqlite_keys(mdb, outfile, &entry_name);
+    }
     let _ = write!(outfile, ")");
-    if per_table_comment_statement.is_some()
-        && export_options & MDB_SHEXP_COMMENTS as u32 != 0
-    {
+    if per_table_comment_statement.is_some() && export_options & MDB_SHEXP_COMMENTS as u32 != 0 {
         if let Some(pv) = mdb_table_get_prop(&table, b"Description") {
             let comment = quote_with_squotes(&pv);
             let _ = write!(outfile, " ");
             write_cprintf_args(outfile, per_table_comment_statement, &[&comment]);
         }
     }
-    let _ = write!(outfile, ";\n");
+    let _ = writeln!(outfile, ";");
 
     /* Add the constraints on columns */
     for i in 0..num_cols {
@@ -1968,24 +2159,20 @@ fn generate_table_schema(
             continue;
         }
 
-        quoted_name = mdb_normalise_and_replace(
-            &mut *mdb,
-            quote_schema_name(None, c.name().to_bytes()),
-        );
+        quoted_name =
+            mdb_normalise_and_replace(&mut *mdb, quote_schema_name(None, c.name().to_bytes()));
 
-        if export_options & MDB_SHEXP_CST_NOTEMPTY as u32 != 0 {
-            if mdb_col_get_prop(c, b"AllowZeroLength").is_some_and(|pv| pv.first() == Some(&b'n')) {
-                write_cprintf_args(
-                    outfile,
-                    constaint_not_empty_statement,
-                    &[&quoted_table_name, &quoted_name],
-                );
-            }
+        if export_options & MDB_SHEXP_CST_NOTEMPTY as u32 != 0
+            && mdb_col_get_prop(c, b"AllowZeroLength").is_some_and(|pv| pv.first() == Some(&b'n'))
+        {
+            write_cprintf_args(
+                outfile,
+                constaint_not_empty_statement,
+                &[&quoted_table_name, &quoted_name],
+            );
         }
 
-        if column_comment_statement.is_some()
-            && export_options & MDB_SHEXP_COMMENTS as u32 != 0
-        {
+        if column_comment_statement.is_some() && export_options & MDB_SHEXP_COMMENTS as u32 != 0 {
             if let Some(pv) = mdb_col_get_prop(c, b"Description") {
                 let comment = quote_with_squotes(&pv);
                 write_cprintf_args(
@@ -1998,9 +2185,7 @@ fn generate_table_schema(
     }
 
     /* Add the constraints on table */
-    if table_comment_statement.is_some()
-        && export_options & MDB_SHEXP_COMMENTS as u32 != 0
-    {
+    if table_comment_statement.is_some() && export_options & MDB_SHEXP_COMMENTS as u32 != 0 {
         if let Some(prop_value) = mdb_table_get_prop(&table, b"Description") {
             let comment = quote_with_squotes(&prop_value);
             write_cprintf_args(
@@ -2010,7 +2195,7 @@ fn generate_table_schema(
             );
         }
     }
-    let _ = write!(outfile, "\n");
+    let _ = writeln!(outfile);
 
     if export_options & MDB_SHEXP_INDEXES as u32 != 0 {
         // prints all the indexes of that table
@@ -2018,7 +2203,7 @@ fn generate_table_schema(
     }
 
     // `table` drops here, equivalent to `mdb_free_tabledef(table)`.
-    drop(table);
+    true
 }
 
 /// int mdb_print_schema(MdbHandle *mdb, FILE *outfile, char *tabname, char *dbnamespace, u32 export_options)
@@ -2029,11 +2214,15 @@ pub fn mdb_print_schema(
     dbnamespace: Option<&[u8]>,
     mut export_options: u32,
 ) -> i32 {
+    let mut sink = CheckedWriter::new(outfile);
+    let outfile = &mut sink;
     let mut success = tabname.is_none() as i32;
     let ns = dbnamespace;
     let tab = tabname;
     // Copy the (Copy) backend fields we need before the `&mut *mdb` calls.
-    let backend = mdb.default_backend().unwrap();
+    let Some(backend) = mdb.default_backend() else {
+        return 0;
+    };
     let capabilities = backend.capabilities;
     let charset_statement = backend.charset_statement;
 
@@ -2058,12 +2247,14 @@ pub fn mdb_print_schema(
         let _ = outfile.write_all(b"\n");
     }
 
-    let num_catalog = mdb.num_catalog;
+    let num_catalog = mdb.catalog.len();
     for i in 0..num_catalog {
-        let idx = i as usize;
-        let e = mdb_catalog_entry_ref(&mdb.catalog, idx);
+        let idx = i;
+        let Some(e) = mdb.catalog.get(idx) else {
+            return 0;
+        };
         if e.object_type == MDB_TABLE
-            && (tab.map_or(false, |t| e.name_bytes() == t)
+            && (tab.is_some_and(|t| e.name_bytes() == t)
                 || (tab.is_none() && mdb_is_user_table(e) != 0))
         {
             // `generate_table_schema` needs `&mut *mdb` and the catalog entry,
@@ -2072,16 +2263,26 @@ pub fn mdb_print_schema(
             // only reads the entry + `mdb_read_table` (which never reads
             // `mdb.catalog`), so the placeholder is invisible. (No clone, no raw.)
             let mut entry_owned = std::mem::take(&mut mdb.catalog[idx]);
-            generate_table_schema(&mut *mdb, outfile, &mut entry_owned, ns, export_options);
+            let ok = generate_table_schema(mdb, outfile, &mut entry_owned, ns, export_options);
             mdb.catalog[idx] = entry_owned;
+            if !ok {
+                return 0;
+            }
             success = 1;
         }
     }
     let _ = outfile.write_all(b"\n");
 
-    if export_options & MDB_SHEXP_RELATIONS as u32 != 0 {
+    if export_options & MDB_SHEXP_RELATIONS as u32 != 0 && mdb.backend_name != b"sqlite" {
         let _ = outfile.write_all(b"-- CREATE Relationships ...\n");
         match mdb_get_relationships(mdb, ns, tab) {
+            None if matches!(
+                mdb.backend_name.as_slice(),
+                b"postgres" | b"mysql" | b"oracle"
+            ) =>
+            {
+                let _ = writeln!(outfile, "-- (none)");
+            }
             None => {
                 let _ = outfile.write_all(b"-- relationships are not implemented for ");
                 let _ = outfile.write_all(&mdb.backend_name);
@@ -2095,6 +2296,9 @@ pub fn mdb_print_schema(
                 }
             }
         }
+    }
+    if outfile.flush().is_err() || mdb.read_error.is_some() {
+        return 0;
     }
     success
 }
@@ -2111,12 +2315,16 @@ fn is_quote_type(x: i32) -> bool {
 }
 
 /// void mdb_print_col(FILE *outfile, c_char *col_val, int quote_text, int col_type, int bin_len, char *quote_char, char *escape_char, int flags)
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep the upstream public signature"
+)]
 pub fn mdb_print_col(
     outfile: &mut dyn Write,
     col_val: &[u8],
     quote_text: i32,
     col_type: i32,
-    mut bin_len: i32,
+    bin_len: i32,
     quote_char: &[u8],
     escape_char: Option<&[u8]>,
     flags: i32,
@@ -2139,35 +2347,20 @@ pub fn mdb_print_col(
     // Cursor into `col_val` (was a walking `*mut c_char`). Text mode reads a
     // NUL-terminated string; binary mode reads `bin_len` bytes.
     let mut pos: usize = 0;
-    // The byte at the cursor (NUL sentinel if past the buffer end, mirroring the
-    // C string semantics for text columns).
-    let cur = |p: usize| -> u8 { col_val.get(p).copied().unwrap_or(0) };
-    // The remaining string from the cursor up to (not including) the NUL
-    // terminator (for the n-byte sequence compares below), matching the C
-    // `c_str_bytes(col_val)` view.
-    let tail = |p: usize| -> &[u8] {
-        let s = &col_val[p.min(col_val.len())..];
-        let end = s.iter().position(|&b| b == 0).unwrap_or(s.len());
-        &s[..end]
-    };
-
-    loop {
-        if is_binary_type(col_type) {
-            if bin_mode == MDB_BINEXPORT_STRIP {
-                break;
-            }
-            let old = bin_len;
-            bin_len -= 1;
-            if old == 0 {
-                break;
-            }
+    let end = if is_binary_type(col_type) {
+        if matches!(bin_mode, MDB_BINEXPORT_STRIP | MDB_BINEXPORT_NULL) {
+            0
         } else {
-            /* use \0 sentry */
-            if cur(pos) == 0 {
-                break;
-            }
+            (bin_len.max(0) as usize).min(col_val.len())
         }
-
+    } else {
+        col_val
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(col_val.len())
+    };
+    let cur = |i: usize| col_val[i];
+    while pos < end {
         if is_binary_type(col_type) && bin_mode == MDB_BINEXPORT_OCTAL {
             let v = cur(pos);
             pos += 1;
@@ -2176,17 +2369,11 @@ pub fn mdb_print_col(
             let v = cur(pos);
             pos += 1;
             let _ = write!(outfile, "{:02X}", v as i32);
-        } else if quoting
-            && quote_len != 0
-            && cstr_eq_n(tail(pos), quote_char, quote_len)
-        {
+        } else if quoting && quote_len != 0 && col_val[pos..end].starts_with(quote_char) {
             write_cstr(outfile, escape_char);
             write_cstr(outfile, quote_char);
             pos += quote_len;
-        } else if quoting
-            && orig_escape_len != 0
-            && cstr_eq_n(tail(pos), escape_char, orig_escape_len)
-        {
+        } else if quoting && orig_escape_len != 0 && col_val[pos..end].starts_with(escape_char) {
             write_cstr(outfile, escape_char);
             write_cstr(outfile, escape_char);
             pos += orig_escape_len;
@@ -2216,8 +2403,55 @@ pub fn mdb_print_col(
 /// IS_JET3(mdb) macro: (mdb->f->jet_version==MDB_VER_JET3)
 #[inline]
 fn is_jet3(mdb: &MdbHandle) -> i32 {
-    ((*mdb).f.as_ref().unwrap().borrow().jet_version as i32 == MDB_VER_JET3) as i32
+    i32::from(
+        mdb.f
+            .as_ref()
+            .is_some_and(|f| f.borrow().jet_version as i32 == MDB_VER_JET3),
+    )
 }
 
 // (The former `stderr_file()` helper is no longer needed; error messages now
 //  go through Rust's `eprintln!`.)
+
+#[cfg(test)]
+mod schema_tests {
+    use super::*;
+    #[test]
+    fn complex_columns_are_regular_integers() {
+        let mut mdb = MdbHandle::default();
+        assert_ne!(mdb_set_default_backend(&mut mdb, b"postgres"), 0);
+        let col = MdbColumn {
+            col_type: MDB_COMPLEX,
+            is_long_auto: 1,
+            ..Default::default()
+        };
+        let int = MdbColumn {
+            col_type: MDB_LONGINT,
+            ..Default::default()
+        };
+        assert_eq!(
+            mdb_get_colbacktype_string(&mdb, &col),
+            mdb_get_colbacktype_string(&mdb, &int)
+        );
+        assert_eq!(
+            quote_schema_name_bracket_merge(Some(b"db"), b"a]b"),
+            b"[db_a]]b]"
+        );
+    }
+    #[test]
+    fn composite_foreign_keys_follow_ordinal_order() {
+        let mut mdb = MdbHandle::default();
+        assert_ne!(mdb_set_default_backend(&mut mdb, b"sqlite"), 0);
+        let key = |ordinal: i32| SqliteKey {
+            ordinal,
+            flags: 0x1100,
+            relationship: b"fk".to_vec(),
+            parent: b"parent".to_vec(),
+            column: format!("child{ordinal}").into_bytes(),
+            parent_column: format!("pk{ordinal}").into_bytes(),
+        };
+        let mut out = Vec::new();
+        write_sqlite_keys(&mut mdb, &mut out, &mut [key(2), key(1)]);
+        assert_eq!(out,b"\t, FOREIGN KEY (\x60child1\x60, \x60child2\x60) REFERENCES \x60parent\x60 (\x60pk1\x60, \x60pk2\x60) ON UPDATE CASCADE ON DELETE CASCADE\n");
+    }
+}

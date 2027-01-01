@@ -2,7 +2,7 @@
 
 use crate::libmdb::fakeglib::*;
 
-/// typedef struct { unsigned char state[256]; unsigned char x; unsigned char y; } RC4_KEY;
+/// `typedef struct { unsigned char state[256]; unsigned char x; unsigned char y; } RC4_KEY;`
 #[repr(C)]
 pub struct RC4_KEY {
     pub state: [u8; 256],

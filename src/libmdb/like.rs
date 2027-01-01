@@ -4,89 +4,54 @@ use crate::libmdb::options::*;
 use crate::mdb_debug;
 use crate::mdbtools::MDB_DEBUG_LIKE;
 
-/// strncmp-like compare over byte slices: stops at first NUL or after `n`
-/// bytes, returning a C-`strncmp`-shaped int (`0` on equal-prefix).
-#[inline]
-fn r_strncmp_bytes(a: &[u8], b: &[u8], n: usize) -> i32 {
-    for i in 0..n {
-        let ca = *a.get(i).unwrap_or(&0);
-        let cb = *b.get(i).unwrap_or(&0);
-        if ca != cb {
-            return ca as i32 - cb as i32;
-        }
-        if ca == 0 {
-            return 0;
-        }
+// Invalid bytes retain byte-wise matching, as in the original byte API.
+fn char_width(s: &[u8]) -> usize {
+    let n = match s[0] {
+        0xc2..=0xdf => 2,
+        0xe0..=0xef => 3,
+        0xf0..=0xf4 => 4,
+        _ => return 1,
+    };
+    if s.get(..n).is_some_and(|c| std::str::from_utf8(c).is_ok()) {
+        n
+    } else {
+        1
     }
-    0
 }
 
-/// Tests the byte string @s to see if it matches the search pattern @r.  In
-/// the search pattern, a percent sign indicates matching on any number of
-/// characters, and an underscore indicates matching any single character.
-///
-/// Returns: 1 if the string matches, 0 if the string does not match.
+/// Match one UTF-8 character with '_' and any number with '%'.
 pub fn mdb_like_cmp_bytes(s: &[u8], r: &[u8]) -> i32 {
-    {
-        mdb_debug!(
-            MDB_DEBUG_LIKE,
-            "comparing {} and {}",
-            String::from_utf8_lossy(s),
-            String::from_utf8_lossy(r)
-        );
-    }
-    match r.first().copied().unwrap_or(0) {
-        b'\0' => s.is_empty() as i32,
-        b'_' => {
-            /* skip one character */
-            if s.is_empty() {
-                0
-            } else {
-                mdb_like_cmp_bytes(&s[1..], &r[1..])
+    mdb_debug!(
+        MDB_DEBUG_LIKE,
+        "comparing {} and {}",
+        String::from_utf8_lossy(s),
+        String::from_utf8_lossy(r)
+    );
+    let (mut i, mut j) = (0, 0);
+    let mut star = None;
+    while i < s.len() {
+        match r.get(j) {
+            Some(b'_') => {
+                i += char_width(&s[i..]);
+                j += 1;
             }
-        }
-        b'%' => {
-            /* skip any number of characters */
-            /* the strlen(s)+1 is important so the next call can */
-            /* if there are trailing characters */
-            for i in 0..=s.len() {
-                if mdb_like_cmp_bytes(&s[i..], &r[1..]) != 0 {
-                    return 1;
-                }
+            Some(b'%') => {
+                j += 1;
+                star = Some((i, j));
             }
-            0
-        }
-        _ => {
-            let i = r
-                .iter()
-                .position(|&c| c == b'_' || c == b'%')
-                .unwrap_or(r.len());
-            if r_strncmp_bytes(s, r, i) != 0 {
-                0
-            } else {
-                {
-                    mdb_debug!(
-                        MDB_DEBUG_LIKE,
-                        "at pos {} comparing {} and {}",
-                        i,
-                        String::from_utf8_lossy(&s[i..]),
-                        String::from_utf8_lossy(&r[i..])
-                    );
-                }
-                let ret = mdb_like_cmp_bytes(&s[i..], &r[i..]);
-                {
-                    mdb_debug!(
-                        MDB_DEBUG_LIKE,
-                        "returning {} ({} and {})",
-                        ret,
-                        String::from_utf8_lossy(&s[i..]),
-                        String::from_utf8_lossy(&r[i..])
-                    );
-                }
-                ret
+            Some(&c) if c == s[i] => {
+                i += 1;
+                j += 1;
+            }
+            _ => {
+                let Some((pos, pattern)) = star else { return 0 };
+                i = pos + char_width(&s[pos..]);
+                j = pattern;
+                star = Some((i, j));
             }
         }
     }
+    i32::from(r[j..].iter().all(|&b| b == b'%'))
 }
 
 /// Tests the byte string @s to see if it matches the search pattern @r without

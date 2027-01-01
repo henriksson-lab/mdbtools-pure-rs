@@ -9,15 +9,15 @@
 
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int, c_void};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use mdbtools::libmdb::fakeglib::*;
 use mdbtools::mdbtools::*;
 
 use mdbtools::libmdb::catalog::mdb_read_catalog;
 use mdbtools::libmdb::data::{
-    mdb_bind_column, mdb_bind_column_by_name, mdb_col_bound_ptr, mdb_col_bound_value_mut,
-    mdb_fetch_row, mdb_find_row, mdb_rewind_table,
+    mdb_bind_column, mdb_bind_column_by_name, mdb_col_bound_ptr, mdb_fetch_row, mdb_find_row,
+    mdb_rewind_table,
 };
 use mdbtools::libmdb::file::{mdb_close, mdb_open};
 use mdbtools::libmdb::index::mdb_read_indices;
@@ -47,7 +47,7 @@ fn make_writable_copy(tag: &str) -> PathBuf {
     dst
 }
 
-fn cstr_path(p: &PathBuf) -> CString {
+fn cstr_path(p: &Path) -> CString {
     CString::new(p.to_str().unwrap()).unwrap()
 }
 
@@ -72,18 +72,17 @@ unsafe fn to_string(p: *const c_char) -> String {
 /// Open `path` (writable or not), populate catalog, read the named table with
 /// its columns and indices. Returns (mdb, table).
 unsafe fn open_table(
-    path: &PathBuf,
+    path: &Path,
     flags: MdbFileFlags,
     tname: &str,
 ) -> (Box<MdbHandle>, Box<MdbTableDef>) {
-    let mut mdb = mdb_open(cstr_path(path).to_bytes(), flags)
-        .expect("mdb_open failed");
-    let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
+    let mut mdb = mdb_open(cstr_path(path).to_bytes(), flags).expect("mdb_open failed");
+    let _ = mdb_read_catalog(&mut (mdb), MDB_TABLE);
     let tn = cstr(tname);
-    let mut table = mdb_read_table_by_name(&mut *(mdb), tn.to_bytes(), MDB_TABLE)
-        .expect("table not found");
-    let _ = mdb_read_columns(&mut *mdb, &mut *table);
-    let _ = mdb_read_indices(&mut *mdb, &mut *table);
+    let mut table =
+        mdb_read_table_by_name(&mut (mdb), tn.to_bytes(), MDB_TABLE).expect("table not found");
+    let _ = mdb_read_columns(&mut mdb, &mut table);
+    let _ = mdb_read_indices(&mut mdb, &mut table);
     (mdb, table)
 }
 
@@ -94,11 +93,11 @@ fn test_crack_row_roundtrip_real_rows() {
     unsafe {
         let copy = make_writable_copy("crack");
         let (mut mdb, mut table) = open_table(&copy, MdbFileFlags::MDB_WRITABLE, "Customers");
-        let ncols = (*table).num_cols as usize;
+        let ncols = table.num_cols as usize;
         assert!(ncols > 0);
 
         // Column metadata: name + type, so we can sanity-check field decoding.
-        let cols = &(*table).columns;
+        let cols = &table.columns;
         let mut col_names = Vec::new();
         for i in 0..ncols {
             let c = mdb_column(cols, i);
@@ -109,20 +108,20 @@ fn test_crack_row_roundtrip_real_rows() {
             .position(|n| n == "CustomerID")
             .expect("CustomerID column");
 
-        mdb_rewind_table(&mut *table);
+        mdb_rewind_table(&mut table);
         let mut cracked_rows = 0;
         // Fetch first few rows; after each fetch, pg_buf holds the page and the
         // just-read row index is cur_row-1.
-        while mdb_fetch_row(&mut *mdb, &mut *table) != 0 && cracked_rows < 5 {
-            let row_no = (*table).cur_row as c_int - 1;
+        while mdb_fetch_row(&mut mdb, &mut table) != 0 && cracked_rows < 5 {
+            let row_no = table.cur_row as c_int - 1;
             let mut row_start: c_int = 0;
             let mut row_size: usize = 0;
-            let fr = mdb_find_row(&mut *mdb, row_no, &mut row_start, &mut row_size);
+            let fr = mdb_find_row(&mut mdb, row_no, &mut row_start, &mut row_size);
             assert_eq!(fr, 0, "mdb_find_row failed for row {row_no}");
             let masked_start = row_start & 0x0FFF;
 
             let mut fields: Vec<MdbField> = zeroed_fields(ncols);
-            let nf = mdb_crack_row(&mut *mdb, &mut *(table), masked_start, row_size, &mut fields);
+            let nf = mdb_crack_row(&mut mdb, &mut (table), masked_start, row_size, &mut fields);
             assert!(
                 nf >= 0,
                 "mdb_crack_row returned error for row {row_no} (start={masked_start}, size={row_size})"
@@ -167,21 +166,21 @@ fn test_pack_then_crack_roundtrip() {
     unsafe {
         let copy = make_writable_copy("pack");
         let (mut mdb, mut table) = open_table(&copy, MdbFileFlags::MDB_WRITABLE, "Customers");
-        let ncols = (*table).num_cols as usize;
+        let ncols = table.num_cols as usize;
 
-        mdb_rewind_table(&mut *table);
-        assert!(mdb_fetch_row(&mut *mdb, &mut *table) != 0, "no rows to fetch");
-        let row_no = (*table).cur_row as c_int - 1;
+        mdb_rewind_table(&mut table);
+        assert!(mdb_fetch_row(&mut mdb, &mut table) != 0, "no rows to fetch");
+        let row_no = table.cur_row as c_int - 1;
         let mut row_start: c_int = 0;
         let mut row_size: usize = 0;
         assert_eq!(
-            mdb_find_row(&mut *mdb, row_no, &mut row_start, &mut row_size),
+            mdb_find_row(&mut mdb, row_no, &mut row_start, &mut row_size),
             0
         );
         let masked_start = row_start & 0x0FFF;
 
         let mut fields: Vec<MdbField> = zeroed_fields(ncols);
-        let nf = mdb_crack_row(&mut *mdb, &mut *(table), masked_start, row_size, &mut fields);
+        let nf = mdb_crack_row(&mut mdb, &mut (table), masked_start, row_size, &mut fields);
         assert!(nf >= 0, "initial crack failed");
 
         // Capture the original (typed value, siz, is_null) for each field.
@@ -194,7 +193,7 @@ fn test_pack_then_crack_roundtrip() {
 
         // Pack the fields into a fresh buffer.
         let mut packed: Vec<u8> = vec![0u8; 4096];
-        let packed_size = mdb_pack_row(&mut *mdb, &mut *(table), &mut packed, nf as u32, &fields);
+        let packed_size = mdb_pack_row(&mut mdb, &mut (table), &mut packed, nf as u32, &fields);
         assert!(packed_size > 0, "mdb_pack_row returned non-positive size");
         assert!(
             (packed_size as usize) < packed.len(),
@@ -207,14 +206,20 @@ fn test_pack_then_crack_roundtrip() {
         // To crack the packed buffer we need it living at a known offset inside
         // pg_buf, because mdb_crack_row reads from mdb->pg_buf. Place it at
         // offset 0 of pg_buf (row_start = 0) and crack with row_size=packed_size.
-        let pg_buf = (*mdb).pg_buf.as_mut_ptr();
+        let pg_buf = mdb.pg_buf.as_mut_ptr();
         libc::memcpy(
             pg_buf as *mut c_void,
             packed.as_ptr() as *const c_void,
             packed_size as usize,
         );
         let mut fields2: Vec<MdbField> = zeroed_fields(ncols);
-        let nf2 = mdb_crack_row(&mut *mdb, &mut *(table), 0, packed_size as usize, &mut fields2);
+        let nf2 = mdb_crack_row(
+            &mut mdb,
+            &mut (table),
+            0,
+            packed_size as usize,
+            &mut fields2,
+        );
         assert_eq!(nf2, nf, "re-crack column count differs from pack input");
 
         // Verify each non-null field's bytes survived the round trip.
@@ -255,11 +260,11 @@ fn test_pg_get_freespace() {
         let copy = make_writable_copy("free");
         let (mut mdb, mut table) = open_table(&copy, MdbFileFlags::MDB_WRITABLE, "Customers");
 
-        mdb_rewind_table(&mut *table);
-        assert!(mdb_fetch_row(&mut *mdb, &mut *table) != 0, "no rows fetched");
+        mdb_rewind_table(&mut table);
+        assert!(mdb_fetch_row(&mut mdb, &mut table) != 0, "no rows fetched");
         // pg_buf now holds a real data page.
-        let free = mdb_pg_get_freespace(&mut *mdb);
-        let pg_size = (*(*mdb).fmt).pg_size as c_int;
+        let free = mdb_pg_get_freespace(&mut mdb);
+        let pg_size = mdb.fmt.pg_size as c_int;
         eprintln!("freespace on current data page = {free} (pg_size={pg_size})");
         assert!(free >= 0, "freespace negative: {free}");
         assert!(free < pg_size, "freespace {free} >= page size {pg_size}");
@@ -270,10 +275,10 @@ fn test_pg_get_freespace() {
 }
 
 /// Helper: read the ContactName of the first Customers row (read-only open).
-unsafe fn read_first_contactname(path: &PathBuf) -> String {
+unsafe fn read_first_contactname(path: &Path) -> String {
     let (mut mdb, mut table) = open_table(path, MdbFileFlags::MDB_NOFLAGS, "Customers");
-    let ncols = (*table).num_cols as usize;
-    let cols = &(*table).columns;
+    let ncols = table.num_cols as usize;
+    let cols = &table.columns;
     let mut ci_idx = 0usize;
     for i in 0..ncols {
         let c = mdb_column(cols, i);
@@ -282,11 +287,11 @@ unsafe fn read_first_contactname(path: &PathBuf) -> String {
         }
     }
     for i in 0..ncols {
-        mdb_bind_column(&mut *table, (i + 1) as c_int, MDB_BIND_SIZE);
+        mdb_bind_column(&mut table, (i + 1) as c_int, MDB_BIND_SIZE);
     }
-    mdb_rewind_table(&mut *table);
-    assert!(mdb_fetch_row(&mut *mdb, &mut *table) != 0, "no rows");
-    let v = to_string(mdb_col_bound_ptr(&*mdb_column(&(*table).columns, ci_idx)));
+    mdb_rewind_table(&mut table);
+    assert!(mdb_fetch_row(&mut mdb, &mut table) != 0, "no rows");
+    let v = to_string(mdb_col_bound_ptr(&*mdb_column(&table.columns, ci_idx)));
     mdb_close(mdb);
     v
 }
@@ -297,12 +302,6 @@ unsafe fn read_first_contactname(path: &PathBuf) -> String {
 /// `mdb_update_row` ultimately invokes), then reopen the copy read-only and
 /// confirm the new value is on disk.
 ///
-/// We drive `mdb_replace_row` directly rather than `mdb_update_row` because the
-/// latter contains a faithfully-translated C guard (`mdb_is_col_indexed`, which
-/// compares 1-based index key column numbers against 0-based column indices)
-/// that spuriously refuses updates to bound columns -- see the separate
-/// `test_update_row_guard_does_not_corrupt` test. `mdb_replace_row` is the real
-/// persistence path.
 #[test]
 fn test_replace_row_persists() {
     unsafe {
@@ -321,8 +320,8 @@ fn test_replace_row_persists() {
 
         {
             let (mut mdb, mut table) = open_table(&copy, MdbFileFlags::MDB_WRITABLE, "Customers");
-            let ncols = (*table).num_cols as usize;
-            let cols = &(*table).columns;
+            let ncols = table.num_cols as usize;
+            let cols = &table.columns;
             let mut ci_idx = usize::MAX;
             for i in 0..ncols {
                 let c = mdb_column(cols, i);
@@ -332,19 +331,19 @@ fn test_replace_row_persists() {
             }
             assert_ne!(ci_idx, usize::MAX);
 
-            mdb_rewind_table(&mut *table);
-            assert!(mdb_fetch_row(&mut *mdb, &mut *table) != 0);
-            let row_no = (*table).cur_row as c_int - 1;
+            mdb_rewind_table(&mut table);
+            assert!(mdb_fetch_row(&mut mdb, &mut table) != 0);
+            let row_no = table.cur_row as c_int - 1;
             let mut row_start: c_int = 0;
             let mut row_size: usize = 0;
             assert_eq!(
-                mdb_find_row(&mut *mdb, row_no, &mut row_start, &mut row_size),
+                mdb_find_row(&mut mdb, row_no, &mut row_start, &mut row_size),
                 0
             );
             let masked_start = row_start & 0x0FFF;
 
             let mut fields: Vec<MdbField> = zeroed_fields(ncols);
-            let nf = mdb_crack_row(&mut *mdb, &mut *(table), masked_start, row_size, &mut fields);
+            let nf = mdb_crack_row(&mut mdb, &mut (table), masked_start, row_size, &mut fields);
             assert!(nf >= 0, "crack failed");
 
             // Each field now owns its decoded MdbValue, so the other columns
@@ -354,14 +353,13 @@ fn test_replace_row_persists() {
             fields[ci_idx].siz = new_value.len() as c_int;
 
             let mut packed: Vec<u8> = vec![0u8; 4096];
-            let packed_size =
-                mdb_pack_row(&mut *mdb, &mut *(table), &mut packed, nf as u32, &fields);
+            let packed_size = mdb_pack_row(&mut mdb, &mut (table), &mut packed, nf as u32, &fields);
             assert!(packed_size > 0, "pack failed");
             eprintln!("replace: row_no={row_no} old_size={row_size} new_packed_size={packed_size}");
 
             let rc = mdb_replace_row(
-                &mut *mdb,
-                &mut *(table),
+                &mut mdb,
+                &mut (table),
                 row_no,
                 &packed[..packed_size as usize],
                 packed_size,
@@ -382,57 +380,136 @@ fn test_replace_row_persists() {
     }
 }
 
-/// `mdb_update_row` exercise. NOTE: in Northwind, calling `mdb_update_row` after
-/// binding `ContactName` trips the faithfully-translated `mdb_is_col_indexed`
-/// guard in write.c (it compares 1-based index key-column numbers to 0-based
-/// column indices and so spuriously matches), causing an early
-/// "Attempting to update column that is part of an index" abort with no write.
-/// That behavior matches the upstream C code, so we do not treat it as a bug.
-/// This test therefore only asserts the weaker property that `mdb_update_row`
-/// returns without crashing and leaves the row uncorrupted on disk.
 #[test]
-fn test_update_row_guard_does_not_corrupt() {
-    unsafe {
-        let copy = make_writable_copy("update");
-        let original_value = read_first_contactname(&copy);
-
-        {
-            let (mut mdb, mut table) = open_table(&copy, MdbFileFlags::MDB_WRITABLE, "Customers");
-            let colnum = mdb_bind_column_by_name(&mut *table, b"ContactName", 256);
-            assert!(colnum > 0, "bind ContactName failed");
-            let col = mdb_column(&(*table).columns, (colnum - 1) as usize);
-
-            mdb_rewind_table(&mut *table);
-            assert!(mdb_fetch_row(&mut *mdb, &mut *table) != 0, "no row to update");
-            assert_eq!(to_string(mdb_col_bound_ptr(&*col)), original_value);
-
-            // attempt a same-length change
-            let new_value: String = original_value.chars().map(|_| 'Z').collect();
-            let nv = cstr(&new_value);
-            let nv_bytes = nv.as_bytes_with_nul();
-            // write new value into the column's owned buffer + set its length
-            let buf = mdb_col_bound_value_mut(&mut *col);
-            buf[..nv_bytes.len()].copy_from_slice(std::slice::from_raw_parts(
-                nv_bytes.as_ptr() as *const u8,
-                nv_bytes.len(),
-            ));
-            (*col).bound_len = new_value.len() as i32;
-
-            let rc = mdb_update_row(&mut *mdb, &mut *(table));
-            eprintln!("mdb_update_row rc={rc} (guard abort expected)");
-            mdb_close(mdb);
+fn test_update_row_guard() {
+    let path = make_writable_copy("update");
+    let expected = "Z".repeat(unsafe { read_first_contactname(&path) }.len());
+    for (name, value, rc) in [
+        ("CustomerID", "AAAAA", 0),
+        ("ContactName", expected.as_str(), 1),
+    ] {
+        let (mut db, mut table) =
+            unsafe { open_table(&path, MdbFileFlags::MDB_WRITABLE, "Customers") };
+        let n = mdb_bind_column_by_name(&mut table, name.as_bytes(), 256);
+        assert!(n > 0);
+        mdb_rewind_table(&mut table);
+        assert_ne!(mdb_fetch_row(&mut db, &mut table), 0);
+        let col = &mut table.columns[(n - 1) as usize];
+        col.bound_value[..value.len()].copy_from_slice(value.as_bytes());
+        col.bound_len = value.len() as i32;
+        assert_eq!(mdb_update_row(&mut db, &mut table), rc);
+        if rc == 0 {
+            assert_eq!(
+                std::fs::read(&path).unwrap(),
+                std::fs::read(src_db()).unwrap()
+            );
         }
-
-        // File must still be readable and the row must be one of the known-good
-        // values (i.e. not corrupted by a partial write).
-        let persisted = read_first_contactname(&copy);
-        let all_z: String = original_value.chars().map(|_| 'Z').collect();
-        assert!(
-            persisted == original_value || persisted == all_z,
-            "row corrupted after mdb_update_row: `{persisted}`"
-        );
-        eprintln!("after mdb_update_row+reopen: ContactName=`{persisted}` (uncorrupted)");
-
-        let _ = std::fs::remove_file(&copy);
     }
+    assert_eq!(unsafe { read_first_contactname(&path) }, expected);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn insert_maintains_primary_key_and_rejects_duplicate() {
+    use mdbtools::libmdb::{index::mdb_index_find_next, write::mdb_insert_row};
+    let path = make_writable_copy("insert");
+    {
+        let (mut db, mut table) =
+            unsafe { open_table(&path, MdbFileFlags::MDB_WRITABLE, "Shippers") };
+        for id in [5i32, 4, 4] {
+            let fields = [
+                MdbField {
+                    is_fixed: 1,
+                    siz: 4,
+                    value: MdbValue::Binary(id.to_le_bytes().to_vec()),
+                    ..Default::default()
+                },
+                MdbField {
+                    colnum: 1,
+                    siz: 3,
+                    value: MdbValue::Binary(b"ABC".to_vec()),
+                    ..Default::default()
+                },
+                MdbField {
+                    colnum: 2,
+                    is_null: 1,
+                    ..Default::default()
+                },
+            ];
+            let before = std::fs::read(&path).unwrap();
+            let duplicate = table.num_rows == 5;
+            assert_eq!(
+                mdb_insert_row(&mut db, &mut table, 3, &fields),
+                i32::from(!duplicate)
+            );
+            if duplicate {
+                assert_eq!(before, std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    let (mut db, mut table) = unsafe { open_table(&path, MdbFileFlags::MDB_NOFLAGS, "Shippers") };
+    assert_eq!(table.num_rows, 5);
+    let mut chain = MdbIndexChain::default();
+    let mut seen = Vec::new();
+    let (mut pg, mut row) = (0, 0);
+    let table = &mut *table;
+    let idx = table
+        .indices
+        .iter_mut()
+        .find(|i| i.index_type == 1)
+        .unwrap();
+    assert_eq!(idx.num_rows, 5);
+    while mdb_index_find_next(
+        &mut db,
+        idx,
+        &mut table.columns,
+        &mut chain,
+        &mut pg,
+        &mut row,
+    ) != 0
+    {
+        seen.push(row);
+    }
+    assert_eq!(seen, [0, 1, 2, 4, 3]);
+    drop(db);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn jet3_column_spanning_two_offset_boundaries_roundtrips() {
+    let (mut db, mut table) =
+        unsafe { open_table(&src_db(), MdbFileFlags::MDB_NOFLAGS, "Shippers") };
+    // Model a wider variable-length column in a scratch row only.
+    table.columns[1].col_type = MDB_BINARY;
+    table.columns[1].col_size = 600;
+    let mut fields = [
+        MdbField {
+            is_fixed: 1,
+            siz: 4,
+            value: MdbValue::Binary(7i32.to_le_bytes().to_vec()),
+            ..Default::default()
+        },
+        MdbField {
+            colnum: 1,
+            siz: 600,
+            value: MdbValue::Binary(vec![1; 600]),
+            ..Default::default()
+        },
+        MdbField {
+            colnum: 2,
+            siz: 3,
+            value: MdbValue::Binary(b"XYZ".to_vec()),
+            ..Default::default()
+        },
+    ];
+    let mut row = [0; MDB_PGSIZE];
+    let size = mdb_pack_row(&mut db, &mut table, &mut row, 3, &fields);
+    assert!(size > 0);
+    db.pg_buf = row;
+    assert_eq!(
+        mdb_crack_row(&mut db, &mut table, 0, size as usize, &mut fields),
+        3
+    );
+    assert_eq!(fields[1].siz, 600);
+    assert_eq!(fields[2].value.as_bytes(), b"XYZ");
 }

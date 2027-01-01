@@ -242,7 +242,7 @@ fn prdump_valid_page() {
         s.contains("\n  63 ")
             || s.lines()
                 .last()
-                .map_or(false, |l| l.trim_start().starts_with("63")),
+                .is_some_and(|l| l.trim_start().starts_with("63")),
         "expected the dump to reach offset 0x63 (99), got tail: {:?}",
         s.lines().rev().take(3).collect::<Vec<_>>()
     );

@@ -30,7 +30,7 @@ use crate::mdbtools::*;
 /// `IS_JET3(mdb)` macro: `mdb->f->jet_version == MDB_VER_JET3`.
 #[inline]
 fn IS_JET3(mdb: &MdbHandle) -> bool {
-    mdb.f.as_ref().unwrap().borrow().jet_version == MDB_VER_JET3 as u32
+    mdb.fmt.pg_size == 2048
 }
 
 /// Direction + on-disk encoding for one iconv descriptor.
@@ -207,8 +207,7 @@ fn decode_utf8(bytes: &[u8]) -> (u32, usize) {
     if bytes.len() < need {
         return (0xfffd, bytes.len());
     }
-    for i in 1..need {
-        let c = bytes[i];
+    for (i, &c) in bytes.iter().enumerate().take(need).skip(1) {
         if c & 0xc0 != 0x80 {
             return (0xfffd, i);
         }
@@ -373,11 +372,10 @@ pub fn mdb_unicode2ascii(mdb: &mut MdbHandle, src: &[u8], dest: &mut [u8]) -> i3
     let slen = src.len();
 
     // Optional decompression buffer; kept alive across the conversion.
-    let mut decompressed: Vec<u8> = Vec::new();
 
     /* Uncompress 'Unicode Compressed' string into a temporary buffer. */
     if !IS_JET3(mdb) && (slen >= 2) && (src[0] == 0xff) && (src[1] == 0xfe) {
-        decompressed.resize(slen * 2, 0);
+        let mut decompressed = vec![0; slen * 2];
         let len_in = decompress_unicode(&src[2..slen], &mut decompressed);
         decompressed.truncate(len_in);
         decompressed_to_utf8(mdb, &decompressed, dest) as i32
@@ -568,7 +566,13 @@ pub fn mdb_iconv_init(mdb: &mut MdbHandle) {
         if let Ok(name) = std::env::var("MDB_JET3_CHARSET") {
             encoding_from_iconv_name(&name)
         } else {
-            encoding_for_code_page(mdb_ref.f.as_ref().unwrap().borrow().code_page as i32)
+            encoding_for_code_page(
+                mdb_ref
+                    .f
+                    .as_ref()
+                    .and_then(|f| f.try_borrow().ok())
+                    .map_or(1252, |f| i32::from(f.code_page)),
+            )
         }
     };
 

@@ -45,38 +45,38 @@ pub struct Args {
 }
 
 pub fn run(args: Args) -> i32 {
-    let idxname = CString::new(args.index).unwrap();
+    let idxname = args.index.as_bytes();
 
     let mut db = match Db::open(&args.database) {
         Ok(db) => db,
         Err(_) => {
             eprintln!("Unable to open database.");
-            std::process::exit(1);
+            return 1;
         }
     };
     if let Some(mut table_owner) = db.read_table(&args.table) {
         let (mdb, table) = table_owner.handle_and_def();
-        mdb_read_indices(mdb, table);
-        let num_idxs = table.indices.len();
-        for j in 0..num_idxs {
-            if mdb_index_ref(&table.indices, j).name() == idxname.as_c_str() {
-                // The index entry lives inside `table.indices`; the upstream
-                // tool deliberately walks that index while reading the same
-                // table, so `idx` and `table` genuinely alias. Take a raw
-                // pointer to the entry to satisfy the borrow checker.
-                let idx: *mut MdbIndex = &mut table.indices[j];
-                // SAFETY: `idx` points at a live entry in `table.indices`; it
-                // is not invalidated for the duration of `walk_index` (no
-                // entries are added/removed), and the aliasing is intentional.
-                walk_index(mdb, unsafe { &mut *idx }, table);
-            }
+        if !mdb_read_indices(mdb, table) {
+            return 1;
         }
+        if let Some(j) = table
+            .indices
+            .iter()
+            .position(|idx| idx.name_bytes() == idxname)
+        {
+            let mut idx = table.indices.remove(j);
+            walk_index(mdb, &mut idx, table);
+            table.indices.insert(j, idx);
+            return i32::from(mdb.read_error.is_some());
+        }
+        eprintln!("No index named {} found.", args.index);
+        return 1;
     } else {
         // C: fprintf(stderr, "No table named %s found.\n", argv[2]);
         eprintln!("No table named {} found.", args.table);
     }
 
-    0
+    1
 }
 
 fn table_column(table: &MdbTableDef, one_based_idx: usize) -> Option<&MdbColumn> {
@@ -108,67 +108,36 @@ pub fn check_row(
     pg: u32,
     row: i32,
 ) {
-    let mut fields: [MdbField; 256] = std::array::from_fn(|_| MdbField::default());
-    let mut row_start: i32 = 0;
-    let mut row_size: usize = 0;
-    let mut buf: [u8; 256] = [0; 256];
-    let mut key: [u8; 256] = [0; 256];
-
-    mdb_read_pg(mdb, pg as u64);
-    mdb_find_row(mdb, row, &mut row_start, &mut row_size);
-
-    // NOTE: upstream prindex.c passes `row_start + row_size - 1` here, but
-    // mdb_crack_row's third argument is the row *size* (as documented and as
-    // every other caller, e.g. data.c's mdb_read_row, uses it). The upstream
-    // form double-counts row_start and yields a bogus row_end, reading past the
-    // row (UB in C; a crash here). Pass the actual row size. (Fix preserved.)
-    let num_fields = mdb_crack_row(mdb, table, row_start, row_size, &mut fields) as u32;
-    let num_keys = idx.num_keys;
-    for i in 0..num_keys {
-        let key_col = idx.key_col_num[i as usize];
-        let Some(col_ref) = table_column(table, key_col as usize) else {
-            eprintln!("ERROR Lost column {}", key_col as i32);
+    let mut fields: Vec<_> = (0..table.columns.len())
+        .map(|_| MdbField::default())
+        .collect();
+    let (mut row_start, mut row_size) = (0, 0);
+    if mdb_read_pg(mdb, pg as u64) == 0
+        || mdb_find_row(mdb, row, &mut row_start, &mut row_size) != 0
+    {
+        return;
+    }
+    let n = mdb_crack_row(mdb, table, row_start, row_size, &mut fields);
+    if n < 0 {
+        return;
+    }
+    fields.truncate(n as usize);
+    for &key_col in idx.key_col_num.iter().take(idx.num_keys as usize) {
+        let Some(col) = table_column(table, key_col as usize) else {
             continue;
         };
-        if col_ref.col_type == MDB_TEXT {
-            mdb_index_hash_text(mdb, &buf, &mut key);
-        }
-        let elem = (0..num_fields).find(|&j| fields[j as usize].colnum + 1 == key_col as i32);
-        let elem = match elem {
-            Some(j) => j as usize,
-            None => {
-                // C: fprintf(stderr, "ERROR Lost field #%d\n", key_col);
-                eprintln!("ERROR Lost field #{}", key_col as i32);
-                continue;
-            }
+        let Some(field) = fields.iter().find(|f| f.colnum + 1 == key_col as i32) else {
+            eprintln!("ERROR Lost field #{key_col}");
+            continue;
         };
-        //j = idx->key_col_num[i];
-        // C: strncpy(buf, fields[elem].value, fields[elem].siz);
-        //    buf[fields[elem].siz] = 0;
-        // Note: C strncpy stops at first NUL in the source and pads the rest
-        // with NUL up to n. The original code then forcibly NUL-terminates at
-        // position `siz`. Mirror that byte-for-byte.
-        let siz = fields[elem].siz as usize;
-        let src = fields[elem].value.to_disk_bytes(col_ref.col_type);
-        let mut k = 0usize;
-        let mut hit_nul = false;
-        while k < siz {
-            if hit_nul {
-                buf[k] = 0;
-            } else {
-                let b = src.get(k).copied().unwrap_or(0);
-                buf[k] = b;
-                if b == 0 {
-                    hit_nul = true;
-                }
-            }
-            k += 1;
+        if field.siz < 0 || field.is_null != 0 || col.col_type != MDB_TEXT {
+            continue;
         }
-        buf[siz] = 0;
-        //fprintf(stdout, "elem %d %d column %d %s %s\n",elem, fields[elem].colnum, idx->key_col_num[i], col->name, buf);
-        if col_ref.col_type == MDB_TEXT {
-            // fprintf(stdout, "%s = %s \n", buf, key);
-        }
+        let data = field.value.to_disk_bytes(col.col_type);
+        let mut buf = [0; 256];
+        let count = data.len().min(field.siz as usize).min(buf.len() - 1);
+        buf[..count].copy_from_slice(&data[..count]);
+        mdb_index_hash_text(mdb, &buf, &mut [0; 256]);
     }
 }
 
@@ -193,21 +162,38 @@ pub fn walk_index(mdb: &mut MdbHandle, idx: &mut MdbIndex, table: &mut MdbTableD
         let _ = stdout.write_all(b"\n");
     }
     let first_pg = idx_ref.first_pg;
-    println!("root page {}", first_pg as u64);
+    use std::io::Write;
+    if writeln!(std::io::stdout(), "root page {}", first_pg as u64).is_err() {
+        mdb.read_error = Some("Failed to print page".into());
+        return;
+    }
     /* clone the handle to search the index, and use the original to read
      * the data */
     // `mdb_clone_handle` returns a fresh Box::into_raw'ed clone, which
     // `Db::from_raw` takes ownership of (closed on drop).
-    let mut idx_db = Db::from_box(mdb_clone_handle(mdb));
+    let Ok(mut idx_db) = Db::from_box(mdb_clone_handle(mdb)) else {
+        mdb.read_error = Some("Failed to clone index reader".into());
+        return;
+    };
     let mdbidx = idx_db.handle_mut();
     mdb_read_pg(mdbidx, first_pg as u64);
     //printf("page type %02x %s\n", mdbidx->pg_buf[0], page_name(mdbidx->pg_buf[0]));
     while {
-        mdb_index_find_next(mdbidx, idx, &mut table.columns, &mut chain, &mut pg, &mut row)
+        mdb_index_find_next(
+            mdbidx,
+            idx,
+            &mut table.columns,
+            &mut chain,
+            &mut pg,
+            &mut row,
+        )
     } != 0
     {
         // C: printf("row = %d pg = %lu\n", row, (unsigned long)pg);
-        println!("row = {} pg = {}", row as i32, pg as u64);
+        if writeln!(std::io::stdout(), "row = {} pg = {}", row as i32, pg as u64).is_err() {
+            mdb.read_error = Some("Failed to print index".into());
+            return;
+        }
         check_row(mdb, idx, table, pg, row as i32);
     }
 }

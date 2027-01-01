@@ -36,7 +36,7 @@ pub fn run(args: Args) -> i32 {
 
     let mut db = match Db::open(&args.file) {
         Ok(db) => db,
-        Err(_) => return 1,
+        Err(e) => return super::util::report_error(e),
     };
 
     let table_names: Vec<String> = match db.read_catalog(MDB_TABLE) {
@@ -48,17 +48,27 @@ pub fn run(args: Args) -> i32 {
         None => return 1,
     };
 
+    let names = [args.file.as_str(), "types.h", "dumptypes.h", "dumptypes.c"];
+    for (i, name) in names.iter().enumerate() {
+        if names[..i]
+            .iter()
+            .any(|other| super::util::same_file(other, name))
+        {
+            eprintln!("Conflicting output path: {name}");
+            return 1;
+        }
+    }
     let mut typesfile = match File::create("types.h") {
-        Ok(f) => BufWriter::new(f),
-        Err(_) => return 1,
+        Ok(f) => super::util::CheckedWriter::new(BufWriter::new(f)),
+        Err(e) => return super::util::report_error(e),
     };
     let mut headerfile = match File::create("dumptypes.h") {
-        Ok(f) => BufWriter::new(f),
-        Err(_) => return 1,
+        Ok(f) => super::util::CheckedWriter::new(BufWriter::new(f)),
+        Err(e) => return super::util::report_error(e),
     };
     let mut cfile = match File::create("dumptypes.c") {
-        Ok(f) => BufWriter::new(f),
-        Err(_) => return 1,
+        Ok(f) => super::util::CheckedWriter::new(BufWriter::new(f)),
+        Err(e) => return super::util::report_error(e),
     };
 
     copy_header(&mut typesfile);
@@ -92,12 +102,9 @@ pub fn run(args: Args) -> i32 {
         let _ = cfile.write_all(object_name_bytes);
         let _ = cfile.write_all(b" ****************\\n\");\n");
 
-        let Some(table) = db.read_table(&table_name) else {
-            eprint!("Error: Table ");
-            std::io::stderr().write_all(object_name_bytes).ok();
-            eprintln!(" does not exist in this database.");
-            /* Don't bother clean up memory before exit */
-            std::process::exit(1);
+        let table = match db.try_read_table(&table_name) {
+            Ok(table) => table,
+            Err(e) => return super::util::report_error(e),
         };
 
         for col in &table {
@@ -142,9 +149,9 @@ pub fn run(args: Args) -> i32 {
         let _ = cfile.write_all(b"}\n\n");
     }
 
-    drop(headerfile);
-    drop(typesfile);
-    drop(cfile);
+    if headerfile.status() | typesfile.status() | cfile.status() != 0 {
+        return 1;
+    }
 
     // Original `main` does `exit(unsupported)`; preserve this exit code.
     unsupported

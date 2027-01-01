@@ -29,8 +29,7 @@ fn col_str(v: Vec<u8>) -> String {
 /// Open a real handle so that fields like `date_fmt`, `bind_size`, `repid_fmt`
 /// and `pg_buf` are initialized exactly as in production.
 unsafe fn open() -> Box<MdbHandle> {
-    let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-        .expect("mdb_open failed");
+    let mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed");
     mdb
 }
 
@@ -49,16 +48,17 @@ unsafe fn open() -> Box<MdbHandle> {
 #[test]
 fn test_tm_to_date_known_serial() {
     {
-        let mut t: Tm = Tm::default();
-        t.tm_year = 1994 - 1900;
-        t.tm_mon = 10; // November (0-based)
-        t.tm_mday = 16;
-        t.tm_hour = 0;
-        t.tm_min = 0;
-        t.tm_sec = 0;
-
+        let t = Tm {
+            tm_year: 1994 - 1900,
+            tm_mon: 10, // November (0-based)
+            tm_mday: 16,
+            tm_hour: 0,
+            tm_min: 0,
+            tm_sec: 0,
+            ..Tm::default()
+        };
         let mut td: f64 = 0.0;
-        mdb_tm_to_date(&mut t, &mut td);
+        mdb_tm_to_date(&t, &mut td);
         eprintln!("1994-11-16 -> serial {td}");
         assert_eq!(td, 34654.0, "unexpected Access serial for 1994-11-16");
     }
@@ -69,15 +69,9 @@ fn test_tm_to_date_known_serial() {
 fn test_date_round_trip() {
     {
         // (year, mon0, mday, hour, min, sec)
-        // NOTE: mdbtools' two date routines are not perfect inverses in leap
-        // years. mdb_tm_to_date's forward formula (yr*365 + yr/4 - yr/100 +
-        // yr/400 + cal[mon] + mday) already counts the *current* year's leap
-        // day via yr/4, while mdb_date_to_tm reconstructs the year from day
-        // blocks; the net effect is a consistent +1 day when the year is a
-        // leap year. This is faithful to the C source (data.c). We therefore
-        // assert an exact round-trip only for non-leap years, and verify the
-        // leap-year case separately below.
         let cases = [
+            (1899, 11, 29, 12, 0, 0),
+            (2000, 1, 29, 1, 2, 3),
             (1994, 10, 16, 0, 0, 0),
             (1900, 2, 1, 6, 30, 0), // 1900 is NOT a leap year
             (2023, 6, 4, 12, 0, 0),
@@ -86,16 +80,17 @@ fn test_date_round_trip() {
         ];
 
         for (yr, mon, mday, hour, min, sec) in cases {
-            let mut t: Tm = Tm::default();
-            t.tm_year = yr - 1900;
-            t.tm_mon = mon;
-            t.tm_mday = mday;
-            t.tm_hour = hour;
-            t.tm_min = min;
-            t.tm_sec = sec;
-
+            let t = Tm {
+                tm_year: yr - 1900,
+                tm_mon: mon,
+                tm_mday: mday,
+                tm_hour: hour,
+                tm_min: min,
+                tm_sec: sec,
+                ..Tm::default()
+            };
             let mut td: f64 = 0.0;
-            mdb_tm_to_date(&mut t, &mut td);
+            mdb_tm_to_date(&t, &mut td);
 
             let mut back: Tm = Tm::default();
             mdb_date_to_tm(td, &mut back);
@@ -126,36 +121,14 @@ fn test_date_round_trip() {
     }
 }
 
-/// Document (and lock in) the leap-year round-trip behavior described above:
-/// for a leap year, mdb_tm_to_date -> mdb_date_to_tm returns a date exactly one
-/// day later than the input. This mirrors the upstream C and guards against an
-/// accidental change to either routine.
 #[test]
-fn test_date_leap_year_offset_is_faithful() {
-    {
-        let mut t: Tm = Tm::default();
-        t.tm_year = 1996 - 1900;
-        t.tm_mon = 6; // July
-        t.tm_mday = 4;
-        let mut td: f64 = 0.0;
-        mdb_tm_to_date(&mut t, &mut td);
-
-        let mut back: Tm = Tm::default();
-        mdb_date_to_tm(td, &mut back);
-        eprintln!(
-            "leap-year 1996-07-04 round-trips to {}-{}-{}",
-            back.tm_year + 1900,
-            back.tm_mon + 1,
-            back.tm_mday
-        );
-        // NOTE: faithful-to-C off-by-one in leap years.
-        assert_eq!(back.tm_year, 1996 - 1900);
-        assert_eq!(back.tm_mon, 6);
-        assert_eq!(
-            back.tm_mday, 5,
-            "expected the known +1 day leap-year offset"
-        );
-    }
+fn rejects_nonfinite_dates() {
+    let mut t = Tm {
+        tm_year: 123,
+        ..Tm::default()
+    };
+    mdb_date_to_tm(f64::NAN, &mut t);
+    assert_eq!(t.tm_year, 123);
 }
 
 // ---------------------------------------------------------------------------
@@ -255,13 +228,7 @@ fn test_col_to_string_scalars() {
         // MDB_BYTE: unsigned 8-bit, printed with %hhu.
         {
             let buf: [u8; 1] = [200];
-            let s = col_str(mdb_col_to_string(
-                &mut *mdb,
-                &buf,
-                0,
-                MDB_BYTE,
-                1,
-            ));
+            let s = col_str(mdb_col_to_string(&mut mdb, &buf, 0, MDB_BYTE, 1));
             assert_eq!(s, "200");
         }
 
@@ -269,23 +236,11 @@ fn test_col_to_string_scalars() {
         {
             // -2 = 0xFFFE little-endian
             let buf: [u8; 2] = [0xFE, 0xFF];
-            let s = col_str(mdb_col_to_string(
-                &mut *mdb,
-                &buf,
-                0,
-                MDB_INT,
-                2,
-            ));
+            let s = col_str(mdb_col_to_string(&mut mdb, &buf, 0, MDB_INT, 2));
             assert_eq!(s, "-2");
 
             let buf2: [u8; 2] = [0x39, 0x30]; // 0x3039 = 12345
-            let s2 = col_str(mdb_col_to_string(
-                &mut *mdb,
-                &buf2,
-                0,
-                MDB_INT,
-                2,
-            ));
+            let s2 = col_str(mdb_col_to_string(&mut mdb, &buf2, 0, MDB_INT, 2));
             assert_eq!(s2, "12345");
         }
 
@@ -293,23 +248,11 @@ fn test_col_to_string_scalars() {
         {
             // -1 = 0xFFFFFFFF
             let buf: [u8; 4] = [0xFF, 0xFF, 0xFF, 0xFF];
-            let s = col_str(mdb_col_to_string(
-                &mut *mdb,
-                &buf,
-                0,
-                MDB_LONGINT,
-                4,
-            ));
+            let s = col_str(mdb_col_to_string(&mut mdb, &buf, 0, MDB_LONGINT, 4));
             assert_eq!(s, "-1");
 
             let buf2: [u8; 4] = [0x40, 0xE2, 0x01, 0x00]; // 123456
-            let s2 = col_str(mdb_col_to_string(
-                &mut *mdb,
-                &buf2,
-                0,
-                MDB_LONGINT,
-                4,
-            ));
+            let s2 = col_str(mdb_col_to_string(&mut mdb, &buf2, 0, MDB_LONGINT, 4));
             assert_eq!(s2, "123456");
         }
 
@@ -317,13 +260,7 @@ fn test_col_to_string_scalars() {
         {
             let v: f32 = 1.5;
             let buf = v.to_le_bytes();
-            let s = col_str(mdb_col_to_string(
-                &mut *mdb,
-                &buf,
-                0,
-                MDB_FLOAT,
-                4,
-            ));
+            let s = col_str(mdb_col_to_string(&mut mdb, &buf, 0, MDB_FLOAT, 4));
             assert_eq!(s, "1.5");
         }
 
@@ -331,13 +268,7 @@ fn test_col_to_string_scalars() {
         {
             let v: f64 = 3.25;
             let buf = v.to_le_bytes();
-            let s = col_str(mdb_col_to_string(
-                &mut *mdb,
-                &buf,
-                0,
-                MDB_DOUBLE,
-                8,
-            ));
+            let s = col_str(mdb_col_to_string(&mut mdb, &buf, 0, MDB_DOUBLE, 8));
             assert_eq!(s, "3.25");
         }
 
@@ -347,13 +278,7 @@ fn test_col_to_string_scalars() {
         // match.
         {
             let buf = (34654.0f64).to_le_bytes();
-            let s = col_str(mdb_col_to_string(
-                &mut *mdb,
-                &buf,
-                0,
-                MDB_DATETIME,
-                8,
-            ));
+            let s = col_str(mdb_col_to_string(&mut mdb, &buf, 0, MDB_DATETIME, 8));
             eprintln!("datetime 34654 -> `{s}`");
             // NOTE: strftime output depends on the active locale; just require
             // it mention 1994 and the day-of-month 16.
@@ -373,8 +298,8 @@ fn test_bool_format_strings() {
     unsafe {
         let mut mdb = open();
         // mdb_open installs mdb_set_boolean_fmt_numbers by default.
-        let f = String::from_utf8_lossy((*mdb).boolean_false_value.unwrap_or(b"")).into_owned();
-        let t = String::from_utf8_lossy((*mdb).boolean_true_value.unwrap_or(b"")).into_owned();
+        let f = String::from_utf8_lossy(mdb.boolean_false_value.unwrap_or(b"")).into_owned();
+        let t = String::from_utf8_lossy(mdb.boolean_true_value.unwrap_or(b"")).into_owned();
         eprintln!("bool false=`{f}` true=`{t}`");
         assert_eq!(f, "0");
         assert_eq!(t, "1");
@@ -477,13 +402,16 @@ fn test_real_products_unitprice() {
 
     unsafe {
         let mut mdb = open();
-        let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
+        let _ = mdb_read_catalog(&mut (mdb), MDB_TABLE);
         let tname = CString::new("Products").unwrap();
-        let mut table = mdb_read_table_by_name(&mut *mdb, tname.to_bytes(), MDB_TABLE)
-            .expect("table not found");
-        assert!(mdb_read_columns(&mut *mdb, &mut *table), "mdb_read_columns failed");
-        let cols = &(*table).columns;
-        let ncols = (*table).num_cols as usize;
+        let mut table =
+            mdb_read_table_by_name(&mut mdb, tname.to_bytes(), MDB_TABLE).expect("table not found");
+        assert!(
+            mdb_read_columns(&mut mdb, &mut table),
+            "mdb_read_columns failed"
+        );
+        let cols = &table.columns;
+        let ncols = table.num_cols as usize;
 
         let mut price_idx = None;
         for i in 0..ncols {
@@ -496,14 +424,14 @@ fn test_real_products_unitprice() {
         }
         let price_idx = price_idx.expect("UnitPrice column not found");
 
-        mdb_rewind_table(&mut *table);
+        mdb_rewind_table(&mut table);
         for i in 0..ncols {
-            mdb_bind_column(&mut *table, (i + 1) as c_int, MDB_BIND_SIZE);
+            mdb_bind_column(&mut table, (i + 1) as c_int, MDB_BIND_SIZE);
         }
 
         let mut checked = 0;
-        while mdb_fetch_row(&mut *mdb, &mut *table) != 0 && checked < 5 {
-            let col = mdb_column(&(*table).columns, price_idx);
+        while mdb_fetch_row(&mut mdb, &mut table) != 0 && checked < 5 {
+            let col = mdb_column(&table.columns, price_idx);
             let s = CStr::from_ptr(mdb_col_bound_ptr(&*col))
                 .to_string_lossy()
                 .into_owned();

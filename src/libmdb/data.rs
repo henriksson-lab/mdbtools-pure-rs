@@ -34,7 +34,6 @@ static boolean_false_word: &[u8] = b"FALSE";
 /// static const char boolean_true_word[] = "TRUE";
 static boolean_true_word: &[u8] = b"TRUE";
 
-
 /// `strcasecmp(s1, s2)` — case-insensitive ASCII equality.
 fn ascii_str_eq_ignore_case(s1: &[u8], s2: &[u8]) -> bool {
     s1.eq_ignore_ascii_case(s2)
@@ -110,16 +109,21 @@ pub fn mdb_set_boolean_fmt_words(mdb: &mut MdbHandle) {
 ///
 /// int mdb_bind_column(MdbTableDef *table, int col_num, void *bind_ptr, int *len_ptr)
 pub fn mdb_bind_column(table: &mut MdbTableDef, mut col_num: i32, bind_size: usize) -> i32 {
-    if table.columns.is_empty() {
+    if table.columns.is_empty() || table.num_cols as usize > table.columns.len() {
         return -1;
     }
     /*
      ** the column arrary is 0 based, so decrement to get 1 based parameter
      */
+    if col_num <= 0 {
+        return -1;
+    }
     col_num -= 1;
 
     if col_num >= 0 && col_num < table.num_cols as i32 {
-        mdb_col_bind(&mut table.columns[col_num as usize], bind_size);
+        if !mdb_col_bind(&mut table.columns[col_num as usize], bind_size) {
+            return -1;
+        }
         return col_num + 1;
     }
 
@@ -127,14 +131,10 @@ pub fn mdb_bind_column(table: &mut MdbTableDef, mut col_num: i32, bind_size: usi
 }
 
 /// int mdb_bind_column_by_name(MdbTableDef *table, c_char *col_name, void *bind_ptr, int *len_ptr)
-pub fn mdb_bind_column_by_name(
-    table: &mut MdbTableDef,
-    col_name: &[u8],
-    bind_size: usize,
-) -> i32 {
+pub fn mdb_bind_column_by_name(table: &mut MdbTableDef, col_name: &[u8], bind_size: usize) -> i32 {
     let mut col_num: i32 = -1;
 
-    if table.columns.is_empty() {
+    if table.columns.is_empty() || table.num_cols as usize > table.columns.len() {
         return -1;
     }
 
@@ -142,7 +142,9 @@ pub fn mdb_bind_column_by_name(
         let c = &mut table.columns[i as usize];
         if ascii_str_eq_ignore_case(c.name().to_bytes(), col_name) {
             col_num = i as i32 + 1;
-            mdb_col_bind(c, bind_size);
+            if !mdb_col_bind(c, bind_size) {
+                return -1;
+            }
             break;
         }
     }
@@ -151,10 +153,25 @@ pub fn mdb_bind_column_by_name(
 }
 
 /// Enable output binding on a column with an owned `bind_size`-byte buffer.
-pub fn mdb_col_bind(col: &mut MdbColumn, bind_size: usize) {
+/// Returns false if the buffer cannot be allocated. Existing bindings survive failure.
+pub fn mdb_col_bind(col: &mut MdbColumn, bind_size: usize) -> bool {
+    let Some(buffer) = zeroed_buffer(bind_size.max(1)) else {
+        return false;
+    };
     col.bound = true;
-    col.bound_value = vec![0u8; bind_size.max(1)];
+    col.bound_value = buffer;
     col.bound_len = 0;
+    true
+}
+
+fn zeroed_buffer(size: usize) -> Option<Vec<u8>> {
+    if size <= MDB_BIND_SIZE {
+        return Some(vec![0; size]);
+    }
+    let mut buffer = Vec::new();
+    buffer.try_reserve_exact(size).ok()?;
+    buffer.resize(size, 0);
+    Some(buffer)
 }
 
 /// The current row's formatted value for a bound column, as the full owned
@@ -204,42 +221,43 @@ pub fn mdb_col_bound_ptr(col: &MdbColumn) -> *const c_char {
  * Returns: 0 on success. -1 on failure.
  */
 /// int mdb_find_pg_row(MdbHandle *mdb, int pg_row, int *off, size_t *len)
-pub fn mdb_find_pg_row(
-    mdb: &mut MdbHandle,
-    pg_row: i32,
-    off: &mut i32,
-    len: &mut usize,
-) -> i32 {
-    let pg: u32 = (pg_row >> 8) as u32;
+pub fn mdb_find_pg_row(mdb: &mut MdbHandle, pg_row: i32, off: &mut i32, len: &mut usize) -> i32 {
+    let pg = (pg_row as u32) >> 8;
     let row: u32 = (pg_row & 0xff) as u32;
 
-    if mdb_read_alt_pg(mdb, pg as u64) != (*mdb.fmt).pg_size {
+    if mdb_read_alt_pg(mdb, pg as u64) != mdb.fmt.pg_size {
         return -1;
     }
+    let saved = mdb.cur_pg;
     mdb_swap_pgbuf(mdb);
     let result = mdb_find_row(&mut *mdb, row as i32, off, len);
     mdb_swap_pgbuf(mdb);
+    mdb.cur_pg = saved;
+    if result != 0 {
+        mdb.read_error = Some(format!("invalid row {row} on page {pg}"));
+    }
     *off &= OFFSET_MASK;
     result
 }
 
 /// int mdb_find_row(MdbHandle *mdb, int row, int *start, size_t *len)
 pub fn mdb_find_row(mdb: &mut MdbHandle, row: i32, start: &mut i32, len: &mut usize) -> i32 {
-    let fmt = &*mdb.fmt;
+    let fmt = mdb.fmt;
     let rco: i32 = fmt.row_count_offset as i32;
-    let next_start: i32;
 
-    if row > 1000 {
+    if !(0..=1000).contains(&row)
+        || rco + 4 + 2 * row > fmt.pg_size as i32
+        || row >= mdb_get_int16(&mdb.pg_buf, rco)
+    {
         return -1;
     }
 
     *start = mdb_get_int16(&mdb.pg_buf, rco + 2 + row * 2);
-    next_start = if row == 0 {
+    let next_start: i32 = if row == 0 {
         fmt.pg_size as i32
     } else {
         mdb_get_int16(&mdb.pg_buf, rco + row * 2) & OFFSET_MASK
     };
-    *len = (next_start - (*start & OFFSET_MASK)) as usize;
 
     if (*start & OFFSET_MASK) >= fmt.pg_size as i32
         || (*start & OFFSET_MASK) > next_start
@@ -247,21 +265,24 @@ pub fn mdb_find_row(mdb: &mut MdbHandle, row: i32, start: &mut i32, len: &mut us
     {
         return -1;
     }
+    *len = (next_start - (*start & OFFSET_MASK)) as usize;
 
     0
 }
 
 /// int mdb_find_end_of_row(MdbHandle *mdb, int row)
 pub fn mdb_find_end_of_row(mdb: &mut MdbHandle, row: i32) -> i32 {
-    let fmt = &*mdb.fmt;
+    let fmt = mdb.fmt;
     let rco: i32 = fmt.row_count_offset as i32;
-    let row_end: i32;
 
-    if row > 1000 {
+    if !(0..=1000).contains(&row)
+        || rco + 4 + 2 * row > fmt.pg_size as i32
+        || row >= mdb_get_int16(&mdb.pg_buf, rco)
+    {
         return -1;
     }
 
-    row_end = if row == 0 {
+    let row_end: i32 = if row == 0 {
         fmt.pg_size as i32
     } else {
         mdb_get_int16(&mdb.pg_buf, rco + row * 2) & OFFSET_MASK
@@ -271,6 +292,9 @@ pub fn mdb_find_end_of_row(mdb: &mut MdbHandle, row: i32) -> i32 {
 
 /// int mdb_is_null(unsigned char *null_mask, int col_num)
 pub fn mdb_is_null(null_mask: &[u8], col_num: i32) -> i32 {
+    if col_num <= 0 || (col_num as usize - 1) / 8 >= null_mask.len() {
+        return 1;
+    }
     let byte_num: i32 = (col_num - 1) / 8;
     let bit_num: i32 = (col_num - 1) % 8;
 
@@ -289,7 +313,7 @@ fn mdb_xfer_bound_bool(mdb: &MdbHandle, col: &mut MdbColumn, value: i32) -> usiz
             mdb.boolean_true_value
         }
         .unwrap_or(b"");
-        cstrcpy_into(&mut col.bound_value, src);
+        copy_cstr_into(&mut col.bound_value, Some(src));
         col.bound_len = nul_terminated_bytes(&col.bound_value).len() as i32;
     }
 
@@ -298,7 +322,6 @@ fn mdb_xfer_bound_bool(mdb: &MdbHandle, col: &mut MdbColumn, value: i32) -> usiz
 
 /// static size_t mdb_xfer_bound_ole(MdbHandle *mdb, int start, MdbColumn *col, int len)
 fn mdb_xfer_bound_ole(mdb: &MdbHandle, start: i32, col: &mut MdbColumn, len: i32) -> usize {
-    let ret: usize;
     if len != 0 {
         col.cur_value_start = start;
         col.cur_value_len = len;
@@ -309,20 +332,24 @@ fn mdb_xfer_bound_ole(mdb: &MdbHandle, start: i32, col: &mut MdbColumn, len: i32
     // #ifndef MDB_COPY_OLE
     let n = MDB_MEMO_OVERHEAD as usize;
     if col.bound {
-        col.bound_value[..n].copy_from_slice(&mdb.pg_buf[start as usize..start as usize + n]);
+        let n = n.min(col.bound_value.len());
+        let count = n.min(len.max(0) as usize);
+        col.bound_value[..n].fill(0);
+        if let Some(src) = mdb
+            .pg_buf
+            .get(start as usize..)
+            .and_then(|b| b.get(..count))
+        {
+            col.bound_value[..count].copy_from_slice(src);
+        }
         col.bound_len = n as i32;
     }
-    ret = n;
+    let ret: usize = n;
     ret
 }
 
 /// static size_t mdb_xfer_bound_data(MdbHandle *mdb, int start, MdbColumn *col, int len)
-fn mdb_xfer_bound_data(
-    mdb: &mut MdbHandle,
-    start: i32,
-    col: &mut MdbColumn,
-    len: i32,
-) -> usize {
+fn mdb_xfer_bound_data(mdb: &mut MdbHandle, start: i32, col: &mut MdbColumn, len: i32) -> usize {
     let ret: i32;
     if len != 0 {
         col.cur_value_start = start;
@@ -333,22 +360,19 @@ fn mdb_xfer_bound_data(
     }
     if col.bound {
         if len == 0 {
-            col.bound_value[0] = 0;
-        } else {
-            let str_: Vec<u8>;
-            let page = mdb.pg_buf;
-            let col_type = col.col_type;
-            if col_type == MDB_NUMERIC {
-                str_ = mdb_numeric_to_string(mdb, start, col.col_scale, col.col_prec);
-            } else if col_type == MDB_DATETIME {
-                if mdb_col_is_shortdate(col) != 0 {
-                    str_ = mdb_date_to_string(mdb, &page, start);
-                } else {
-                    str_ = mdb_date_to_string(mdb, &page, start);
-                }
-            } else {
-                str_ = mdb_col_to_string(mdb, &page, start, col_type, len);
+            if let Some(first) = col.bound_value.first_mut() {
+                *first = 0;
             }
+        } else {
+            let col_type = col.col_type;
+            let str_ = if col_type == MDB_NUMERIC {
+                mdb_numeric_to_string(mdb, start, col.col_scale, col.col_prec)
+            } else if col_type == MDB_DATETIME {
+                mdb_date_to_string(mdb, &mdb.pg_buf, start, mdb_col_is_shortdate(col) != 0)
+            } else {
+                let page = mdb.pg_buf;
+                mdb_col_to_string(mdb, &page, start, col_type, len)
+            };
             copy_cstr_into(&mut col.bound_value, Some(&str_));
         }
         ret = nul_terminated_bytes(&col.bound_value).len() as i32;
@@ -362,9 +386,6 @@ fn mdb_xfer_bound_data(
 pub fn mdb_read_row(mdb: &mut MdbHandle, table: &mut MdbTableDef, row: u32) -> i32 {
     let mut row_start: i32 = 0;
     let mut row_size: usize = 0;
-    let mut delflag: i32;
-    let mut lookupflag: i32;
-    let num_fields: i32;
 
     let num_cols;
     let noskip_del;
@@ -376,25 +397,39 @@ pub fn mdb_read_row(mdb: &mut MdbHandle, table: &mut MdbTableDef, row: u32) -> i
         noskip_del = table.noskip_del;
     }
 
-    if mdb_find_row(&mut *mdb, row as i32, &mut row_start, &mut row_size) == -1 || row_size == 0 {
-        /* Emitting a warning here isn't especially helpful. The row metadata
-         * could be bogus for a number of reasons, so just skip to the next one
-         * without comment. */
+    if mdb_find_row(&mut *mdb, row as i32, &mut row_start, &mut row_size) == -1 {
+        mdb.read_error = Some(format!("invalid row {row} on page {}", mdb.cur_pg));
+        return 0;
+    }
+    if row_size == 0 {
         return 0;
     }
 
-    delflag = 0;
-    lookupflag = 0;
-    if row_start & 0x8000 != 0 {
-        lookupflag += 1;
+    let deleted = row_start & 0x8000 != 0;
+    let lookup = row_start & 0x4000 != 0;
+    row_start &= OFFSET_MASK;
+    if noskip_del != 0 {
+        if lookup {
+            return 0;
+        }
+    } else if deleted {
+        return 0;
+    } else if lookup {
+        if row_size < 4 {
+            mdb.read_error = Some("short overflow pointer".into());
+            return 0;
+        }
+        let target = mdb_get_int32(&mdb.pg_buf, row_start) as u32;
+        if mdb_find_pg_row(mdb, target as i32, &mut row_start, &mut row_size) != 0 || row_size == 0
+        {
+            mdb.read_error = Some("invalid overflow row".into());
+            return 0;
+        }
+        mdb_swap_pgbuf(mdb);
+        mdb.cur_pg = target >> 8;
     }
-    if row_start & 0x4000 != 0 {
-        delflag += 1;
-    }
-    row_start &= OFFSET_MASK; /* remove flags */
-    let _ = lookupflag;
-
-    if noskip_del == 0 && delflag != 0 {
+    if num_cols as usize != table.columns.len() {
+        mdb.read_error = Some("invalid column count".into());
         return 0;
     }
 
@@ -402,16 +437,22 @@ pub fn mdb_read_row(mdb: &mut MdbHandle, table: &mut MdbTableDef, row: u32) -> i
     // (`MdbValue`), so it must not be raw-malloc'd uninitialized (assigning a
     // value over garbage would drop garbage) nor raw-freed (the values must be
     // dropped). The Vec handles both; `fields` is just a view into it.
-    let mut fields_owned: Vec<MdbField> = (0..num_cols as usize).map(|_| MdbField::default()).collect();
+    let mut fields_owned: Vec<MdbField> = (0..num_cols as usize)
+        .map(|_| MdbField::default())
+        .collect();
 
-    num_fields = mdb_crack_row(&mut *mdb, &mut *table, row_start, row_size, &mut fields_owned);
-    if num_fields < 0
-        || mdb_test_sargs(
-            &mut *mdb,
-            &mut *table,
-            &mut fields_owned[..num_fields as usize],
-        ) == 0
-    {
+    let num_fields: i32 = mdb_crack_row(
+        &mut *mdb,
+        &mut *table,
+        row_start,
+        row_size,
+        &mut fields_owned,
+    );
+    if num_fields < 0 {
+        mdb.read_error = Some("invalid row layout".into());
+        return 0;
+    }
+    if mdb_test_sargs(&mut *mdb, &mut *table, &mut fields_owned) == 0 {
         return 0;
     }
 
@@ -444,9 +485,11 @@ fn _mdb_attempt_bind(
     len: i32,
 ) -> i32 {
     let col_type = col.col_type;
+    col.cur_value_is_null =
+        u8::from(col_type != MDB_BOOL && (isnull != 0 || !mdbi_fixed_value_ok(mdb, col_type, len)));
     if col_type == MDB_BOOL {
         mdb_xfer_bound_bool(mdb, col, isnull as i32);
-    } else if isnull != 0 {
+    } else if col.cur_value_is_null != 0 {
         mdb_xfer_bound_data(mdb, 0, col, 0);
     } else if col_type == MDB_OLE {
         mdb_xfer_bound_ole(mdb, offset, col, len);
@@ -466,8 +509,16 @@ pub fn mdb_read_next_dpg(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> i32 {
 
     // #ifndef SLOW_READ
     loop {
-        next_pg = mdb_map_find_next(&mut *mdb, &table.usage_map, table.map_sz as u32, table.cur_phys_pg);
+        next_pg = mdb_map_find_next(
+            &mut *mdb,
+            &table.usage_map,
+            table.map_sz as u32,
+            table.cur_phys_pg,
+        );
         if next_pg < 0 {
+            if mdb.read_error.is_some() {
+                return 0;
+            }
             break; /* unknow map type: goto fallback */
         }
         if next_pg == 0 {
@@ -483,8 +534,7 @@ pub fn mdb_read_next_dpg(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> i32 {
         }
 
         table.cur_phys_pg = next_pg as u32;
-        if (*mdb).pg_buf[0] as i32 == MDB_PAGE_DATA
-            && mdb_get_int32(&(*mdb).pg_buf, 4) == entry_table_pg
+        if mdb.pg_buf[0] as i32 == MDB_PAGE_DATA && mdb_get_int32(&mdb.pg_buf, 4) == entry_table_pg
         {
             return table.cur_phys_pg as i32;
         }
@@ -494,8 +544,8 @@ pub fn mdb_read_next_dpg(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> i32 {
         eprintln!(
             "warning: page {} from map doesn't match: Type={}, buf[4..7]={} Expected table_pg={}",
             next_pg,
-            (*mdb).pg_buf[0] as i32,
-            mdb_get_int32(&(*mdb).pg_buf, 4),
+            mdb.pg_buf[0] as i32,
+            mdb_get_int32(&mdb.pg_buf, 4),
             entry_table_pg,
         );
     }
@@ -503,13 +553,22 @@ pub fn mdb_read_next_dpg(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> i32 {
     // #endif
     /* can't do a fast read, go back to the old way */
     loop {
-        let cur = table.cur_phys_pg;
-        table.cur_phys_pg += 1;
+        let Some(cur) = table.cur_phys_pg.checked_add(1) else {
+            return 0;
+        };
+        table.cur_phys_pg = cur;
+        match crate::libmdb::file::page_exists(mdb, cur) {
+            Ok(true) => {}
+            Ok(false) => return 0,
+            Err(e) => {
+                mdb.read_error = Some(e.to_string());
+                return 0;
+            }
+        }
         if mdb_read_pg(&mut *mdb, cur as u64) == 0 {
             return 0;
         }
-        if (*mdb).pg_buf[0] as i32 == MDB_PAGE_DATA
-            && mdb_get_int32(&(*mdb).pg_buf, 4) == entry_table_pg
+        if mdb.pg_buf[0] as i32 == MDB_PAGE_DATA && mdb_get_int32(&mdb.pg_buf, 4) == entry_table_pg
         {
             break;
         }
@@ -528,7 +587,7 @@ pub fn mdb_rewind_table(table: &mut MdbTableDef) -> i32 {
 
 /// int mdb_fetch_row(MdbTableDef *table)
 pub fn mdb_fetch_row(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> i32 {
-    let fmt: &'static MdbFormatConstants = (*mdb).fmt;
+    let fmt: &'static MdbFormatConstants = mdb.fmt;
     let mut rows: u32;
     let mut rc: i32;
     let mut pg: u32 = 0;
@@ -537,35 +596,46 @@ pub fn mdb_fetch_row(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> i32 {
     if table.cur_pg_num == 0 {
         table.cur_pg_num = 1;
         table.cur_row = 0;
-        if table.is_temp_table == 0 && table.strategy != MdbStrategy::MDB_INDEX_SCAN {
-            if mdb_read_next_dpg(&mut *mdb, table) == 0 {
-                return 0;
-            }
+        if table.is_temp_table == 0
+            && !matches!(
+                table.strategy,
+                MdbStrategy::MDB_INDEX_SCAN | MdbStrategy::MDB_ROWLIST_SCAN
+            )
+            && mdb_read_next_dpg(&mut *mdb, table) == 0
+        {
+            return 0;
         }
     }
 
     loop {
         if table.is_temp_table != 0 {
-            if table.temp_table_pages.is_empty() {
+            mdb.cur_pg = 0;
+            if table.cur_pg_num as usize > table.temp_table_pages.len() {
                 return 0;
             }
-            let npages = table.temp_table_pages.len() as u32;
+
             rows = mdb_get_int16(
                 &table.temp_table_pages[(table.cur_pg_num - 1) as usize],
-                (*fmt).row_count_offset as i32,
+                fmt.row_count_offset as i32,
             ) as u32;
             if table.cur_row >= rows {
                 table.cur_row = 0;
                 table.cur_pg_num += 1;
-                if table.cur_pg_num > npages {
-                    return 0;
-                }
+                continue;
             }
-            let n = (*fmt).pg_size as usize;
+            let n = fmt.pg_size as usize;
             let src = &table.temp_table_pages[(table.cur_pg_num - 1) as usize];
-            (*mdb).pg_buf[..n].copy_from_slice(&src[..n]);
+            if n > src.len().min(mdb.pg_buf.len()) {
+                return 0;
+            }
+            mdb.pg_buf[..n].copy_from_slice(&src[..n]);
         } else if table.strategy == MdbStrategy::MDB_INDEX_SCAN {
-            let si = table.scan_idx.unwrap();
+            let Some(si) = table.scan_idx.filter(|&si| si < table.indices.len()) else {
+                return 0;
+            };
+            if table.mdbidx.is_none() || table.chain.is_none() {
+                return 0;
+            }
             // Disjoint field borrows of `table` (mdbidx / indices / columns /
             // chain) — no raw handle alias needed. The row is written into the
             // low 16 bits of `cur_row` (the old `(u16*)&cur_row` type-pun),
@@ -588,15 +658,32 @@ pub fn mdb_fetch_row(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> i32 {
             );
             table.cur_row = (table.cur_row & 0xffff_0000) | (row16 as u32);
             if found == 0 {
+                if let Some(err) = table.mdbidx.as_mut().and_then(|db| db.read_error.take()) {
+                    mdb.read_error = Some(err);
+                }
                 mdb_index_scan_free(table);
                 return 0;
             }
-            mdb_read_pg(&mut *mdb, pg as u64);
+            if mdb_read_pg(mdb, pg as u64) == 0 {
+                return 0;
+            }
+            table.cur_phys_pg = pg;
+        } else if table.strategy == MdbStrategy::MDB_ROWLIST_SCAN {
+            let Some(&loc) = table.row_list.get((table.cur_pg_num - 1) as usize) else {
+                return 0;
+            };
+            table.cur_pg_num += 1;
+            table.cur_phys_pg = loc >> 8;
+            table.cur_row = loc & 255;
+            if mdb_read_pg(mdb, table.cur_phys_pg as u64) == 0 {
+                return 0;
+            }
         } else {
-            rows = mdb_get_int16(
-                &(*mdb).pg_buf,
-                (*fmt).row_count_offset as i32,
-            ) as u32;
+            // The previous lookup may have loaded a relocated row.
+            if table.cur_phys_pg != 0 && mdb_read_pg(mdb, table.cur_phys_pg as u64) == 0 {
+                return 0;
+            }
+            rows = mdb_get_int16(&mdb.pg_buf, fmt.row_count_offset as i32) as u32;
 
             /* if at end of page, find a new data page */
             if table.cur_row >= rows {
@@ -605,18 +692,33 @@ pub fn mdb_fetch_row(mdb: &mut MdbHandle, table: &mut MdbTableDef) -> i32 {
                 if mdb_read_next_dpg(&mut *mdb, table) == 0 {
                     return 0;
                 }
+                continue;
             }
         }
 
         let cur_row = table.cur_row;
         rc = mdb_read_row(&mut *mdb, table, cur_row);
-        table.cur_row += 1;
+        if mdb.read_error.is_some() {
+            return 0;
+        }
+        table.cur_row = table.cur_row.saturating_add(1);
         if rc != 0 {
             break;
         }
     }
 
     1
+}
+
+pub fn mdb_fetched_pg_row(table: &MdbTableDef) -> u32 {
+    table.cur_phys_pg << 8 | (table.cur_row.wrapping_sub(1) & 255)
+}
+
+pub fn mdb_rowlist_scan_init(table: &mut MdbTableDef, rows: Vec<u32>) {
+    mdb_index_scan_free(table);
+    table.row_list = rows;
+    table.strategy = MdbStrategy::MDB_ROWLIST_SCAN;
+    mdb_rewind_table(table);
 }
 
 /// void mdb_data_dump(MdbTableDef *table)
@@ -636,7 +738,7 @@ pub fn mdb_data_dump(mdb: &mut MdbHandle, table: &mut MdbTableDef) {
     while mdb_fetch_row(&mut *mdb, table) != 0 {
         for i in 0..num_cols {
             if bound[i as usize] {
-                let col = mdb_column_ref(&table.columns, i as usize);
+                let col = &table.columns[i as usize];
                 let s = String::from_utf8_lossy(nul_terminated_bytes(mdb_col_bound_value(col)));
                 println!("column {} is {}", (i + 1) as i32, s);
             }
@@ -665,6 +767,9 @@ pub fn mdb_ole_read_next(mdb: &mut MdbHandle, col: &mut MdbColumn, ole: &[u8]) -
     let mut len: usize = 0;
 
     if !ole.is_empty() {
+        if ole.len() < MDB_MEMO_OVERHEAD as usize {
+            return 0;
+        }
         ole_len = mdb_get_int32(&ole[..MDB_MEMO_OVERHEAD as usize], 0) as u32;
         mdb_debug!(
             MDB_DEBUG_OLE,
@@ -678,7 +783,7 @@ pub fn mdb_ole_read_next(mdb: &mut MdbHandle, col: &mut MdbColumn, ole: &[u8]) -
             return 0;
         }
     }
-    let cur_blob_pg_row = (*col).cur_blob_pg_row;
+    let cur_blob_pg_row = col.cur_blob_pg_row;
     mdb_debug!(MDB_DEBUG_OLE, "pg_row {}", cur_blob_pg_row);
     if cur_blob_pg_row == 0 {
         return 0; /* we are done */
@@ -693,6 +798,10 @@ pub fn mdb_ole_read_next(mdb: &mut MdbHandle, col: &mut MdbColumn, ole: &[u8]) -
 
     let c = &mut *col;
     if c.bound {
+        if len - 4 > c.bound_value.len() || len - 4 > c.chunk_size.max(0) as usize {
+            mdb.read_error = Some("OLE chunk exceeds binding".into());
+            return 0;
+        }
         c.bound_value[..len - 4].copy_from_slice(
             &mdb.alt_pg_buf[row_start as usize + 4..row_start as usize + 4 + (len - 4)],
         );
@@ -711,11 +820,20 @@ pub fn mdb_ole_read(
     ole: &[u8],
     chunk_size: usize,
 ) -> usize {
-    let ole_len: u32;
+    if ole.len() < MDB_MEMO_OVERHEAD as usize || col.cur_value_len < MDB_MEMO_OVERHEAD {
+        return 0;
+    }
+    let chunk_size = if col.bound {
+        chunk_size.min(col.bound_value.len())
+    } else {
+        chunk_size
+    };
+    col.cur_blob_pg_row = 0;
+
     let mut row_start: i32 = 0;
     let mut len: usize = 0;
 
-    ole_len = mdb_get_int32(&ole[..MDB_MEMO_OVERHEAD as usize], 0) as u32;
+    let ole_len: u32 = mdb_get_int32(&ole[..MDB_MEMO_OVERHEAD as usize], 0) as u32;
     mdb_debug!(
         MDB_DEBUG_OLE,
         "ole len = {} ole flags = {:02x}",
@@ -723,23 +841,29 @@ pub fn mdb_ole_read(
         ole_len >> 24
     );
 
-    (*col).chunk_size = chunk_size as i32;
+    col.chunk_size = chunk_size as i32;
 
     if (ole_len & 0x80000000) != 0 {
         /* inline ole field, if we can satisfy it, then do it */
         let c = &mut *col;
         len = (c.cur_value_len - MDB_MEMO_OVERHEAD) as usize;
         if chunk_size < len {
+            mdb.read_error = Some("inline OLE value exceeds binding".into());
             return 0;
         }
         if c.bound {
+            if c.cur_value_start < 0
+                || c.cur_value_start as usize + c.cur_value_len as usize > mdb.pg_buf.len()
+            {
+                return 0;
+            }
             let off = (c.cur_value_start + MDB_MEMO_OVERHEAD) as usize;
-            c.bound_value[..len].copy_from_slice(&(*mdb).pg_buf[off..off + len]);
+            c.bound_value[..len].copy_from_slice(&mdb.pg_buf[off..off + len]);
         }
         len
     } else if (ole_len & 0x40000000) != 0 {
         let cur_blob_pg_row = mdb_get_int32(&ole[..MDB_MEMO_OVERHEAD as usize], 4) as u32;
-        (*col).cur_blob_pg_row = cur_blob_pg_row;
+        col.cur_blob_pg_row = cur_blob_pg_row;
         mdb_debug!(
             MDB_DEBUG_OLE,
             "ole row = {} ole pg = {}",
@@ -754,16 +878,20 @@ pub fn mdb_ole_read(
 
         let c = &mut *col;
         if c.bound {
+            if len > chunk_size {
+                mdb.read_error = Some("OLE value exceeds binding".into());
+                return 0;
+            }
             c.bound_value[..len]
                 .copy_from_slice(&mdb.alt_pg_buf[row_start as usize..row_start as usize + len]);
             if mdb_get_option(MDB_DEBUG_OLE as u64) != 0 {
-                mdb_buffer_dump(&c.bound_value[..16], 0, 16);
+                mdb_buffer_dump(&c.bound_value, 0, 16.min(c.bound_value.len()));
             }
         }
         len
-    } else if (ole_len & 0xf0000000) == 0 {
+    } else {
         let mut cur_blob_pg_row = mdb_get_int32(&ole[..MDB_MEMO_OVERHEAD as usize], 4) as u32;
-        (*col).cur_blob_pg_row = cur_blob_pg_row;
+        col.cur_blob_pg_row = cur_blob_pg_row;
         mdb_debug!(
             MDB_DEBUG_OLE,
             "ole row = {} ole pg = {}",
@@ -780,6 +908,10 @@ pub fn mdb_ole_read(
 
         let c = &mut *col;
         if c.bound {
+            if len - 4 > c.bound_value.len() || len - 4 > c.chunk_size.max(0) as usize {
+                mdb.read_error = Some("OLE chunk exceeds binding".into());
+                return 0;
+            }
             c.bound_value[..len - 4].copy_from_slice(
                 &mdb.alt_pg_buf[row_start as usize + 4..row_start as usize + 4 + (len - 4)],
             );
@@ -789,9 +921,6 @@ pub fn mdb_ole_read(
         mdb_debug!(MDB_DEBUG_OLE, "next pg_row {}", cur_blob_pg_row);
 
         len - 4
-    } else {
-        eprintln!("Unhandled ole field flags = {:02x}", ole_len >> 24);
-        0
     }
 }
 
@@ -803,190 +932,124 @@ pub fn mdb_ole_read(
  */
 /// void *mdb_ole_read_full(MdbHandle *mdb, MdbColumn *col, size_t *size)
 pub fn mdb_ole_read_full(mdb: &mut MdbHandle, col: &mut MdbColumn) -> Vec<u8> {
-    let mut ole_ptr: [u8; MDB_MEMO_OVERHEAD as usize] = [0; MDB_MEMO_OVERHEAD as usize];
-    let mut result: Vec<u8> = Vec::new();
-    let mut len: usize;
-
-    // The bound buffer holds the 12-byte OLE descriptor after fetch; copy it
-    // out (mdb_ole_read overwrites the buffer with blob chunks), then loop
-    // accumulating each chunk into `result`.
-    ole_ptr.copy_from_slice(&(*col).bound_value[..MDB_MEMO_OVERHEAD as usize]);
-
-    len = mdb_ole_read(mdb, col, &ole_ptr, OLE_BUFFER_SIZE);
-    result.extend_from_slice(&col.bound_value[..len]);
-    loop {
-        len = mdb_ole_read_next(mdb, col, &ole_ptr);
+    if !col.bound || col.cur_value_is_null != 0 || col.col_type != MDB_OLE || col.cur_value_len == 0
+    {
+        return Vec::new();
+    }
+    if col.cur_value_len < MDB_MEMO_OVERHEAD {
+        mdb.read_error = Some("short OLE descriptor".into());
+        return Vec::new();
+    }
+    let Some(&header) = col
+        .bound_value
+        .first_chunk::<{ MDB_MEMO_OVERHEAD as usize }>()
+    else {
+        mdb.read_error = Some("short OLE binding".into());
+        return Vec::new();
+    };
+    let size = mdb_get_int32(&header, 0) as usize & 0x3fff_ffff;
+    if size == 0 {
+        return Vec::new();
+    }
+    let len = mdb_ole_read(mdb, col, &header, mdb.bind_size);
+    let mut result = col.bound_value[..len].to_vec();
+    let mut visited = std::collections::HashSet::new();
+    while result.len() < size && col.cur_blob_pg_row != 0 {
+        if !visited.insert(col.cur_blob_pg_row) {
+            mdb.read_error = Some("circular OLE chain".into());
+            break;
+        }
+        let len = mdb_ole_read_next(mdb, col, &header);
         if len == 0 {
             break;
         }
         result.extend_from_slice(&col.bound_value[..len]);
     }
+    if result.len() < size {
+        mdb.read_error
+            .get_or_insert_with(|| "incomplete OLE value".into());
+        return Vec::new();
+    }
+    result.truncate(size);
     result
 }
 
-/// static size_t mdb_copy_ole(MdbHandle *mdb, void *dest, int start, int size)
-/// (only compiled with MDB_COPY_OLE; kept for completeness)
-fn mdb_copy_ole(mdb: &mut MdbHandle, dest: &mut [u8], start: i32, size: i32) -> usize {
-    let ole_len: u32;
+/// Decode the descriptor from the caller's field. Only external memo
+/// pages are read from the database handle.
+fn mdb_memo_to_string(mdb: &mut MdbHandle, field: &[u8]) -> Vec<u8> {
     let mut row_start: i32 = 0;
     let mut pg_row: i32;
     let mut len: usize = 0;
-
-    if size < MDB_MEMO_OVERHEAD {
-        return 0;
+    let bind_size = mdb.bind_size;
+    if bind_size == 0 || field.is_empty() {
+        return Vec::new();
     }
+    let Some(mut text_buf) = zeroed_buffer(bind_size) else {
+        return Vec::new();
+    };
 
-    /* The 16 bit integer at offset 0 is the length of the memo field.
-     * The 32 bit integer at offset 4 contains page and row information.
-     */
-    ole_len = mdb_get_int32(&(*mdb).pg_buf, start) as u32;
-
-    if (ole_len & 0x80000000) != 0 {
-        /* inline */
-        len = (size - MDB_MEMO_OVERHEAD) as usize;
-        if !dest.is_empty() {
-            let off = (start + MDB_MEMO_OVERHEAD) as usize;
-            dest[..len].copy_from_slice(&(*mdb).pg_buf[off..off + len]);
-        }
-        len
-    } else if (ole_len & 0x40000000) != 0 {
-        /* single page */
-        pg_row = mdb_get_int32(&(*mdb).pg_buf, start + 4) as i32;
-        mdb_debug!(MDB_DEBUG_OLE, "Reading LVAL page {:06x}", pg_row >> 8);
-
-        if mdb_find_pg_row(&mut *mdb, pg_row, &mut row_start, &mut len) != 0 {
-            return 0;
-        }
-        mdb_debug!(
-            MDB_DEBUG_OLE,
-            "row num {} start {} len {}",
-            pg_row & 0xff,
-            row_start,
-            len
-        );
-
-        if !dest.is_empty() {
-            dest[..len]
-                .copy_from_slice(&(*mdb).alt_pg_buf[row_start as usize..row_start as usize + len]);
-        }
-        len
-    } else if (ole_len & 0xff000000) == 0 {
-        // assume all flags in MSB
-        /* multi-page */
-        let mut cur: i32 = 0;
-        pg_row = mdb_get_int32(&(*mdb).pg_buf, start + 4) as i32;
-        loop {
-            mdb_debug!(MDB_DEBUG_OLE, "Reading LVAL page {:06x}", pg_row >> 8);
-
-            if mdb_find_pg_row(&mut *mdb, pg_row, &mut row_start, &mut len) != 0 || len < 4 {
-                return 0;
-            }
-
-            mdb_debug!(
-                MDB_DEBUG_OLE,
-                "row num {} start {} len {}",
-                pg_row & 0xff,
-                row_start,
-                len
-            );
-
-            if !dest.is_empty() {
-                dest[cur as usize..cur as usize + (len - 4)].copy_from_slice(
-                    &(*mdb).alt_pg_buf[row_start as usize + 4..row_start as usize + 4 + (len - 4)],
-                );
-            }
-            cur += (len - 4) as i32;
-
-            /* find next lval page */
-            pg_row = mdb_get_int32(&(*mdb).alt_pg_buf, row_start) as i32;
-            if (pg_row >> 8) == 0 {
-                break;
-            }
-        }
-        cur as usize
-    } else {
-        eprintln!("Unhandled ole field flags = {:02x}", ole_len >> 24);
-        0
+    let Some(inline) = field.get(MDB_MEMO_OVERHEAD as usize..) else {
+        mdb.read_error = Some("short memo descriptor".into());
+        return Vec::new();
+    };
+    let memo_len = mdb_get_int32(field, 0) as u32;
+    let size = (memo_len & 0x3fff_ffff) as usize;
+    if size == 0 {
+        return Vec::new();
     }
-}
-
-/// static char *mdb_memo_to_string(MdbHandle *mdb, int start, int size)
-fn mdb_memo_to_string(mdb: &mut MdbHandle, start: i32, size: i32) -> Vec<u8> {
-    let memo_len: u32;
-    let mut row_start: i32 = 0;
-    let mut pg_row: i32;
-    let mut len: usize = 0;
-    let bind_size = (*mdb).bind_size;
-    // Owned output buffer (was `g_malloc`'d); drops at function exit — no `g_free`.
-    let mut text_buf = vec![0u8; bind_size];
-
-    if size < MDB_MEMO_OVERHEAD {
-        text_buf[0] = 0;
-        return nul_terminated_bytes(&text_buf).to_vec();
-    }
-
-    /* The 32 bit integer at offset 0 is the length of the memo field
-     *   with some flags in the high bits.
-     * The 32 bit integer at offset 4 contains page and row information.
-     */
-    memo_len = mdb_get_int32(&(*mdb).pg_buf, start) as u32;
-
     if (memo_len & 0x80000000) != 0 {
-        /* inline memo field */
-        let off = (start + MDB_MEMO_OVERHEAD) as usize;
-        let n = (size - MDB_MEMO_OVERHEAD) as usize;
-        // Copy the source region out of pg_buf so it doesn't alias `mdb`.
-        let src = (*mdb).pg_buf[off..off + n].to_vec();
-        mdb_unicode2ascii(mdb, &src, &mut text_buf);
+        let Some(src) = inline.get(..size) else {
+            mdb.read_error = Some("short inline memo".into());
+            return Vec::new();
+        };
+        mdb_unicode2ascii(mdb, src, &mut text_buf);
         nul_terminated_bytes(&text_buf).to_vec()
     } else if (memo_len & 0x40000000) != 0 {
         /* single-page memo field */
-        pg_row = mdb_get_int32(&(*mdb).pg_buf, start + 4) as i32;
+        pg_row = mdb_get_int32(field, 4) as i32;
         if mdb_find_pg_row(&mut *mdb, pg_row, &mut row_start, &mut len) != 0 {
             text_buf[0] = 0;
             return nul_terminated_bytes(&text_buf).to_vec();
         }
-        let src = (*mdb).alt_pg_buf[row_start as usize..row_start as usize + len].to_vec();
+        if len < size {
+            mdb.read_error = Some("short memo value".into());
+            return Vec::new();
+        }
+        let src = mdb.alt_pg_buf[row_start as usize..row_start as usize + size].to_vec();
         mdb_unicode2ascii(mdb, &src, &mut text_buf);
         nul_terminated_bytes(&text_buf).to_vec()
-    } else if (memo_len & 0xff000000) == 0 {
-        // assume all flags in MSB
+    } else {
         /* multi-page memo field */
         let mut tmpoff: u32 = 0;
-        let mut tmp_buf = vec![0u8; memo_len as usize];
-        pg_row = mdb_get_int32(&(*mdb).pg_buf, start + 4) as i32;
+        let mut tmp_buf = Vec::new();
+        let mut visited = std::collections::HashSet::new();
+        pg_row = mdb_get_int32(field, 4) as i32;
         loop {
             if mdb_find_pg_row(&mut *mdb, pg_row, &mut row_start, &mut len) != 0 {
                 text_buf[0] = 0;
                 return nul_terminated_bytes(&text_buf).to_vec();
             }
-            if tmpoff as usize + len - 4 > memo_len as usize {
+            if len <= 4 || tmpoff as usize + len - 4 > memo_len as usize || !visited.insert(pg_row)
+            {
+                mdb.read_error = Some("invalid memo chain".into());
                 break;
             }
-
-            /* Stop processing on zero length multiple page memo fields */
-            if len < 4 {
-                break;
-            }
-
-            tmp_buf[tmpoff as usize..tmpoff as usize + (len - 4)].copy_from_slice(
-                &(*mdb).alt_pg_buf[row_start as usize + 4..row_start as usize + 4 + (len - 4)],
+            tmp_buf.extend_from_slice(
+                &mdb.alt_pg_buf[row_start as usize + 4..row_start as usize + len],
             );
             tmpoff += (len - 4) as u32;
 
-            pg_row = mdb_get_int32(&(*mdb).alt_pg_buf, row_start) as i32;
+            pg_row = mdb_get_int32(&mdb.alt_pg_buf, row_start) as i32;
             if pg_row == 0 {
                 break;
             }
         }
         if (tmpoff as usize) < memo_len as usize {
-            eprintln!("Warning: incorrect memo length");
+            mdb.read_error
+                .get_or_insert_with(|| "incomplete memo value".into());
+            return Vec::new();
         }
         mdb_unicode2ascii(mdb, &tmp_buf[..tmpoff as usize], &mut text_buf);
-        nul_terminated_bytes(&text_buf).to_vec()
-    } else {
-        eprintln!("Unhandled memo field flags = {:02x}", memo_len >> 24);
-        text_buf[0] = 0;
         nul_terminated_bytes(&text_buf).to_vec()
     }
 }
@@ -997,18 +1060,21 @@ part is the fractional part of one day. */
 
 /// void mdb_tm_to_date(struct tm *t, double *td)
 pub fn mdb_tm_to_date(t: &Tm, td: &mut f64) {
-    let yr: std::os::raw::c_short = ((*t).tm_year + 1900) as std::os::raw::c_short;
-    let leap: c_char =
-        (((yr & 3) == 0) && ((yr as i32 % 100) != 0 || (yr as i32 % 400) == 0)) as c_char;
-    let cal: &[i32; 13] = if leap != 0 { &leap_cal } else { &noleap_cal };
-    let time: i64 = ((yr as i32 * 365 + (yr as i32 / 4) - (yr as i32 / 100)
-        + (yr as i32 / 400)
-        + cal[(*t).tm_mon as usize]
-        + (*t).tm_mday)
-        - 693959) as i64;
+    let yr = i64::from(t.tm_year) + 1900;
+    if !(1..=9999).contains(&yr) || !(0..12).contains(&t.tm_mon) {
+        *td = f64::NAN;
+        return;
+    }
+    let leap = yr % 4 == 0 && (yr % 100 != 0 || yr % 400 == 0);
+    let cal = if leap { leap_cal } else { noleap_cal };
+    let y = yr - 1;
+    let time = y * 365 + y / 4 - y / 100
+        + y / 400
+        + i64::from(cal[t.tm_mon as usize])
+        + i64::from(t.tm_mday)
+        - 693594;
 
-    *td = (((*t).tm_hour as i64 * 3600) + ((*t).tm_min as i64 * 60) + ((*t).tm_sec as i64)) as f64
-        / 86400.0;
+    *td = ((t.tm_hour as i64 * 3600) + (t.tm_min as i64 * 60) + (t.tm_sec as i64)) as f64 / 86400.0;
     if time >= 0 {
         *td += time as f64;
     } else {
@@ -1019,25 +1085,29 @@ pub fn mdb_tm_to_date(t: &Tm, td: &mut f64) {
 /// void mdb_date_to_tm(double td, struct tm *t)
 pub fn mdb_date_to_tm(td: f64, t: &mut Tm) {
     let mut day: i64;
-    let time: i64;
+    let mut time: i64;
     let mut yr: i64;
     let mut q: i64;
-    let cal: &[i32; 13];
 
-    if td < 0.0 || td > 1e6 {
-        // About 2700 AD
+    if !(-693593.0..2958466.0).contains(&td) {
         return;
     }
 
     yr = 1;
     day = td as i64;
-    time = ((td - day as f64) * 86400.0 + 0.5) as i64;
-    (*t).tm_hour = (time / 3600) as i32;
-    (*t).tm_min = ((time / 60) % 60) as i32;
-    (*t).tm_sec = (time % 60) as i32;
+    time = (td.fract().abs() * 86400.0 + 0.5) as i64;
+    if time >= 86400 {
+        time -= 86400;
+        // DATE keeps signed days and an unsigned time of day. Midnight
+        // advances the calendar even before the 1899 epoch.
+        day += 1;
+    }
+    t.tm_hour = (time / 3600) as i32;
+    t.tm_min = ((time / 60) % 60) as i32;
+    t.tm_sec = (time % 60) as i32;
 
     day += 693593; /* Days from 1/1/1 to 12/31/1899 */
-    (*t).tm_wday = ((day + 1) % 7) as i32;
+    t.tm_wday = ((day + 1) % 7) as i32;
 
     q = day / 146097; /* 146097 days in 400 years */
     yr += 400 * q;
@@ -1061,40 +1131,46 @@ pub fn mdb_date_to_tm(td: f64, t: &mut Tm) {
     yr += q;
     day -= q * 365;
 
-    cal = if yr % 4 == 0 && (yr % 100 != 0 || yr % 400 == 0) {
+    let cal: &[i32; 13] = if yr % 4 == 0 && (yr % 100 != 0 || yr % 400 == 0) {
         &leap_cal
     } else {
         &noleap_cal
     };
-    (*t).tm_mon = 0;
-    while (*t).tm_mon < 12 {
-        if (day as i32) < cal[((*t).tm_mon + 1) as usize] {
+    t.tm_mon = 0;
+    while t.tm_mon < 12 {
+        if (day as i32) < cal[(t.tm_mon + 1) as usize] {
             break;
         }
-        (*t).tm_mon += 1;
+        t.tm_mon += 1;
     }
-    (*t).tm_year = (yr - 1900) as i32;
-    (*t).tm_mday = (day - cal[(*t).tm_mon as usize] as i64 + 1) as i32;
-    (*t).tm_yday = day as i32;
-    (*t).tm_isdst = -1;
+    t.tm_year = (yr - 1900) as i32;
+    t.tm_mday = (day - cal[t.tm_mon as usize] as i64 + 1) as i32;
+    t.tm_yday = day as i32;
+    t.tm_isdst = -1;
 }
 
 /// static char *mdb_date_to_string(MdbHandle *mdb, const char *fmt, void *buf, int start)
 ///
-/// NOTE: the original `fmt` argument is intentionally not threaded through — the
-/// body has always derived the format from `mdb.date_fmt()` directly, so the
-/// parameter was dead. Dropping it lets all three callers pass byte slices
-/// instead of `.as_ptr()`-ing a `CStr` whose pointer was discarded.
-fn mdb_date_to_string(mdb: &mut MdbHandle, buf: &[u8], start: i32) -> Vec<u8> {
+fn mdb_date_to_string(mdb: &MdbHandle, buf: &[u8], start: i32, short: bool) -> Vec<u8> {
     let mut t: Tm = Tm::default();
-    let mdb_ref = &*mdb;
+    let mdb_ref = mdb;
     let bind_size = mdb_ref.bind_size;
-    let mut text_buf = vec![0u8; bind_size];
+    if bind_size == 0 || start < 0 || start as usize + 8 > buf.len() {
+        return Vec::new();
+    }
+    let Some(mut text_buf) = zeroed_buffer(bind_size) else {
+        return Vec::new();
+    };
     let td: f64 = mdb_get_double(buf, start);
 
     mdb_date_to_tm(td, &mut t);
 
-    let fmt = mdb_ref.date_fmt().to_bytes();
+    let fmt = if short {
+        mdb_ref.shortdate_fmt()
+    } else {
+        mdb_ref.date_fmt()
+    }
+    .to_bytes();
     rust_strftime(&mut text_buf, fmt, &t);
 
     nul_terminated_bytes(&text_buf).to_vec()
@@ -1208,11 +1284,10 @@ pub fn mdb_uuid_to_string(buf: &[u8], pos: i32) -> Vec<u8> {
 }
 
 /// char *mdb_uuid_to_string_fmt(const void *buf, int pos, MdbUuidFormat format)
-pub fn mdb_uuid_to_string_fmt(
-    buf: &[u8],
-    pos: i32,
-    format: MdbUuidFormat,
-) -> Vec<u8> {
+pub fn mdb_uuid_to_string_fmt(buf: &[u8], pos: i32, format: MdbUuidFormat) -> Vec<u8> {
+    if pos < 0 || (pos as usize).saturating_add(16) > buf.len() {
+        return Vec::new();
+    }
     let p = pos as usize;
     // The byte order matches the original C source: the first three groups
     // are byte-swapped (little-endian), the rest taken in order (big-endian).
@@ -1246,6 +1321,59 @@ pub fn mdb_uuid_to_string_fmt(
     s.into_bytes()
 }
 
+pub fn mdb_fixed_value_size(col_type: i32) -> i32 {
+    match col_type {
+        MDB_BYTE => 1,
+        MDB_INT => 2,
+        MDB_LONGINT | MDB_COMPLEX | MDB_FLOAT => 4,
+        MDB_MONEY | MDB_DOUBLE | MDB_DATETIME => 8,
+        MDB_REPID => 16,
+        MDB_NUMERIC => 17,
+        _ => 0,
+    }
+}
+
+pub fn mdbi_fixed_value_ok(mdb: &mut MdbHandle, col_type: i32, len: i32) -> bool {
+    let width = mdb_fixed_value_size(col_type);
+    if width == 0 || len >= width {
+        return true;
+    }
+    let byte = &mut mdb.warned_short_types[col_type as usize / 8];
+    let bit = 1 << (col_type % 8);
+    if *byte & bit == 0 {
+        *byte |= bit;
+        eprintln!("Warning: short value for type {col_type}, treating as NULL");
+    }
+    false
+}
+
+// Match the significant digits and exponent thresholds of C %g.
+fn general_number(value: f64, digits: usize) -> Vec<u8> {
+    if !value.is_finite() {
+        return value.to_string().to_ascii_lowercase().into_bytes();
+    }
+    let sci = format!("{:.*e}", digits - 1, value);
+    let Some((mantissa, exponent)) = sci.split_once('e') else {
+        return sci.into_bytes();
+    };
+    let exp = exponent.parse::<i32>().unwrap_or_default();
+    if exp < -4 || exp >= digits as i32 {
+        let mantissa = mantissa.trim_end_matches('0').trim_end_matches('.');
+        return format!("{mantissa}e{exp:+03}").into_bytes();
+    }
+    let places = (digits as i32 - 1 - exp) as usize;
+    let fixed = format!("{value:.places$}");
+    if places == 0 {
+        fixed.into_bytes()
+    } else {
+        fixed
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .as_bytes()
+            .to_vec()
+    }
+}
+
 /// char *mdb_col_to_string(MdbHandle *mdb, void *buf, int start, int datatype, int size)
 pub fn mdb_col_to_string(
     mdb: &mut MdbHandle,
@@ -1254,6 +1382,13 @@ pub fn mdb_col_to_string(
     datatype: i32,
     size: i32,
 ) -> Vec<u8> {
+    if size < 0
+        || start < 0
+        || start as usize + size as usize > buf.len()
+        || !mdbi_fixed_value_ok(mdb, datatype, size)
+    {
+        return Vec::new();
+    }
     match datatype {
         // C's "%hhu" formatting: decimal print the byte value.
         x if x == MDB_BYTE => format!("{}", mdb_get_byte(buf, start)).into_bytes(),
@@ -1265,35 +1400,45 @@ pub fn mdb_col_to_string(
         x if x == MDB_LONGINT || x == MDB_COMPLEX => {
             format!("{}", mdb_get_int32(buf, start) as i32).into_bytes()
         }
-        // Original C used %.8g/%.16lg; Rust's `{}` gives the shortest
-        // round-trippable decimal, matching the test expectations.
-        x if x == MDB_FLOAT => format!("{}", mdb_get_single(buf, start)).into_bytes(),
-        x if x == MDB_DOUBLE => format!("{}", mdb_get_double(buf, start)).into_bytes(),
+        MDB_FLOAT => general_number(f64::from(mdb_get_single(buf, start)), 8),
+        MDB_DOUBLE => general_number(mdb_get_double(buf, start), 16),
         x if x == MDB_BINARY => {
             if size < 0 {
                 Vec::new()
             } else {
-                buf[start as usize..(start + size) as usize].to_vec()
+                buf[start as usize..start as usize + size as usize].to_vec()
             }
         }
         x if x == MDB_TEXT => {
             if size < 0 {
                 Vec::new()
             } else {
-                let bind_size = (*mdb).bind_size;
-                let mut tb = vec![0u8; bind_size];
-                let src = buf[start as usize..start as usize + size as usize].to_vec();
-                mdb_unicode2ascii(mdb, &src, &mut tb);
+                let bind_size = mdb
+                    .bind_size
+                    .min((size as usize).saturating_mul(4).saturating_add(1));
+                let Some(mut tb) = zeroed_buffer(bind_size) else {
+                    return Vec::new();
+                };
+                let src = &buf[start as usize..start as usize + size as usize];
+                mdb_unicode2ascii(mdb, src, &mut tb);
                 nul_terminated_bytes(&tb).to_vec()
             }
         }
-        x if x == MDB_DATETIME => {
-            mdb_date_to_string(mdb, buf, start)
+        x if x == MDB_DATETIME => mdb_date_to_string(mdb, buf, start, false),
+        x if x == MDB_MEMO => {
+            mdb_memo_to_string(mdb, &buf[start as usize..start as usize + size as usize])
         }
-        x if x == MDB_MEMO => mdb_memo_to_string(mdb, start, size),
-        x if x == MDB_MONEY => mdb_money_to_string(&*mdb, start),
-        x if x == MDB_REPID => mdb_uuid_to_string_fmt(buf, start, (*mdb).repid_fmt),
+        x if x == MDB_MONEY => crate::libmdb::money::money_from_bytes(buf, start),
+        x if x == MDB_REPID => mdb_uuid_to_string_fmt(buf, start, mdb.repid_fmt),
         _ => {
+            if let Ok(index) = u8::try_from(datatype) {
+                let byte = &mut mdb.warned_types[index as usize / 8];
+                let bit = 1 << (index % 8);
+                if *byte & bit != 0 {
+                    return Vec::new();
+                }
+                *byte |= bit;
+            }
             /* shouldn't happen.  bools are handled specially
              ** by mdb_xfer_bound_bool() */
             eprintln!(
@@ -1304,7 +1449,6 @@ pub fn mdb_col_to_string(
         }
     }
 }
-
 
 /// Like `mdb_col_to_string`, but returns the formatted text as an owned Rust
 /// `String`. No `g_free` needed.

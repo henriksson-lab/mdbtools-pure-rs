@@ -83,10 +83,7 @@ unsafe fn run_query(sql: &mut MdbSQL, query: &str) -> (Vec<String>, Vec<Vec<Stri
 unsafe fn assert_query_fails(sql: &mut MdbSQL, query: &str) {
     let q = CString::new(query).unwrap();
     let res = mdb_sql_run_query(sql, q.to_bytes());
-    assert!(
-        !res,
-        "query should have failed but did not: `{query}`"
-    );
+    assert!(!res, "query should have failed but did not: `{query}`");
     assert_ne!(
         mdb_sql_has_error(sql),
         0,
@@ -97,7 +94,7 @@ unsafe fn assert_query_fails(sql: &mut MdbSQL, query: &str) {
 
 unsafe fn open() -> Box<MdbSQL> {
     let mut sql = mdb_sql_init();
-    mdb_sql_open(&mut *sql, db_path_c().to_bytes()).expect("mdb_sql_open failed");
+    mdb_sql_open(&mut sql, db_path_c().to_bytes()).expect("mdb_sql_open failed");
     sql
 }
 
@@ -163,18 +160,18 @@ fn test_top_and_limit_conflict_reports_error() {
         // the parse, so the query still produces a result. We assert the error
         // message was recorded.
         let q = CString::new("select top 5 CustomerID from Customers limit 5").unwrap();
-        let _ = mdb_sql_run_query(&mut *sql, q.to_bytes());
+        let _ = mdb_sql_run_query(&mut sql, q.to_bytes());
         assert_ne!(
-            mdb_sql_has_error(&*sql),
+            mdb_sql_has_error(&sql),
             0,
             "TOP+LIMIT should record an error"
         );
-        let msg = String::from_utf8_lossy(mdb_sql_last_error(&mut *sql)).into_owned();
+        let msg = String::from_utf8_lossy(mdb_sql_last_error(&mut sql)).into_owned();
         assert!(
             msg.contains("TOP and LIMIT"),
             "unexpected error message: `{msg}`"
         );
-        mdb_sql_reset(&mut *sql);
+        mdb_sql_reset(&mut sql);
         mdb_sql_exit(sql);
     }
 }
@@ -190,7 +187,7 @@ fn test_like_pattern() {
             &mut sql,
             "select CompanyName from Customers where CompanyName like 'A%'",
         );
-        assert!(rows.len() > 0, "expected some 'A%' companies");
+        assert!(!rows.is_empty(), "expected some 'A%' companies");
         assert!(rows.len() < 91);
         assert!(
             rows.iter().all(|r| r[0].starts_with('A')),
@@ -224,7 +221,10 @@ fn test_ilike_is_case_insensitive() {
             &mut sql,
             "select CompanyName from Customers where CompanyName ilike 'a%'",
         );
-        assert!(ilike_rows.len() > 0, "ILIKE 'a%' should match A-companies");
+        assert!(
+            !ilike_rows.is_empty(),
+            "ILIKE 'a%' should match A-companies"
+        );
         assert!(
             ilike_rows
                 .iter()
@@ -260,7 +260,7 @@ fn test_and_predicate() {
              where Country = 'Germany' and City = 'Berlin'",
         );
         assert!(
-            rows.len() > 0,
+            !rows.is_empty(),
             "expected at least one Berlin/Germany customer"
         );
         assert!(
@@ -381,15 +381,6 @@ fn test_parenthesized_predicate() {
 fn test_is_null_and_is_not_null_parse_and_run() {
     unsafe {
         let mut sql = open();
-        // The grammar (`identifier nulloperator`) accepts both forms; ensure
-        // they parse and run without error and return self-consistent rows.
-        //
-        // NOTE: upstream `mdb_test_sarg` overwrites the IS NULL / IS NOT NULL
-        // result with the per-type comparison for known column types (TEXT
-        // here), so on this Text column both predicates currently match no
-        // rows. We therefore only assert that the queries parse/run and that
-        // any rows returned are consistent with the predicate; we do not
-        // assume the 60 NULL Region values are found.
         let (_c, all) = run_query(&mut sql, "select CustomerID, Region from Customers");
         assert_eq!(all.len(), 91);
 
@@ -418,8 +409,8 @@ fn test_is_null_and_is_not_null_parse_and_run() {
             "IS NOT NULL returned a row with an empty Region"
         );
 
-        // The two predicates are disjoint and cannot together exceed the total.
-        assert!(null_rows.len() + notnull_rows.len() <= all.len());
+        assert!(!null_rows.is_empty() && !notnull_rows.is_empty());
+        assert_eq!(null_rows.len() + notnull_rows.len(), all.len());
 
         mdb_sql_exit(sql);
     }
@@ -441,7 +432,7 @@ fn test_numeric_comparison() {
             "select ProductName, UnitsInStock from Products where UnitsInStock > 20",
         );
         assert!(
-            gt.len() > 0 && gt.len() < 77,
+            !gt.is_empty() && gt.len() < 77,
             "UnitsInStock > 20 should filter some rows"
         );
         assert!(
@@ -521,16 +512,16 @@ fn test_multiple_tables() {
         assert_eq!(rows.len(), 830, "Orders should have 830 rows");
 
         let (_c, emp) = run_query(&mut sql, "select * from Employees");
-        assert!(emp.len() > 0, "Employees should have rows");
+        assert!(!emp.is_empty(), "Employees should have rows");
 
         let (_c, cat) = run_query(&mut sql, "select * from Categories");
-        assert!(cat.len() > 0, "Categories should have rows");
+        assert!(!cat.is_empty(), "Categories should have rows");
 
         let (_c, shippers) = run_query(&mut sql, "select * from Shippers");
-        assert!(shippers.len() > 0, "Shippers should have rows");
+        assert!(!shippers.is_empty(), "Shippers should have rows");
 
         let (_c, suppliers) = run_query(&mut sql, "select * from Suppliers");
-        assert!(suppliers.len() > 0, "Suppliers should have rows");
+        assert!(!suppliers.is_empty(), "Suppliers should have rows");
 
         mdb_sql_exit(sql);
     }
@@ -541,7 +532,8 @@ fn test_select_star_vs_explicit_columns() {
     unsafe {
         let mut sql = open();
         let (star_cols, star_rows) = run_query(&mut sql, "select * from Shippers");
-        let (exp_cols, exp_rows) = run_query(&mut sql, "select ShipperID, CompanyName from Shippers");
+        let (exp_cols, exp_rows) =
+            run_query(&mut sql, "select ShipperID, CompanyName from Shippers");
 
         assert_eq!(star_rows.len(), exp_rows.len(), "row count should match");
         assert!(
@@ -630,10 +622,10 @@ fn test_malformed_queries_fail() {
         assert_query_fails(&mut sql, "select * from Customers where");
         // unknown column should fail at mdb_sql_select
         let q = CString::new("select NoSuchColumn from Customers").unwrap();
-        let res = mdb_sql_run_query(&mut *sql, q.to_bytes());
+        let res = mdb_sql_run_query(&mut sql, q.to_bytes());
         assert!(!res, "selecting a nonexistent column should fail");
-        assert_ne!(mdb_sql_has_error(&*sql), 0);
-        mdb_sql_reset(&mut *sql);
+        assert_ne!(mdb_sql_has_error(&sql), 0);
+        mdb_sql_reset(&mut sql);
         mdb_sql_exit(sql);
     }
 }

@@ -56,11 +56,11 @@ unsafe fn capture_schema(
 #[test]
 fn test_schema_whole_db_default_backend() {
     unsafe {
-        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed");
-        let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
+        let mut mdb =
+            mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed");
+        let _ = mdb_read_catalog(&mut (mdb), MDB_TABLE);
 
-        let out = capture_schema(&mut *mdb, None, MDB_SHEXP_DEFAULT as u32);
+        let out = capture_schema(&mut mdb, None, MDB_SHEXP_DEFAULT as u32);
         eprintln!(
             "--- default (access) schema (first 600 chars) ---\n{}",
             &out[..out.len().min(600)]
@@ -88,11 +88,11 @@ fn test_schema_whole_db_default_backend() {
 #[test]
 fn test_schema_single_table() {
     unsafe {
-        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed");
-        let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
+        let mut mdb =
+            mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed");
+        let _ = mdb_read_catalog(&mut (mdb), MDB_TABLE);
 
-        let out = capture_schema(&mut *mdb, Some(b"Customers"), MDB_SHEXP_DEFAULT as u32);
+        let out = capture_schema(&mut mdb, Some(b"Customers"), MDB_SHEXP_DEFAULT as u32);
 
         assert!(
             out.contains("CREATE TABLE"),
@@ -115,17 +115,17 @@ fn test_schema_single_table() {
 fn test_schema_backends_differ() {
     unsafe {
         // access (default)
-        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed");
-        let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
-        let access_out = capture_schema(&mut *mdb, Some(b"Customers"), MDB_SHEXP_DEFAULT as u32);
+        let mut mdb =
+            mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed");
+        let _ = mdb_read_catalog(&mut (mdb), MDB_TABLE);
+        let access_out = capture_schema(&mut mdb, Some(b"Customers"), MDB_SHEXP_DEFAULT as u32);
         assert!(access_out.contains("CREATE TABLE"));
         assert!(!access_out.trim().is_empty());
 
         // switch to postgres
-        let rc = mdb_set_default_backend(&mut *mdb, b"postgres");
+        let rc = mdb_set_default_backend(&mut mdb, b"postgres");
         assert_eq!(rc, 1, "mdb_set_default_backend(postgres) failed");
-        let pg_out = capture_schema(&mut *mdb, Some(b"Customers"), MDB_SHEXP_DEFAULT as u32);
+        let pg_out = capture_schema(&mut mdb, Some(b"Customers"), MDB_SHEXP_DEFAULT as u32);
         assert!(pg_out.contains("CREATE TABLE"));
         assert!(!pg_out.trim().is_empty());
 
@@ -142,10 +142,10 @@ fn test_schema_backends_differ() {
         mdb_close(mdb);
 
         // Bogus backend name must be rejected.
-        let mut mdb2 = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed");
+        let mut mdb2 =
+            mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed");
         assert_eq!(
-            mdb_set_default_backend(&mut *mdb2, b"nonexistent"),
+            mdb_set_default_backend(&mut mdb2, b"nonexistent"),
             0,
             "unknown backend should return 0"
         );
@@ -158,16 +158,19 @@ fn test_schema_backends_differ() {
 #[test]
 fn test_ole_and_memo() {
     unsafe {
-        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed");
-        let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
+        let mut mdb =
+            mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed");
+        let _ = mdb_read_catalog(&mut (mdb), MDB_TABLE);
 
         let tname = CString::new("Employees").unwrap();
-        let mut table = mdb_read_table_by_name(&mut *mdb, tname.to_bytes(), MDB_TABLE)
-            .expect("table not found");
-        assert!(mdb_read_columns(&mut *mdb, &mut *table), "mdb_read_columns failed");
-        let cols = &(*table).columns;
-        let ncols = (*table).num_cols as usize;
+        let mut table =
+            mdb_read_table_by_name(&mut mdb, tname.to_bytes(), MDB_TABLE).expect("table not found");
+        assert!(
+            mdb_read_columns(&mut mdb, &mut table),
+            "mdb_read_columns failed"
+        );
+        let cols = &table.columns;
+        let ncols = table.num_cols as usize;
 
         // record column meta + locate Notes (MEMO) and Photo (OLE)
         let mut notes_idx: Option<usize> = None;
@@ -192,13 +195,16 @@ fn test_ole_and_memo() {
         let photo_idx = photo_idx.expect("Photo column not found");
 
         // bind each column (each owns an MDB_BIND_SIZE output buffer)
-        mdb_rewind_table(&mut *table);
+        mdb_rewind_table(&mut table);
         for i in 0..ncols {
-            mdb_bind_column(&mut *table, (i + 1) as i32, MDB_BIND_SIZE);
+            mdb_bind_column(&mut table, (i + 1) as i32, MDB_BIND_SIZE);
         }
 
         // fetch the first row
-        assert!(mdb_fetch_row(&mut *mdb, &mut *table) != 0, "no rows in Employees");
+        assert!(
+            mdb_fetch_row(&mut mdb, &mut table) != 0,
+            "no rows in Employees"
+        );
 
         // MEMO: Notes should stringify to non-empty text. The bound buffer for a
         // MEMO holds the decoded text after fetch.
@@ -217,7 +223,7 @@ fn test_ole_and_memo() {
         let photo_col = col_ptrs[photo_idx];
         // mdb_ole_read_full reads the OLE descriptor from the column's own bound
         // buffer (populated by the fetch above).
-        let blob = mdb_ole_read_full(&mut *mdb, &mut *photo_col);
+        let blob = mdb_ole_read_full(&mut mdb, &mut *photo_col);
         let size = blob.len();
         eprintln!("Employees row0 Photo OLE size = {size}");
         // NOTE: kept lenient on exact size, but the Northwind Photo OLE objects are
@@ -233,18 +239,18 @@ fn test_ole_and_memo() {
 #[test]
 fn test_table_props_lenient() {
     {
-        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed");
-        let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
+        let mut mdb =
+            mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed");
+        let _ = mdb_read_catalog(&mut (mdb), MDB_TABLE);
 
         let tname = CString::new("Employees").unwrap();
-        let mut table = mdb_read_table_by_name(&mut *mdb, tname.to_bytes(), MDB_TABLE)
-            .expect("table not found");
-        let _ = mdb_read_columns(&mut *mdb, &mut *table);
+        let mut table =
+            mdb_read_table_by_name(&mut mdb, tname.to_bytes(), MDB_TABLE).expect("table not found");
+        let _ = mdb_read_columns(&mut mdb, &mut table);
 
         // (*table).props is an index into entry.props; may be None.
-        if let Some(pi) = (*table).props {
-            let p = &(&(*(*table).entry).props)[pi];
+        if let Some(pi) = table.props {
+            let p = &(&table.entry.props)[pi];
             let name = p
                 .name
                 .as_deref()

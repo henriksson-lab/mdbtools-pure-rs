@@ -73,9 +73,11 @@ pub fn mdb_fill_temp_field(
 /// MdbTableDef *mdb_create_temp_table(MdbHandle *mdb, char *name)
 pub fn mdb_create_temp_table(_mdb: &mut MdbHandle, name: &[u8]) -> Box<MdbTableDef> {
     /* dummy up a catalog entry (local; mdb_alloc_tabledef clones it) */
-    let mut entry = MdbCatalogEntry::default();
-    entry.object_type = MDB_TABLE;
-    entry.table_pg = 0;
+    let mut entry = MdbCatalogEntry {
+        object_type: MDB_TABLE,
+        table_pg: 0,
+        ..Default::default()
+    };
     copy_cstr_bounded(&mut entry.object_name, name);
 
     let mut table = mdb_alloc_tabledef(&mut entry);

@@ -98,6 +98,7 @@ pub enum MdbStrategy {
     MDB_TABLE_SCAN,
     MDB_LEAF_SCAN,
     MDB_INDEX_SCAN,
+    MDB_ROWLIST_SCAN,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -147,6 +148,7 @@ pub const MDB_SHEXP_DEFAULT: i32 =
     MDB_SHEXP_CST_NOTNULL | MDB_SHEXP_COMMENTS | MDB_SHEXP_INDEXES | MDB_SHEXP_RELATIONS;
 
 /* csv export binary options */
+pub const MDB_BINEXPORT_NULL: i32 = 4;
 pub const MDB_BINEXPORT_STRIP: i32 = 0;
 pub const MDB_BINEXPORT_RAW: i32 = 1;
 pub const MDB_BINEXPORT_OCTAL: i32 = 2;
@@ -160,7 +162,6 @@ pub type MdbIndex = mdbindex;
 pub type MdbSargNode = mdbsargtree;
 /// `struct S_MdbTableDef` forward declaration in C.
 pub type S_MdbTableDef = MdbTableDef;
-
 
 /// Backend name-quoting callback: `(schema, name) -> quoted`. `schema` is
 /// `None` when there's no namespace. Returns owned bytes (no UTF-8 assumption).
@@ -248,6 +249,9 @@ pub struct MdbHandle {
     /// gives the interior mutability the stream/init writes need.
     pub f: Option<Rc<RefCell<MdbFile>>>,
     pub cur_pg: u32,
+    pub warned_short_types: [u8; 32],
+    pub warned_types: [u8; 32],
+    pub read_error: Option<String>,
     pub row_num: u16,
     pub cur_pos: u32,
     pub pg_buf: [u8; MDB_PGSIZE],
@@ -294,6 +298,9 @@ impl Default for MdbHandle {
         Self {
             f: None,
             cur_pg: 0,
+            warned_short_types: [0; 32],
+            warned_types: [0; 32],
+            read_error: None,
             row_num: 0,
             cur_pos: 0,
             pg_buf: [0; MDB_PGSIZE],
@@ -360,7 +367,7 @@ impl Clone for MdbCatalogEntry {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct MdbProperties {
     /// Property-block name (raw bytes, no trailing NUL), or `None`. Owned —
     /// freed when the struct drops. No UTF-8 assumption.
@@ -369,15 +376,6 @@ pub struct MdbProperties {
     /// values DO (so `lookup(...).as_ptr() as *const c_char` stays valid for
     /// the C-string consumers). No UTF-8 assumption.
     pub hash: HashMap<Vec<u8>, Vec<u8>>,
-}
-
-impl Default for MdbProperties {
-    fn default() -> Self {
-        Self {
-            name: None,
-            hash: HashMap::new(),
-        }
-    }
 }
 
 /// A typed Access value. Replaces the old `MdbAny` C union (`i`/`d`/`s`) and,
@@ -540,6 +538,7 @@ pub struct MdbColumn {
     pub col_num: i32,
     pub cur_value_start: i32,
     pub cur_value_len: i32,
+    pub cur_value_is_null: u8,
     /* MEMO/OLE readers */
     pub cur_blob_pg_row: u32,
     pub chunk_size: i32,
@@ -577,6 +576,7 @@ impl Default for MdbColumn {
             col_num: 0,
             cur_value_start: 0,
             cur_value_len: 0,
+            cur_value_is_null: 0,
             cur_blob_pg_row: 0,
             chunk_size: 0,
             col_prec: 0,
@@ -614,6 +614,7 @@ impl Clone for MdbColumn {
             col_num: self.col_num,
             cur_value_start: self.cur_value_start,
             cur_value_len: self.cur_value_len,
+            cur_value_is_null: self.cur_value_is_null,
             cur_blob_pg_row: self.cur_blob_pg_row,
             chunk_size: self.chunk_size,
             col_prec: self.col_prec,
@@ -683,6 +684,7 @@ impl Default for MdbIndexPage {
 pub struct MdbIndexChain {
     pub cur_depth: i32,
     pub last_leaf_found: u32,
+    pub visited_leaves: std::collections::HashSet<u32>,
     pub clean_up_mode: i32,
     pub pages: [MdbIndexPage; MDB_MAX_INDEX_DEPTH],
 }
@@ -692,6 +694,7 @@ impl Default for MdbIndexChain {
         Self {
             cur_depth: 0,
             last_leaf_found: 0,
+            visited_leaves: Default::default(),
             clean_up_mode: 0,
             pages: std::array::from_fn(|_| MdbIndexPage::default()),
         }
@@ -713,6 +716,8 @@ pub struct MdbTableDef {
     pub columns: Vec<Box<MdbColumn>>,
     pub num_rows: u32,
     pub index_start: i32,
+    pub row_list: Vec<u32>,
+    pub index_start_pg: u32,
     pub num_real_idxs: u32,
     pub num_idxs: u32,
     /// Index list. Owned `MdbIndex` values (RAII). Frozen-after-build: the sole
@@ -769,6 +774,8 @@ impl Default for MdbTableDef {
             columns: Vec::new(),
             num_rows: 0,
             index_start: 0,
+            row_list: Vec::new(),
+            index_start_pg: 0,
             num_real_idxs: 0,
             num_idxs: 0,
             indices: Vec::new(),
@@ -826,7 +833,6 @@ impl Default for mdbindex {
         }
     }
 }
-
 
 #[derive(Default, Clone)]
 pub struct MdbField {
@@ -990,7 +996,6 @@ impl mdbindex {
         self.name().to_string_lossy()
     }
 }
-
 
 impl MdbHandle {
     /// The active SQL backend, resolved from `backend_name` (was the

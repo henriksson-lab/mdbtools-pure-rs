@@ -17,24 +17,6 @@ fn r_strchr_pos(s: &[u8], ch: u8) -> Option<usize> {
     s.iter().position(|&b| b == ch)
 }
 
-/// strncasecmp over byte slices: ASCII case-insensitive prefix compare. Returns
-/// 0 if the first `n` bytes (or until either side has a NUL) compare equal,
-/// else a positive/negative discriminator like libc strncasecmp.
-fn r_strncasecmp_bytes(a: &[u8], b: &[u8], n: usize) -> i32 {
-    let lim = n.min(a.len()).min(b.len());
-    for i in 0..lim {
-        let ca = a[i].to_ascii_lowercase();
-        let cb = b[i].to_ascii_lowercase();
-        if ca != cb {
-            return ca as i32 - cb as i32;
-        }
-        if ca == 0 {
-            return 0;
-        }
-    }
-    0
-}
-
 // ------------------------------------------------------------------
 // odbcinst SQLGetPrivateProfileString (from <odbcinst.h>).
 //
@@ -151,6 +133,9 @@ pub fn NewConnectParams() -> *mut ConnectParams {
 /// void FreeConnectParams (ConnectParams* params);
 ///
 /// Destroy a ConnectParams object
+///
+/// # Safety
+/// Pass a still-owned NewConnectParams allocation once, or null.
 pub unsafe fn FreeConnectParams(params: *mut ConnectParams) {
     if !params.is_null() {
         // `dsnName`/`iniFileName` (owned `CString`s) drop with the box.
@@ -164,11 +149,16 @@ pub unsafe fn FreeConnectParams(params: *mut ConnectParams) {
 /// the parameter was not found (the original returned NULL for "not found").
 /// The C original returned a pointer into a thread-local scratch buffer; in
 /// Rust we return an owned `Vec<u8>` of the value instead.
+///
+/// # Safety
+/// Use a live, exclusively accessed ConnectParams and NUL-terminated input strings.
 pub unsafe fn GetConnectParam(
     params: *mut ConnectParams,
     paramName: *const c_char,
 ) -> Option<Vec<u8>> {
-    /* use old servername */
+    if params.is_null() || paramName.is_null() {
+        return None;
+    }
     let mut tmp = [0u8; FILENAME_MAX];
     let dsn_str = (*params)
         .dsnName
@@ -193,8 +183,11 @@ pub unsafe fn GetConnectParam(
 /// void SetConnectString (ConnectParams* params, const c_char* connectString);
 ///
 /// Apply a connection string to the ODBC Parameter Settings
+///
+/// # Safety
+/// Use a live, exclusively accessed ConnectParams and NUL-terminated input strings.
 pub unsafe fn SetConnectString(params: *mut ConnectParams, connectString: *const c_char) {
-    if params.is_null() {
+    if params.is_null() || connectString.is_null() {
         return;
     }
     // The connection string is caller-owned; copy the NUL-included content into
@@ -250,6 +243,9 @@ pub unsafe fn SetConnectString(params: *mut ConnectParams, connectString: *const
 /// `FILE *` for the output destination, but in the Rust port both call sites
 /// always wanted stderr-style diagnostics, so the destination argument was
 /// dropped along with the libc::FILE alias.
+///
+/// # Safety
+/// Use a live, exclusively accessed ConnectParams and NUL-terminated input strings.
 pub unsafe fn DumpParams(params: *mut ConnectParams) {
     if params.is_null() {
         eprintln!("NULL ConnectionParams pointer");
@@ -258,10 +254,7 @@ pub unsafe fn DumpParams(params: *mut ConnectParams) {
 
     let p: &ConnectParams = &*params;
     if let Some(dsn) = &p.dsnName {
-        eprintln!(
-            "Parameter values for DSN: {}",
-            dsn.to_string_lossy()
-        );
+        eprintln!("Parameter values for DSN: {}", dsn.to_string_lossy());
     }
 
     if let Some(ini) = &p.iniFileName {
@@ -283,16 +276,17 @@ pub unsafe fn DumpParams(params: *mut ConnectParams) {
 /// trailing NUL), or `None` if absent. The C original returned a pointer to the
 /// `params->dsnName` GString; here we still store the value into `dsnName` and
 /// return an owned `Vec<u8>` of the same bytes.
+///
+/// # Safety
+/// Use a live, exclusively accessed ConnectParams and NUL-terminated input strings.
 pub unsafe fn ExtractDSN(
     params: *mut ConnectParams,
     connectString: *const c_char,
 ) -> Option<Vec<u8>> {
-    if params.is_null() {
+    if params.is_null() || connectString.is_null() {
         return None;
     }
-    let Some(first) = extract_param(c_str_bytes(connectString), b"DSN") else {
-        return None;
-    };
+    let first = extract_param(c_str_bytes(connectString), b"DSN")?;
     let bytes = first.as_bytes().to_vec();
     (*params).dsnName = Some(first);
     Some(bytes)
@@ -303,23 +297,13 @@ pub unsafe fn ExtractDSN(
 /// first ';'-delimited component as an owned `CString`. `None` if `key` is
 /// absent or has no '=' after it.
 fn extract_param(cs: &[u8], key: &[u8]) -> Option<std::ffi::CString> {
-    let start = strcasestr_pos(cs, key)?;
-    let rest = &cs[start..];
-    let eq = r_strchr_pos(rest, b'=')?;
-    let mut q = &rest[eq + 1..];
-    let skip = q
-        .iter()
-        .position(|&b| !b.is_ascii_whitespace())
-        .unwrap_or(q.len());
-    q = &q[skip..];
-    Some(first_component(q))
-}
-
-/// Return the prefix of `bytes` up to (but not including) the
-/// first ';' as an owned `CString`. Mirrors `g_strsplit(q, ";", 2)[0]`.
-fn first_component(bytes: &[u8]) -> std::ffi::CString {
-    let end = bytes.iter().position(|&b| b == b';').unwrap_or(bytes.len());
-    std::ffi::CString::new(&bytes[..end]).unwrap()
+    cs.split(|&b| b == b';').find_map(|part| {
+        let eq = r_strchr_pos(part, b'=')?;
+        if !part[..eq].trim_ascii().eq_ignore_ascii_case(key) {
+            return None;
+        }
+        std::ffi::CString::new(part[eq + 1..].trim_ascii_start()).ok()
+    })
 }
 
 /// c_char* ExtractDBQ (ConnectParams* params, const c_char* connectString);
@@ -327,28 +311,18 @@ fn first_component(bytes: &[u8]) -> std::ffi::CString {
 /// Returns the DBQ value bytes (no trailing NUL), or `None` if absent; the value
 /// is also stored into `params->dsnName` as in the C original (which returned a
 /// pointer into that GString).
+///
+/// # Safety
+/// Use a live, exclusively accessed ConnectParams and NUL-terminated input strings.
 pub unsafe fn ExtractDBQ(
     params: *mut ConnectParams,
     connectString: *const c_char,
 ) -> Option<Vec<u8>> {
-    if params.is_null() {
+    if params.is_null() || connectString.is_null() {
         return None;
     }
-    let Some(first) = extract_param(c_str_bytes(connectString), b"DBQ") else {
-        return None;
-    };
+    let first = extract_param(c_str_bytes(connectString), b"DBQ")?;
     let bytes = first.as_bytes().to_vec();
     (*params).dsnName = Some(first);
     Some(bytes)
-}
-
-/// strcasestr() helper - byte offset of the first case-insensitive occurrence
-/// of `needle` in `haystack`, or `None`. (POSIX/GNU extension; not exposed by
-/// the `libc` crate, so provided here.)
-fn strcasestr_pos(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() {
-        return Some(0);
-    }
-    let nlen = needle.len();
-    (0..haystack.len()).find(|&i| r_strncasecmp_bytes(&haystack[i..], needle, nlen) == 0)
 }

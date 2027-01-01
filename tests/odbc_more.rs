@@ -9,7 +9,7 @@
 //!   - `SQLFreeStmt` options (CLOSE / UNBIND) + re-exec
 //!   - `SQLBindCol` rebinding
 //!   - `SQLExtendedFetch`
-//! plus `src/odbc/getproperties.rs::ODBCINSTGetProperties`.
+//!   - `src/odbc/getproperties.rs::ODBCINSTGetProperties`.
 //!
 //! These all go through raw-pointer / `unsafe` C-style APIs.
 
@@ -530,12 +530,11 @@ fn test_numparams_moreresults() {
         let (_henv, hdbc) = connect();
         let hstmt = exec_customers(hdbc);
 
-        // No parameter markers in this query. SQLNumParams is a stub that always
-        // returns SQL_SUCCESS in the C driver.
-        let mut npar: SQLSMALLINT = 42; // poison; the stub leaves it untouched
+        // No parameter markers in this query.
+        let mut npar: SQLSMALLINT = 42;
         let rc = SQLNumParams(hstmt, &mut npar);
         assert_eq!(rc, SQL_SUCCESS, "SQLNumParams failed: {rc}");
-        eprintln!("SQLNumParams returned SQL_SUCCESS (pcpar left as {npar})");
+        assert_eq!(npar, 0);
 
         // The driver supports a single result set, so SQLMoreResults -> SQL_NO_DATA.
         let rc = SQLMoreResults(hstmt);

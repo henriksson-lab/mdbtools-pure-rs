@@ -54,8 +54,8 @@ unsafe fn put_bytes(mdb: *mut MdbHandle, start: usize, bytes: &[u8]) {
 #[test]
 fn test_money_known_values() {
     unsafe {
-        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed");
+        let mut mdb =
+            mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed");
 
         // (scaled-by-10000 i64 value, expected exact string)
         // The currency is stored as an 8-byte little-endian signed integer
@@ -80,7 +80,7 @@ fn test_money_known_values() {
             let raw = val.to_le_bytes();
             put_bytes(&mut *mdb, start, &raw);
             let got =
-                String::from_utf8_lossy(&mdb_money_to_string(&*mdb, start as c_int)).into_owned();
+                String::from_utf8_lossy(&mdb_money_to_string(&mdb, start as c_int)).into_owned();
             eprintln!("money {val} -> {got:?} (expected {expected:?})");
             assert_eq!(got, expected, "money rendering wrong for value {val}");
         }
@@ -116,8 +116,8 @@ fn numeric_layout(magnitude: u128, neg: bool) -> [u8; 17] {
 #[test]
 fn test_numeric_known_values() {
     unsafe {
-        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed");
+        let mut mdb =
+            mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed");
 
         // (magnitude, neg, scale (unused by impl), prec, expected)
         // prec is the number of fraction digits. The '.' is inserted before
@@ -140,7 +140,7 @@ fn test_numeric_known_values() {
             let raw = numeric_layout(mag, neg);
             put_bytes(&mut *mdb, start, &raw);
             let got =
-                String::from_utf8_lossy(&mdb_numeric_to_string(&*mdb, start as c_int, scale, prec))
+                String::from_utf8_lossy(&mdb_numeric_to_string(&mdb, start as c_int, scale, prec))
                     .into_owned();
             eprintln!("numeric mag={mag} neg={neg} prec={prec} -> {got:?} (expected {expected:?})");
             assert_eq!(
@@ -160,10 +160,10 @@ fn test_numeric_known_values() {
 unsafe fn open_table(mdb: *mut MdbHandle, name: &str) -> Box<MdbTableDef> {
     let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
     let tname = CString::new(name).unwrap();
-    let mut table = mdb_read_table_by_name(&mut *(mdb), tname.to_bytes(), MDB_TABLE)
-        .expect("table not found");
+    let mut table =
+        mdb_read_table_by_name(&mut *(mdb), tname.to_bytes(), MDB_TABLE).expect("table not found");
     assert!(
-        mdb_read_columns(&mut *mdb, &mut *table),
+        mdb_read_columns(&mut *mdb, &mut table),
         "columns for `{name}` not read"
     );
     table
@@ -173,14 +173,8 @@ unsafe fn col_at(table: *mut MdbTableDef, i: usize) -> *mut MdbColumn {
     mdb_column(&(*table).columns, i)
 }
 
-unsafe fn col_index(table: *mut MdbTableDef, name: &str) -> Option<usize> {
-    let ncols = (*table).num_cols as usize;
-    for i in 0..ncols {
-        if (*col_at(table, i)).name_str() == name {
-            return Some(i);
-        }
-    }
-    None
+fn col_index(table: &MdbTableDef, name: &str) -> Option<usize> {
+    table.columns.iter().position(|col| col.name_str() == name)
 }
 
 unsafe fn bind_all(table: *mut MdbTableDef) {
@@ -202,21 +196,21 @@ unsafe fn check_money_column(
     expect_first: Option<&str>,
 ) {
     let mut table = open_table(mdb, table_name);
-    let ci = col_index(&mut *table, col_name).unwrap_or_else(|| panic!("{col_name} column"));
+    let ci = col_index(&table, col_name).unwrap_or_else(|| panic!("{col_name} column"));
     assert_eq!(
         (*col_at(&mut *table, ci)).col_type,
         MDB_MONEY,
         "{table_name}.{col_name} should be MDB_MONEY"
     );
 
-    mdb_rewind_table(&mut *table);
+    mdb_rewind_table(&mut table);
     bind_all(&mut *table);
 
     // Collect the bound strings first. We must NOT write into pg_buf while the
     // fetch loop is live, since mdb_fetch_row reads/cracks rows straight out of
     // pg_buf and corrupting it derails the row parser.
     let mut values: Vec<String> = Vec::new();
-    while mdb_fetch_row(&mut *mdb, &mut *table) != 0 {
+    while mdb_fetch_row(&mut *mdb, &mut table) != 0 {
         let s = cstr(mdb_col_bound_ptr(&*col_at(&mut *table, ci)));
         if s.is_empty() {
             continue;
@@ -284,8 +278,8 @@ unsafe fn check_money_column(
 #[test]
 fn test_real_currency_products_unitprice() {
     unsafe {
-        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed");
+        let mut mdb =
+            mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed");
         // Northwind Products row 1 (Chai) has UnitPrice 18.0000.
         check_money_column(&mut *mdb, "Products", "UnitPrice", Some("18.0000"));
         mdb_close(mdb);
@@ -295,8 +289,8 @@ fn test_real_currency_products_unitprice() {
 #[test]
 fn test_real_currency_orders_freight() {
     unsafe {
-        let mut mdb = mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
-            .expect("mdb_open failed");
+        let mut mdb =
+            mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed");
         // Don't pin the exact first Freight value; just enforce format + round-trip.
         check_money_column(&mut *mdb, "Orders", "Freight", None);
         mdb_close(mdb);

@@ -30,9 +30,9 @@ pub struct Args {
 pub fn run(args: Args) -> i32 {
     // C `print_mdbver`: argc > 1 means any positional was given.
     if args.version {
-        println!("{}", MDB_FULL_VERSION);
+        outputln!("{}", MDB_FULL_VERSION);
         let extra = args.file.is_some() || args.table.is_some();
-        std::process::exit(extra as i32);
+        return extra as i32;
     }
 
     // C requires argc == 3 (program + file + table).
@@ -43,15 +43,14 @@ pub fn run(args: Args) -> i32 {
 
     let mut db = match Db::open(&file) {
         Ok(db) => db,
-        Err(_) => return 1,
+        Err(e) => return super::util::report_error(e),
     };
 
-    let num_catalog = db.read_catalog(MDB_TABLE).map(|c| c.len()).unwrap_or(0);
-    let Some(table) = db.read_table(&table_arg) else {
-        eprintln!("No table named {table_arg} found (among {num_catalog} tables in file).");
-        return 1;
+    let table = match db.try_read_table(&table_arg) {
+        Ok(table) => table,
+        Err(e) => return super::util::report_error(e),
     };
 
-    println!("{}", table.num_rows());
+    outputln!("{}", table.num_rows());
     0
 }

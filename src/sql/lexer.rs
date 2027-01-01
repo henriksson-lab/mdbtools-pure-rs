@@ -61,6 +61,12 @@ pub const NUL: i32 = 287;
 pub const EQ: i32 = 288;
 pub const LT: i32 = 289;
 pub const GT: i32 = 290;
+pub const AS: i32 = 291;
+pub const ORDER: i32 = 292;
+pub const BY: i32 = 293;
+pub const IN: i32 = 294;
+pub const BETWEEN: i32 = 295;
+pub const DATE_LITERAL: i32 = 296;
 
 /// Semantic value of a token. Value-bearing SQL tokens are owned byte strings;
 /// they are not NUL-terminated until an older C-shaped API explicitly needs
@@ -79,6 +85,7 @@ pub struct Lexer {
     buf: Vec<u8>,
     /// Current scan offset into `buf`.
     pos: usize,
+    path_mode: bool,
 }
 
 #[inline]
@@ -126,7 +133,11 @@ impl Lexer {
     pub fn new(str: &[u8]) -> Lexer {
         let mut buf: Vec<u8> = str.to_vec();
         buf.push(0); // keep a NUL sentinel
-        Lexer { buf, pos: 0 }
+        Lexer {
+            buf,
+            pos: 0,
+            path_mode: false,
+        }
     }
 
     #[inline]
@@ -192,6 +203,7 @@ impl Lexer {
             if let Some((tok, len)) = self.try_fixed_rules() {
                 if len >= long_len {
                     self.pos += len;
+                    self.path_mode = tok == CONNECT || (self.path_mode && tok == TO);
                     return tok;
                 }
             }
@@ -249,7 +261,9 @@ impl Lexer {
         best = best.max(number_len(rem));
 
         // PATH:  ~?(\/?[a-z0-9.\-_!~'()%\xa0-\xff]+)+
-        best = best.max(path_len(rem));
+        if self.path_mode {
+            best = best.max(path_len(rem));
+        }
 
         best
     }
@@ -272,6 +286,13 @@ impl Lexer {
             (b"table", TABLE),
             (b"describe", DESCRIBE),
             (b"and", AND),
+            (b"as", AS),
+            (b"order", ORDER),
+            (b"by", BY),
+            (b"in", IN),
+            (b"between", BETWEEN),
+            (b"(", OPENING),
+            (b")", CLOSING),
             (b"or", OR),
             (b"not", NOT),
             (b"is", IS),
@@ -315,6 +336,23 @@ impl Lexer {
             return None;
         }
 
+        if self.path_mode {
+            let len = path_len(rem);
+            if len > 0 {
+                yylval.name = rem[..len].to_vec();
+                self.pos += len;
+                self.path_mode = false;
+                return Some(PATH);
+            }
+        }
+        if rem[0] == b'#' {
+            let end = rem[1..].iter().position(|&b| b == b'#' || b == b'\n')? + 1;
+            if rem[end] == b'#' {
+                yylval.name = rem[1..end].to_vec();
+                self.pos += end + 1;
+                return Some(DATE_LITERAL);
+            }
+        }
         // IDENT:  \"[^"]*\"  (with ""-escapes handled by the yymore rule)
         if rem[0] == b'"' {
             if let Some(len) = quoted_len(rem, b'"') {
@@ -375,30 +413,11 @@ impl Lexer {
 
         // NUMBER
         let nlen = number_len(rem);
-        let plen = path_len(rem);
-        // flex longest match between NUMBER and PATH (PATH comes later, so on a
-        // tie NUMBER wins).
-        if nlen > 0 && nlen >= plen {
+        if nlen > 0 {
             yylval.name = rem[..nlen].to_vec();
             self.pos += nlen;
             return Some(NUMBER);
         }
-
-        // PATH:  may collapse to OPENING / CLOSING for a lone '(' / ')'
-        if plen > 0 {
-            if plen == 1 && rem[0] == b')' {
-                self.pos += 1;
-                return Some(CLOSING);
-            }
-            if plen == 1 && rem[0] == b'(' {
-                self.pos += 1;
-                return Some(OPENING);
-            }
-            yylval.name = rem[..plen].to_vec();
-            self.pos += plen;
-            return Some(PATH);
-        }
-
         None
     }
 }
@@ -428,54 +447,37 @@ fn quoted_len(rem: &[u8], q: u8) -> Option<usize> {
 }
 
 /// Length of a NUMBER lexeme at the start of `rem`, or 0 if none.
-/// Regex: `-?[0-9]+ | (-?[0-9]*\.[0-9]*)(e[-+]?[0-9]+)?`
 fn number_len(rem: &[u8]) -> usize {
-    if rem.is_empty() {
+    let mut i = usize::from(rem.first() == Some(&b'-'));
+    let start = i;
+    while rem.get(i).is_some_and(u8::is_ascii_digit) {
+        i += 1;
+    }
+    if rem.get(i) == Some(&b'.') {
+        i += 1;
+        if i == start + 1 && !rem.get(i).is_some_and(u8::is_ascii_digit) {
+            return 0;
+        }
+        while rem.get(i).is_some_and(u8::is_ascii_digit) {
+            i += 1;
+        }
+    }
+    if i == start {
         return 0;
     }
-    let mut i = 0;
-    // optional leading '-'
-    if rem[i] == b'-' {
-        i += 1;
-    }
-    let int_start = i;
-    while i < rem.len() && rem[i].is_ascii_digit() {
-        i += 1;
-    }
-    let int_digits = i - int_start;
-
-    // Alternative 1: -?[0-9]+  (no dot)
-    let alt1_len = if int_digits > 0 { i } else { 0 };
-
-    // Alternative 2: (-?[0-9]*\.[0-9]*)(e[-+]?[0-9]+)?
-    let mut alt2_len = 0usize;
-    if i < rem.len() && rem[i] == b'.' {
+    if matches!(rem.get(i), Some(b'e' | b'E')) {
         let mut j = i + 1;
-        while j < rem.len() && rem[j].is_ascii_digit() {
+        if matches!(rem.get(j), Some(b'+' | b'-')) {
             j += 1;
         }
-        // we matched -?[0-9]*\.[0-9]*  (the sign + leading digits already in i)
-        let mut end = j;
-        // optional exponent
-        if j < rem.len() && (rem[j] == b'e' || rem[j] == b'E') {
-            let mut k = j + 1;
-            if k < rem.len() && (rem[k] == b'+' || rem[k] == b'-') {
-                k += 1;
-            }
-            let exp_start = k;
-            while k < rem.len() && rem[k].is_ascii_digit() {
-                k += 1;
-            }
-            if k > exp_start {
-                end = k;
+        if rem.get(j).is_some_and(u8::is_ascii_digit) {
+            i = j;
+            while rem.get(i).is_some_and(u8::is_ascii_digit) {
+                i += 1;
             }
         }
-        // the dot alternative is valid even with zero digits on both sides
-        // ("." -> matches), matching the flex regex [0-9]*\.[0-9]*
-        alt2_len = end;
     }
-
-    alt1_len.max(alt2_len)
+    i
 }
 
 /// Length of a PATH lexeme at the start of `rem`, or 0 if none.

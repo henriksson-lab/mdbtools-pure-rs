@@ -15,9 +15,7 @@ use mdbtools::libmdb::fakeglib::*;
 use mdbtools::mdbtools::*;
 
 use mdbtools::libmdb::catalog::{mdb_catalog_entry, mdb_read_catalog};
-use mdbtools::libmdb::data::{
-    mdb_bind_column, mdb_col_bound_ptr, mdb_fetch_row, mdb_rewind_table,
-};
+use mdbtools::libmdb::data::{mdb_bind_column, mdb_col_bound_ptr, mdb_fetch_row, mdb_rewind_table};
 use mdbtools::libmdb::file::{mdb_close, mdb_open};
 use mdbtools::libmdb::table::{
     mdb_column, mdb_is_system_table, mdb_read_columns, mdb_read_table, mdb_read_table_by_name,
@@ -42,7 +40,11 @@ unsafe fn cstr(p: *const c_char) -> String {
 
 /// Bind every column of `table` to a fresh buffer and fetch up to `cap` rows,
 /// returning the stringified values.
-unsafe fn read_all_rows(mdb: *mut MdbHandle, table: *mut MdbTableDef, cap: usize) -> Vec<Vec<String>> {
+unsafe fn read_all_rows(
+    mdb: *mut MdbHandle,
+    table: *mut MdbTableDef,
+    cap: usize,
+) -> Vec<Vec<String>> {
     let ncols = (*table).num_cols as usize;
     mdb_rewind_table(&mut *table);
     for i in 0..ncols {
@@ -96,26 +98,26 @@ fn test_accdb_all_user_tables() {
             .expect("mdb_open failed");
 
         assert!(
-            mdb_read_catalog(&mut *(mdb), MDB_TABLE),
+            mdb_read_catalog(&mut (mdb), MDB_TABLE),
             "mdb_read_catalog returned NULL"
         );
-        let catalog_len = (*mdb).catalog.len();
+        let catalog_len = mdb.catalog.len();
 
         let mut user_tables = 0usize;
         let mut any_nonempty_value = false;
         for i in 0..catalog_len {
-            let entry = mdb_catalog_entry(&(*mdb).catalog, i as usize);
+            let entry = mdb_catalog_entry(&mdb.catalog, i);
             if mdb_is_system_table(&*entry) != 0 {
                 continue;
             }
             let name = (*entry).name_str().into_owned();
-            let mut table = mdb_read_table(&mut *mdb, &mut *(entry))
+            let mut table = mdb_read_table(&mut mdb, &mut *(entry))
                 .unwrap_or_else(|| panic!("read_table failed for `{name}`"));
             assert!(
-                mdb_read_columns(&mut *mdb, &mut *table),
+                mdb_read_columns(&mut mdb, &mut table),
                 "read_columns failed for `{name}`"
             );
-            let ncols = (*table).num_cols;
+            let ncols = table.num_cols;
             assert!(ncols > 0, "user table `{name}` has zero columns");
 
             let rows = read_all_rows(&mut *mdb, &mut *table, 10);
@@ -124,7 +126,7 @@ fn test_accdb_all_user_tables() {
             }
             eprintln!(
                 "user table `{name}`: {ncols} cols, {} declared rows, fetched {} (cap 10)",
-                (*table).num_rows,
+                table.num_rows,
                 rows.len()
             );
             user_tables += 1;
@@ -150,18 +152,18 @@ fn test_accdb_asset_items_table() {
         let mut mdb = mdb_open(accdb_path_c().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed");
         // Populate catalog (mdb_read_table_by_name relies on it).
-        let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
+        let _ = mdb_read_catalog(&mut (mdb), MDB_TABLE);
 
         let tname = CString::new("Asset Items").unwrap();
-        let mut table = mdb_read_table_by_name(&mut *(mdb), tname.to_bytes(), MDB_TABLE)
+        let mut table = mdb_read_table_by_name(&mut (mdb), tname.to_bytes(), MDB_TABLE)
             .expect("table not found");
 
         assert!(
-            mdb_read_columns(&mut *mdb, &mut *table),
+            mdb_read_columns(&mut mdb, &mut table),
             "mdb_read_columns returned NULL"
         );
-        let cols = &(*table).columns;
-        let ncols = (*table).num_cols as usize;
+        let cols = &table.columns;
+        let ncols = table.num_cols as usize;
         assert_eq!(ncols, 13, "Asset Items should have 13 columns");
 
         let mut colmeta: Vec<(String, c_int)> = Vec::new();
@@ -186,7 +188,7 @@ fn test_accdb_asset_items_table() {
             "expected at least one TEXT/MEMO column in Asset Items"
         );
 
-        let declared_rows = (*table).num_rows;
+        let declared_rows = table.num_rows;
         eprintln!("Asset Items declared num_rows = {declared_rows}");
 
         // Fetch all rows (use a generous cap well above declared count).
@@ -228,24 +230,24 @@ fn test_accdb_sql() {
         // First, gather the ground truth via the direct-read path.
         let mut mdb = mdb_open(accdb_path_c().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed");
-        let _ = mdb_read_catalog(&mut *(mdb), MDB_TABLE);
+        let _ = mdb_read_catalog(&mut (mdb), MDB_TABLE);
         let tname = CString::new("Asset Items").unwrap();
-        let mut table = mdb_read_table_by_name(&mut *(mdb), tname.to_bytes(), MDB_TABLE)
+        let mut table = mdb_read_table_by_name(&mut (mdb), tname.to_bytes(), MDB_TABLE)
             .expect("table not found");
-        assert!(mdb_read_columns(&mut *mdb, &mut *table));
-        let cols = &(*table).columns;
-        let direct_ncols = (*table).num_cols as usize;
+        assert!(mdb_read_columns(&mut mdb, &mut table));
+        let cols = &table.columns;
+        let direct_ncols = table.num_cols as usize;
         let mut direct_colnames: Vec<String> = Vec::new();
         for i in 0..direct_ncols {
             let c = mdb_column(cols, i);
             direct_colnames.push((*c).name_str().into_owned());
         }
-        let direct_rows = read_all_rows(&mut *mdb, &mut *table, (*table).num_rows as usize + 100);
+        let direct_rows = read_all_rows(&mut *mdb, &mut *table, table.num_rows as usize + 100);
         mdb_close(mdb);
 
         // Now drive the SQL engine.
         let mut sql = mdb_sql_init();
-        let h = mdb_sql_open(&mut *(sql), accdb_path_c().to_bytes())
+        let h = mdb_sql_open(&mut (sql), accdb_path_c().to_bytes())
             .expect("mdb_sql_open failed")
             .as_ptr();
         assert!(!h.is_null(), "mdb_sql_open failed on .accdb");
@@ -317,8 +319,8 @@ fn test_accdb_version_and_unicode() {
     unsafe {
         let mut mdb = mdb_open(accdb_path_c().to_bytes(), MdbFileFlags::MDB_NOFLAGS)
             .expect("mdb_open failed");
-        assert!((*mdb).f.is_some(), "MdbFile is NULL");
-        let ver = (*mdb).f.as_ref().unwrap().borrow().jet_version;
+        assert!(mdb.f.is_some(), "MdbFile is NULL");
+        let ver = mdb.f.as_ref().unwrap().borrow().jet_version;
         eprintln!("accdb jet_version = {ver}");
         // This fixture reports MDB_VER_ACCDB_2007 specifically.
         assert_eq!(
@@ -332,11 +334,11 @@ fn test_accdb_version_and_unicode() {
 
         // Unicode/text decoding: the catalog object names and a table's column
         // names come back as well-formed ASCII/Unicode strings.
-        assert!(mdb_read_catalog(&mut *(mdb), MDB_TABLE));
-        let catalog = &(*mdb).catalog;
+        assert!(mdb_read_catalog(&mut (mdb), MDB_TABLE));
+        let catalog = &mdb.catalog;
         let mut saw_asset_items = false;
         for i in 0..catalog.len() {
-            let entry = mdb_catalog_entry(catalog, i as usize);
+            let entry = mdb_catalog_entry(catalog, i);
             let name = (*entry).name_str().into_owned();
             assert!(!name.is_empty(), "catalog entry {i} has empty name");
             if name == "Asset Items" {

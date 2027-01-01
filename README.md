@@ -3,10 +3,9 @@
 A pure-Rust translation of [mdbtools](https://github.com/mdbtools/mdbtools), for
 reading Microsoft Access `.mdb` and `.accdb` database files.
 
-This translation is based on upstream mdbtools at commit
-[`cc4aa5d953900073d3ba99cf6a3739721e37831f`](https://github.com/mdbtools/mdbtools/commit/cc4aa5d953900073d3ba99cf6a3739721e37831f)
-("Fix issue #458").
-
+* 2027-01-01 — 0.2.0 tracks [upstream a01d32d](https://github.com/mdbtools/mdbtools/commit/a01d32d5347e8b246563109a65de376bfac9f117).
+  Added fallible row and OLE reads, expanded SQL and ODBC support, and improved
+  export performance and error reporting.
 * 2026-06-01: Feature complete, ready for testing. Be vigilant to early bugs. A full C ODBC-implementation is not yet exposed; contact if this is of interest
 * 2026-05-28: Near completion
 
@@ -40,40 +39,42 @@ cargo build                 # the library (default)
 cargo build --features cli  # also build the `mdbtools` CLI binary
 ```
 
-Run the library test suite, or the full suite including the CLI/subprocess
-tests:
+The integration tests and example use two external fixtures. From a fresh
+checkout on Linux or macOS, fetch them once and run the suites with
 
 ```sh
-cargo test                  # library tests
-cargo test --features cli   # full suite (adds the CLI integration tests)
+git clone https://github.com/mdbtools/mdbtestdata.git mdbtestdata
+git -C mdbtestdata checkout --detach 5ebf2d685ec628df72f4774b78abee96a866b837
+ln -s "$PWD/mdbtestdata/data" tests/data
+cargo test
+cargo test --all-features
 ```
 
 ## Benchmarks
 
-Original benchmark baseline: the vendored mdbtools source is commit
-`cc4aa5d953900073d3ba99cf6a3739721e37831f` (`git describe`:
-`v1.0.1-5-gcc4aa5d`).
+On 2027-01-01, the release CLI matched C byte for byte for all ten table
+exports. Each timed run launched one process per user table and discarded
+stdout. The [benchmark script](tests/bench_export.py) alternates C and Rust
+for 30 runs each. It reports median wall time and median peak RSS using
+a monotonic clock and GNU `time -v`. The ratios are Rust divided by C.
 
-These numbers compare the release Rust CLI with the vendored C mdbtools snapshot
-from this repository. Each repeat exports every user table in the fixture once,
-discards stdout, and is measured with `/usr/bin/time -v`. The 2026-07-14 run
-used 30 repeats per implementation. Ratios are `Rust / C`, so lower is better
-for elapsed time and RSS.
+| Fixture | Tables | Exact exports | C median | Rust median | Time ratio | C RSS | Rust RSS | RSS ratio |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `nwind.mdb` | 9 | 9/9 | 159.55 ms | 175.42 ms | 1.10 | 6720 KiB | 6720 KiB | 1.00 |
+| `ASampleDatabase.accdb` | 1 | 1/1 | 18.17 ms | 19.99 ms | 1.10 | 5440 KiB | 5760 KiB | 1.06 |
+
+Both Rust runs took about 10% longer. The previous Rust medians were 310 ms
+and 30 ms. The current comparison uses upstream `v1.0.1-92-ga01d32d`.
+
+To reproduce on Linux with the fixtures above and the upstream build dependencies installed, run
 
 ```sh
+git clone https://github.com/mdbtools/mdbtools.git upstream-c
+git -C upstream-c checkout --detach a01d32d5347e8b246563109a65de376bfac9f117
+(cd upstream-c && autoreconf -fi && ./configure --disable-man --disable-odbc && make)
 cargo build --release --features cli
-# then, for each fixture and implementation, run every table export under
-# /usr/bin/time -v; C uses mdbtools/src/util/.libs/mdb-export with the vendored
-# libmdb/libmdbsql directories in LD_LIBRARY_PATH.
+python3 tests/bench_export.py upstream-c "${CARGO_TARGET_DIR:-target}/release/mdbtools"
 ```
-
-| Fixture | Tables | Parity | C median | Rust median | Speed ratio | C RSS | Rust RSS | RSS ratio |
-| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `tests/data/nwind.mdb` | 9 | 8/9 byte-identical; `Order Details` differs only in float text formatting (`0.15000001` vs `0.15`) | 0.16 s | 0.31 s | 1.94 | 7040 KiB | 5760 KiB | 0.82 |
-| `tests/data/ASampleDatabase.accdb` | 1 | byte-identical | 0.02 s | 0.03 s | 1.50 | 5440 KiB | 5120 KiB | 0.94 |
-
-Across these two fixture-level medians, the arithmetic mean original/Rust
-wall-time speedup is 0.59x and the mean Rust/C peak-RSS ratio is 0.88x.
 
 ## CLI
 
@@ -81,7 +82,7 @@ The `mdbtools` binary is gated behind the `cli` feature (default off). Install
 or run it with `--features cli`. It exposes the original tools as subcommands:
 
 ```sh
-cargo install mdbtools-pure-rs --features cli   # install the `mdbtools` binary
+cargo install --path . --features cli
 
 cargo run --features cli -- tables tests/data/nwind.mdb
 cargo run --features cli -- count tests/data/nwind.mdb Customers
@@ -109,7 +110,7 @@ as `mdbtools`):
 
 ```toml
 [dependencies]
-mdbtools-pure-rs = "0.1"
+mdbtools = { package = "mdbtools-pure-rs", git = "https://github.com/henriksson-lab/mdbtools-pure-rs.git" }
 ```
 
 Prefer the `mdbtools::safe` module for new Rust code. It gives you owned
@@ -127,29 +128,42 @@ fn main() -> std::io::Result<()> {
         println!("{}", table.name);
     }
 
-    // Read a table's rows (each row is a `Vec<String>`, lossy-UTF-8).
-    let mut table = db.read_table("Customers").expect("no Customers table");
-    for row in table.rows() {
-        println!("{:?}", row);
+    let mut table = db.try_read_table("Customers")?;
+    let mut rows = table.rows();
+    while let Some(row) = rows.try_next_row()? {
+        println!("{:?}", row.to_strings());
     }
     Ok(())
 }
 ```
 
-A complete, runnable program covering table listing, column/row reading,
-byte-faithful access (Access stores text in a codepage, not necessarily UTF-8 —
-use the `*_bytes` accessors for exact bytes), and SQL queries lives in
-[`examples/library_usage.rs`](examples/library_usage.rs):
+Use `try_next_row()?` for table and SQL scans. It returns `Ok(None)` at
+end of input and an error for a failed read. The compatibility iterators and
+`next_row()` stop on either condition. For an owned snapshot, use
+`Db::try_table_data` or `Table::try_read_all` to avoid accepting partial results.
+Use `Sql::try_query` for SQL diagnostics.
 
-```sh
-cargo run --example library_usage
-```
+`get_bytes` exposes formatted binding bytes up to the first NUL. Text has
+already been decoded, and memo text is limited by the 16 KiB binding buffer.
+Use `row.try_ole(index)?` on a mutable table row to read a complete binary object.
 
-The raw translated API (`mdbtools::libmdb`, `mdbtools::sql`, `mdbtools::odbc`)
-remains available for compatibility and for code that needs exact mdbtools
-behavior — e.g. `mdb_open` returns an owned `Box<MdbHandle>` you pass to the
-`mdb_*` functions — but it mirrors the original C function names and ownership
-model rather than offering idiomatic ergonomics.
+See [the runnable example](examples/library_usage.rs) or run
+`cargo run --example library_usage`.
+
+### Migrating from 0.1
+
+- Use `Db::from_box(handle)?` to reject a handle without an open file.
+- The low-level `mdb_column_ref`, `mdb_catalog_entry_ref` and `mdb_index_ref`
+  accessors return `Option`. Raw accessors return null for missing elements.
+- `mdb_col_bind` returns a success flag. Catalog, table, index and property
+  dump functions return `io::Result`. ODBC operations that dereference caller
+  pointers require `unsafe`. Statement storage now uses owned buffers.
+
+Inserts support unindexed tables and a single ascending integer primary key
+in one uncompressed leaf with free space. Unsupported layouts and updates
+to indexed columns fail. Multi-page writes have best-effort rollback and
+can leave partial changes after a crash. See [deviations](DEVIATIONS.md)
+and [upstream findings](UPSTREAM_BUGS.md).
 
 ## ODBC
 
@@ -168,8 +182,8 @@ the crate builds as an `rlib`, not a `cdylib`. So:
   **cannot load it** as a `.so`/`.dll` driver — that requires `#[no_mangle]
   extern "system"` exports and a `cdylib` build, which are not yet provided.
 
-The driver *logic* is fully translated; turning it into an installable driver
-would mean adding a thin C-ABI export shim and a `cdylib` crate type.
+The module supports input parameters. Output-only parameters and
+data-at-execution remain unsupported.
 
 ## Repository Layout
 

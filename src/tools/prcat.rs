@@ -78,7 +78,7 @@ pub fn run(args: Args) -> i32 {
 
     let mut db = match Db::open(&args.database) {
         Ok(db) => db,
-        Err(_) => return 1,
+        Err(e) => return super::util::report_error(e),
     };
 
     let Some(catalog) = db.read_catalog(obj_type) else {
@@ -87,7 +87,7 @@ pub fn run(args: Args) -> i32 {
 
     for entry in &catalog {
         if obj_type == MDB_ANY || entry.object_type() == obj_type {
-            println!(
+            outputln!(
                 "Type: {:<12} Name: {:<48} Page: {:06x}",
                 objtype_name(entry.object_type()),
                 entry.name(),

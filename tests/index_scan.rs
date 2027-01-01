@@ -42,12 +42,12 @@ unsafe fn cstr(p: *const c_char) -> String {
 unsafe fn open_table(name: &str) -> (Box<MdbHandle>, Box<MdbTableDef>) {
     let mut mdb =
         mdb_open(db_path().to_bytes(), MdbFileFlags::MDB_NOFLAGS).expect("mdb_open failed");
-    let _ = mdb_read_catalog(&mut *mdb, MDB_TABLE);
+    let _ = mdb_read_catalog(&mut mdb, MDB_TABLE);
     let tname = CString::new(name).unwrap();
     let mut table =
-        mdb_read_table_by_name(&mut *mdb, tname.to_bytes(), MDB_TABLE).expect("table not found");
-    let _ = mdb_read_columns(&mut *mdb, &mut *table);
-    mdb_read_indices(&mut *mdb, &mut *table);
+        mdb_read_table_by_name(&mut mdb, tname.to_bytes(), MDB_TABLE).expect("table not found");
+    let _ = mdb_read_columns(&mut mdb, &mut table);
+    mdb_read_indices(&mut mdb, &mut table);
     (mdb, table)
 }
 
@@ -87,20 +87,17 @@ fn test_read_indices_metadata() {
         for (tname, num_idxs, pk_first_pg, num_rows) in cases {
             let (mdb, mut table) = open_table(tname);
 
-            assert!(
-                !(*table).indices.is_empty(),
-                "{tname}: indices array is null"
-            );
+            assert!(!table.indices.is_empty(), "{tname}: indices array is null");
             assert_eq!(
-                (&(*table).indices).len() as u32,
-                (*table).num_idxs,
+                table.indices.len() as u32,
+                table.num_idxs,
                 "{tname}: indices.len disagrees with num_idxs"
             );
-            assert_eq!((*table).num_idxs, num_idxs, "{tname}: unexpected num_idxs");
+            assert_eq!(table.num_idxs, num_idxs, "{tname}: unexpected num_idxs");
 
             // Every index entry must be readable and internally consistent.
-            for i in 0..(*table).num_idxs {
-                let idx = &(&(*table).indices)[i as usize] as *const MdbIndex as *mut MdbIndex;
+            for i in 0..table.num_idxs {
+                let idx = &(&table.indices)[i as usize] as *const MdbIndex as *mut MdbIndex;
                 let nkeys = (*idx).num_keys;
                 assert!(
                     nkeys as usize <= MDB_MAX_IDX_COLS,
@@ -123,7 +120,7 @@ fn test_read_indices_metadata() {
                     for k in 0..nkeys as usize {
                         let kc = (*idx).key_col_num[k];
                         assert!(
-                            kc >= 1 && (kc as u32) <= (*table).num_cols,
+                            kc >= 1 && (kc as u32) <= table.num_cols,
                             "{tname}: index '{}' key_col_num[{k}]={kc} out of range",
                             (*idx).name_str()
                         );
@@ -149,7 +146,7 @@ fn test_read_indices_metadata() {
             assert_eq!((*pk).key_col_num[0], 1, "{tname}: PrimaryKey key col != 1");
 
             // mdb_index_dump must not crash on a real index.
-            mdb_index_dump(&mut *table, &mut *pk);
+            mdb_index_dump(&table, &*pk).unwrap();
 
             mdb_close(mdb);
         }
@@ -163,13 +160,13 @@ fn test_customers_primarykey_is_customerid() {
         let (mdb, table) = open_table("Customers");
         let pk = find_index(&table, "PrimaryKey");
         assert!(!pk.is_null());
-        let col = mdb_column(&(*table).columns, ((*pk).key_col_num[0] - 1) as usize);
+        let col = mdb_column(&table.columns, ((*pk).key_col_num[0] - 1) as usize);
         assert_eq!((*col).name_str(), "CustomerID");
         mdb_close(mdb);
     }
 }
 
-/// 2. Walk the Customers PrimaryKey index leaf-by-leaf with
+/// Walk the Customers PrimaryKey index leaf-by-leaf with
 /// `mdb_index_find_next`, mirroring `walk_index()` in prindex.c: clone the
 /// handle, seed the chain to the root page, and loop until find_next returns 0.
 /// The index must yield exactly one (page,row) per table row (91) and
@@ -182,9 +179,9 @@ fn test_index_walk_customers_primarykey() {
         assert!(!idx.is_null());
 
         // setup matches prindex.c walk_index()
-        let mut chain: MdbIndexChain = std::mem::zeroed();
-        let mut mdbidx = mdb_clone_handle(&*mdb);
-        mdb_read_pg(&mut *mdbidx, (*idx).first_pg as u64);
+        let mut chain = MdbIndexChain::default();
+        let mut mdbidx = mdb_clone_handle(&mdb);
+        mdb_read_pg(&mut mdbidx, (*idx).first_pg as u64);
 
         let mut pg: u32 = 0;
         let mut row: u16 = 0;
@@ -192,7 +189,15 @@ fn test_index_walk_customers_primarykey() {
         // Hard cap well above the expected count guards against a runaway loop
         // if termination is broken.
         let cap = 100_000;
-        while mdb_index_find_next(&mut *mdbidx, &mut *idx, &mut (*table).columns, &mut chain, &mut pg, &mut row) != 0 {
+        while mdb_index_find_next(
+            &mut mdbidx,
+            &mut *idx,
+            &mut table.columns,
+            &mut chain,
+            &mut pg,
+            &mut row,
+        ) != 0
+        {
             entries.push((pg, row));
             assert!(entries.len() < cap, "index walk did not terminate");
         }
@@ -233,14 +238,22 @@ fn test_index_walk_products_primarykey() {
         let idx = find_index(&table, "PrimaryKey");
         assert!(!idx.is_null());
 
-        let mut chain: MdbIndexChain = std::mem::zeroed();
-        let mut mdbidx = mdb_clone_handle(&*mdb);
-        mdb_read_pg(&mut *mdbidx, (*idx).first_pg as u64);
+        let mut chain = MdbIndexChain::default();
+        let mut mdbidx = mdb_clone_handle(&mdb);
+        mdb_read_pg(&mut mdbidx, (*idx).first_pg as u64);
 
         let mut pg: u32 = 0;
         let mut row: u16 = 0;
         let mut count = 0usize;
-        while mdb_index_find_next(&mut *mdbidx, &mut *idx, &mut (*table).columns, &mut chain, &mut pg, &mut row) != 0 {
+        while mdb_index_find_next(
+            &mut mdbidx,
+            &mut *idx,
+            &mut table.columns,
+            &mut chain,
+            &mut pg,
+            &mut row,
+        ) != 0
+        {
             count += 1;
             assert!(count < 100_000, "index walk did not terminate");
         }
@@ -287,7 +300,7 @@ unsafe fn col_index(table: &MdbTableDef, name: &str) -> usize {
     panic!("column {name} not found");
 }
 
-/// 3. Index-driven fetch vs plain table scan equivalence, with a sarg filter
+/// Index-driven fetch vs plain table scan equivalence, with a sarg filter
 /// on the indexed column.
 ///
 /// `mdb_index_scan_init` only flips to MDB_INDEX_SCAN when the MDB_USE_INDEX
@@ -296,22 +309,8 @@ unsafe fn col_index(table: &MdbTableDef, name: &str) -> usize {
 /// same way `mdb_index_scan_init` does: pick the index, allocate the chain,
 /// clone the handle, and seed it on the root page.
 ///
-/// NOTE: The PrimaryKey index on Customers is keyed on CustomerID, a TEXT
-/// column.  `mdb_index_test_sargs` matches TEXT sargs by hashing the sarg value
-/// via `mdb_index_hash_text` and comparing to the hashed key stored on the
-/// index leaf page.  That hash requires the libmswstr collation tables, which
-/// are NOT available in this build (exactly as in upstream mdbtools when
-/// compiled without libmswstr -- see the `use_index` warning in options.rs).
-/// As a result the index-scan path *under-filters to zero rows* for a TEXT-key
-/// equality sarg: every leaf entry fails the hash comparison.  This is a known
-/// upstream limitation, not a translation bug -- the unfiltered index scan in
-/// `test_index_scan_full_table_equivalence` proves the traversal + fetch glue
-/// returns the correct full row set.
-///
-/// We therefore (a) confirm the *table scan* with the sarg returns the single
-/// expected row, and (b) document that the TEXT-key index scan returns zero
-/// rows.  If/when libmswstr-equivalent hashing lands, the second assertion
-/// should be tightened to `idx_rows == scan_rows`.
+/// A text index key uses database collation. The scan defers the comparison
+/// to the original row whenever the key cannot be compared exactly.
 #[test]
 fn test_index_scan_vs_table_scan_with_text_sarg() {
     unsafe {
@@ -324,23 +323,26 @@ fn test_index_scan_vs_table_scan_with_text_sarg() {
         let (mut mdb_a, mut table_a) = open_table("Customers");
         let cust_idx = col_index(&table_a, "CustomerID");
 
-        let mut sarg: MdbSarg = MdbSarg::default();
-        sarg.op = MDB_EQUAL;
-        sarg.value = MdbValue::Text(target.as_bytes().to_vec());
+        let mut sarg = MdbSarg {
+            op: MDB_EQUAL,
+            value: MdbValue::Text(target.as_bytes().to_vec()),
+        };
         assert_eq!(
-            mdb_add_sarg_by_name_bytes(&mut *table_a, colname.to_bytes(), &mut sarg),
+            mdb_add_sarg_by_name_bytes(&mut table_a, colname.to_bytes(), &mut sarg),
             1,
             "mdb_add_sarg_by_name failed"
         );
 
-        let mut node_a: MdbSargNode = MdbSargNode::default();
-        node_a.op = MDB_EQUAL;
-        node_a.col = Some(cust_idx);
-        node_a.value = sarg.value.clone();
-        (*table_a).sarg_tree = Some(Box::new(node_a));
+        let node_a = MdbSargNode {
+            op: MDB_EQUAL,
+            col: Some(cust_idx),
+            value: sarg.value.clone(),
+            ..Default::default()
+        };
+        table_a.sarg_tree = Some(Box::new(node_a));
 
         let scan_rows = fetch_all(&mut mdb_a, &mut table_a);
-        (*table_a).sarg_tree = None;
+        table_a.sarg_tree = None;
         eprintln!(
             "table scan returned {} row(s) for CustomerID={target}",
             scan_rows.len()
@@ -354,61 +356,47 @@ fn test_index_scan_vs_table_scan_with_text_sarg() {
 
         // --- (b) index scan over the PrimaryKey index (same sarg) ---
         let (mut mdb_b, mut table_b) = open_table("Customers");
-        let mut sarg_b: MdbSarg = MdbSarg::default();
-        sarg_b.op = MDB_EQUAL;
-        sarg_b.value = MdbValue::Text(target.as_bytes().to_vec());
+        let mut sarg_b = MdbSarg {
+            op: MDB_EQUAL,
+            value: MdbValue::Text(target.as_bytes().to_vec()),
+        };
         assert_eq!(
-            mdb_add_sarg_by_name_bytes(&mut *table_b, colname.to_bytes(), &mut sarg_b),
+            mdb_add_sarg_by_name_bytes(&mut table_b, colname.to_bytes(), &mut sarg_b),
             1
         );
-        let mut node_b: MdbSargNode = MdbSargNode::default();
-        node_b.op = MDB_EQUAL;
-        node_b.col = Some(cust_idx);
-        node_b.value = sarg_b.value.clone();
-        (*table_b).sarg_tree = Some(Box::new(node_b));
+        let node_b = MdbSargNode {
+            op: MDB_EQUAL,
+            col: Some(cust_idx),
+            value: sarg_b.value.clone(),
+            ..Default::default()
+        };
+        table_b.sarg_tree = Some(Box::new(node_b));
 
         // Manually configure the index scan, exactly as mdb_index_scan_init
         // would if MDB_USE_INDEX were enabled.  Use the PrimaryKey index.
         let pk = find_index(&table_b, "PrimaryKey");
         assert!(!pk.is_null());
-        (*table_b).strategy = MdbStrategy::MDB_INDEX_SCAN;
-        (*table_b).scan_idx = find_index_num(&table_b, "PrimaryKey");
-        (*table_b).chain = Some(Box::new(MdbIndexChain::default()));
-        (*table_b).mdbidx = Some(mdb_clone_handle(&*mdb_b));
-        mdb_read_pg((&mut (*table_b).mdbidx).as_deref_mut().unwrap(), (*pk).first_pg as u64);
+        table_b.strategy = MdbStrategy::MDB_INDEX_SCAN;
+        table_b.scan_idx = find_index_num(&table_b, "PrimaryKey");
+        table_b.chain = Some(Box::new(MdbIndexChain::default()));
+        table_b.mdbidx = Some(mdb_clone_handle(&mdb_b));
+        mdb_read_pg(
+            table_b.mdbidx.as_deref_mut().unwrap(),
+            (*pk).first_pg as u64,
+        );
 
         let idx_rows = fetch_all(&mut mdb_b, &mut table_b);
-        (*table_b).sarg_tree = None;
+        table_b.sarg_tree = None;
         // mdb_fetch_row calls mdb_index_scan_free at end-of-scan; calling it
         // again is a no-op (it nulls chain/mdbidx), and guards the case where
         // the scan was aborted early.
-        mdb_index_scan_free(&mut *table_b);
+        mdb_index_scan_free(&mut table_b);
         eprintln!(
             "index scan returned {} row(s) for CustomerID={target}",
             idx_rows.len()
         );
 
-        // NOTE (see doc comment): TEXT-key index sarg matching is disabled
-        // without libmswstr, so the index scan under-filters to zero rows.
-        // Whatever it returns must still be a SUBSET of the table-scan result
-        // (it must never return a wrong/extra row).
-        assert!(
-            idx_rows.len() <= scan_rows.len(),
-            "index scan returned more rows than the table scan"
-        );
-        for r in &idx_rows {
-            assert!(
-                scan_rows.contains(r),
-                "index scan returned a row the table scan did not"
-            );
-        }
-        assert_eq!(
-            idx_rows.len(),
-            0,
-            "expected the known TEXT-key limitation: zero rows from the index scan \
-             (if this now returns 1, libmswstr hashing works -- tighten to == scan_rows)"
-        );
-
+        assert_eq!(idx_rows, scan_rows);
         mdb_close(mdb_a);
         mdb_close(mdb_b);
     }
@@ -431,14 +419,17 @@ fn test_index_scan_full_table_equivalence() {
         // index scan, no filter (no sargs -> mdb_index_test_sargs always passes)
         let (mut mdb_b, mut table_b) = open_table("Customers");
         let pk = find_index(&table_b, "PrimaryKey");
-        (*table_b).strategy = MdbStrategy::MDB_INDEX_SCAN;
-        (*table_b).scan_idx = find_index_num(&table_b, "PrimaryKey");
-        (*table_b).chain = Some(Box::new(MdbIndexChain::default()));
-        (*table_b).mdbidx = Some(mdb_clone_handle(&*mdb_b));
-        mdb_read_pg((&mut (*table_b).mdbidx).as_deref_mut().unwrap(), (*pk).first_pg as u64);
+        table_b.strategy = MdbStrategy::MDB_INDEX_SCAN;
+        table_b.scan_idx = find_index_num(&table_b, "PrimaryKey");
+        table_b.chain = Some(Box::new(MdbIndexChain::default()));
+        table_b.mdbidx = Some(mdb_clone_handle(&mdb_b));
+        mdb_read_pg(
+            table_b.mdbidx.as_deref_mut().unwrap(),
+            (*pk).first_pg as u64,
+        );
 
         let idx_rows = fetch_all(&mut mdb_b, &mut table_b);
-        mdb_index_scan_free(&mut *table_b);
+        mdb_index_scan_free(&mut table_b);
         let mut idx_ids: Vec<String> = idx_rows.iter().map(|r| r[cust_idx].clone()).collect();
         idx_ids.sort();
 
@@ -451,4 +442,34 @@ fn test_index_scan_full_table_equivalence() {
         mdb_close(mdb_a);
         mdb_close(mdb_b);
     }
+}
+
+#[test]
+fn multi_page_primary_key_can_find_last_row() {
+    let (mut db, mut t) = unsafe { open_table("Orders") };
+    let table = &mut *t;
+    let idx = table
+        .indices
+        .iter_mut()
+        .find(|i| i.index_type == 1)
+        .unwrap();
+    let mut chain = MdbIndexChain::default();
+    let (mut pg, mut row) = (0, 0);
+    let mut seen = std::collections::BTreeSet::new();
+    while mdb_index_find_next(
+        &mut db,
+        idx,
+        &mut table.columns,
+        &mut chain,
+        &mut pg,
+        &mut row,
+    ) != 0
+    {
+        assert!(seen.insert((pg, row)));
+    }
+    assert_eq!(seen.len(), table.num_rows as usize);
+    assert_eq!(
+        mdb_index_find_row(&mut db, idx, &mut MdbIndexChain::default(), pg, row),
+        1
+    );
 }
