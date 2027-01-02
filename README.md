@@ -198,4 +198,4 @@ data-at-execution remain unsupported.
 
 ## License
 
-LGPL-2.0-or-later.
+As in the original MDB Tools: the library is licensed under LGPL-2.0-or-later ([COPYING.LIB](COPYING.LIB)), and the command line programs under GPL-2.0-or-later ([LICENSE](LICENSE)).
